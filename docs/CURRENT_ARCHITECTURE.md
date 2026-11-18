@@ -170,23 +170,34 @@ graph TD
 - **`native/`**:
   - `son_accel.c` compiled C-extension `_son_accel.cp313-win_amd64.pyd` and `native/son_native.py` (Numba LLVM JIT for SIMD audio RMS, resampling, and cosine similarity).
 
+### 3.6 Four-Tier Execution Router (Phases 1 & 2)
+- **`core/execution/execution_router.py`**: Central deterministic router enforcing tier hierarchy:
+  - **Tier 1 Native**: Direct Windows APIs (`core/execution/tier1_native/windows.py`, `filesystem.py`, `process.py`, `system.py`), ctypes, psutil, win32. Zero shell invocation.
+  - **Tier 2 Controlled Shell**: Deterministic, parameter-bound PowerShell and CLI runners (`core/execution/tier2_shell/powershell_runner.py`, `executable_registry.py`, `command_templates.py`, `git_runner.py`, `docker_runner.py`, `vscode_runner.py`). No arbitrary shell execution.
+  - **Tier 3 UI Automation & Tier 4 Visual**: Cleanly interfaced for subsequent phases.
+
+### 3.7 Model Context Protocol (MCP) Subsystem (Phase 3)
+- **`core/mcp/`**: Full Model Context Protocol v2.3.0 implementation:
+  - **`client.py`**: Asynchronous transport wrapper (`stdio`, `streamable_http`, `sse`).
+  - **`manager.py`**: Multi-server supervisor with failure isolation and thread-safe dispatching.
+  - **`lifecycle.py`**: 9-state finite state machine with exponential backoff and jitter.
+  - **`schema_bridge.py`**: Dynamic JSON Schema -> Pydantic model generator with recursion and depth bounding (`MAX_SCHEMA_DEPTH=5`).
+  - **`tool_adapter.py`**: Adapts discovered tools to `DefensiveToolRegistry` with risk heuristic classification and `<untrusted_external_content>` wrapping.
+  - **`config.py`**: JSON persistence (`config/mcp_servers.json`) with safe child environment sanitization (`SAFE_CHILD_ENV_VARS`).
+
 ---
 
 ## 4. Current State Weaknesses & Architectural Debt
 
-1. **Dual Track Redundancy**:
+1. **Dual Track Redundancy (Partially Consolidated)**:
    - `brain.py` (root) vs `core/brain.py`
    - `config.py` (root) vs `core/config.py`
    - `commands.py` (root) vs `core/orchestrator.py`
    - `memory.py` (root) vs `memory/manager.py`
    - `tools/registry.py` vs `core/security/tool_registry.py`
-2. **Missing Four-Tier Router Abstraction**:
-   - Actions jump directly from Orchestrator into whatever Python function happens to be registered in `tool_registry`.
-   - No formal Tier 1 (Native API & MCP) discovery and client connector.
-   - No formal Tier 2 (Controlled PowerShell/Shell sandbox with strict allowlists).
-   - No formal Tier 3 (Windows UI Automation with accessibility trees).
-   - Tier 4 (Visual Computer Use) is purely screenshot-to-LLM without coordinate grounding or verification.
-3. **No Declarative Skill Packaging**:
-   - Tools are hardcoded Python files without declarative manifests (`SKILL.md`), parameter validation metadata, or isolated testing harnesses.
+2. **Tier 3 (UIAutomation) & Tier 4 (Visual) Implementation**:
+   - Explicit interfaces exist in `core/execution/`; concrete implementation scheduled for Phase 4.
+3. **Declarative Skill Packaging**:
+   - Tools are registered dynamically; declarative manifests (`SKILL.md`) and package bundling are being expanded.
 4. **VRAM Contention Under Multi-Model Pressure**:
-   - If Ollama loads an 8B model, Whisper allocates 1.5 GB, and Piper ONNX loads simultaneously, VRAM reaches ~7.5 GB on an 8 GB card. Dynamic on-demand model unloading is not yet fully orchestrated.
+   - If Ollama loads an 8B model, Whisper allocates 1.5 GB, and Piper ONNX loads simultaneously, VRAM reaches ~7.5 GB on an 8 GB card. Dynamic on-demand model unloading is orchestrated by `gpu_manager`.

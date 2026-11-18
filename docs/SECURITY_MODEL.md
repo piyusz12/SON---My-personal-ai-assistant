@@ -95,3 +95,32 @@ All external content retrieved by SON (webpage text, search results, document co
 1. **Zero Plaintext Secrets**: API keys, tokens, and passwords must never be stored in plaintext within source code, configuration files, or git commits.
 2. **Windows Credential Manager Integration**: Secrets are read at runtime from Windows Credential Manager (`keyring` / Windows DPAPI).
 3. **Automatic Audit Redaction**: The structured audit logger (`core/security/audit_logger.py`) applies a comprehensive regex mask against API keys (OpenAI, Anthropic, HuggingFace, GitHub tokens), passwords, and session secrets before writing to `logs/security_audit.jsonl`.
+
+---
+
+## 6. Model Context Protocol (MCP) Security Architecture (Phase 3)
+
+The Model Context Protocol (MCP) subsystem connects SON to external tool providers while maintaining zero-trust boundaries:
+
+1. **Subprocess Environment Isolation**:
+   - `MCPConfigManager.build_child_env()` sanitizes the child execution environment for stdio servers.
+   - Host secrets (e.g. `OPENAI_API_KEY`, Windows session tokens) are completely stripped.
+   - Only allowlisted base variables (`SAFE_CHILD_ENV_VARS`) and explicitly declared `environment_refs` are forwarded.
+
+2. **Untrusted Tool Output Enclosure**:
+   - Output from any external MCP tool is treated as unverified data.
+   - Outputs are strictly wrapped in XML boundary delimiters (`<untrusted_external_content>`) via `core/security/sanitizer.py`.
+   - Prompt injection patterns embedded in MCP outputs are detected, logged to the security audit trail, and neutralized before LLM consumption.
+
+3. **Dynamic Schema & Recursion Bounding**:
+   - Remote JSON schemas are validated through `SchemaBridge` with a maximum depth limit (`MAX_SCHEMA_DEPTH = 5`).
+   - Recursion depth limits and property count caps prevent parser exhaustion and memory inflation attacks.
+
+4. **Risk Classification & Cryptographic Approval Gate**:
+   - Discovered tools undergo local heuristic risk classification (`delete_*`, `purge_*`, `drop_*` are classified as `HIGH` risk).
+   - High-impact operations require explicit human confirmation via `ApprovalManager` and HMAC-SHA256 signature verification.
+   - Blind retries of non-idempotent or destructive remote tool calls are strictly prohibited.
+
+5. **Server Failure & Crash Isolation**:
+   - An unresponsive or crashed MCP server transitions to `ERROR` state without crashing `MCPManager` or impacting independent healthy servers.
+   - Reconnections are strictly bounded by `max_reconnect_attempts` with exponential backoff and jitter.

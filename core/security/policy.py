@@ -203,6 +203,18 @@ def classify_risk(tool_name: str, arguments: dict[str, Any] | None = None) -> Ri
     args = arguments or {}
     tool = tool_name.lower().strip()
 
+    # 0. Check registered tool in defensive registry if present
+    try:
+        from core.security.tool_registry import defensive_tool_registry
+        reg = defensive_tool_registry.get_tool(tool_name) or defensive_tool_registry.get_tool(tool)
+        if reg and getattr(reg, "risk_tier", None):
+            arg_str = " ".join(str(v).lower() for v in args.values())
+            if any(pat in arg_str for pat in DESTRUCTIVE_PATTERNS):
+                return RiskTier.HIGH
+            return reg.risk_tier
+    except Exception:
+        pass
+
     # 1. Any explicitly destructive tool is HIGH
     if tool in DESTRUCTIVE_TOOLS:
         return RiskTier.HIGH

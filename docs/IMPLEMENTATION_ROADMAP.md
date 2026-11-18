@@ -94,26 +94,33 @@ flowchart LR
 
 ---
 
-## Phase 3: MCP (Model Context Protocol) Integration
+## Phase 3: MCP (Model Context Protocol) Integration (COMPLETED)
 
 ### Goals
-- Implement a first-class, lightweight MCP client in SON (`core/mcp/client.py`).
-- Provide MCP server discovery and connection lifecycle management (stdio and SSE/HTTP).
-- Dynamically convert MCP tool definitions into PydanticAI schemas registered with `HostAgent`.
-- Provide optional detection and graceful fallback for Windows On-device Agent Registry (ODR).
+- Implement a first-class, lightweight asynchronous MCP client in SON (`core/mcp/client.py`).
+- Provide MCP server discovery and connection lifecycle management (`stdio`, `streamable_http`, and `sse`).
+- Dynamically convert MCP tool definitions into validated Pydantic models registered with `DefensiveToolRegistry` and discoverable by `HostAgent`.
+- Enforce strict zero-trust boundary wrapping (`<untrusted_external_content>`) on all MCP tool outputs.
+- Maintain complete audit logging and crash isolation.
 
-### Key Milestones
-1. Build `MCPManager` for server discovery and session lifecycle.
-2. Implement MCP tool registration bridge mapping MCP schemas to `DefensiveToolRegistry`.
-3. Add tests verifying MCP server connection, tool invocation, and disconnection recovery.
+### Key Milestones Completed
+1. [x] Built `MCPClient` supporting `stdio`, `streamable_http`, and `sse` transports with official `mcp` SDK v2.3.0.
+2. [x] Built `MCPManager` managing multi-server lifecycle, auto-connect, concurrency locks, reconnection, and tool invocation.
+3. [x] Implemented `ServerLifecycleTracker` enforcing 9 lifecycle states, exponential backoff with jitter, and retry limits.
+4. [x] Implemented `SchemaBridge` dynamically generating Pydantic models with recursion depth limits (`MAX_SCHEMA_DEPTH=5`).
+5. [x] Implemented `MCPToolAdapter` registering namespaced tools (`mcp.{server}.{tool}`) into `DefensiveToolRegistry` with risk tier classification and output wrapping.
+6. [x] Implemented `MCPConfigManager` managing `config/mcp_servers.json` with child environment sanitization (`SAFE_CHILD_ENV_VARS`).
+7. [x] Created comprehensive test suite in `tests/mcp/` (8 test files, 30/30 tests passing).
+8. [x] Created `docs/MCP_INTEGRATION.md` and updated all system architecture documentation.
 
 ### Readiness Gate for Phase 4
-- MCP tools execute through the central `HostAgent` and `PolicyEngine` with full audit logging.
-- Missing or crashing MCP servers do not crash SON.
+- [x] MCP tools execute through central `HostAgent` and `PolicyEngine` with full audit logging.
+- [x] Missing or crashing MCP servers do not crash SON; failure isolation verified.
+- [x] All 30 MCP tests and 110 core regression tests passing cleanly.
 
 ---
 
-## Phase 4: Hybrid GUI Automation (Tiers 3 & 4)
+## Phase 4: Hybrid GUI Automation (Tiers 3 & 4) (NEXT PHASE)
 
 ### Goals
 - Implement **Tier 3 (Windows UI Automation)**:

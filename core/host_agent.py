@@ -50,6 +50,7 @@ from core.event_bus import event_bus, EventType
 from core.gpu_manager import GPUManager
 from core.health import HealthMonitor
 from core.execution import ExecutionRouter, execution_router, ExecutionContext, ExecutionResult
+from core.mcp import MCPManager, mcp_manager
 from memory.manager import MemoryManager
 
 logger = Config.get_logger(__name__)
@@ -100,6 +101,7 @@ class HostAgent:
         self.gpu_manager = GPUManager()
         self.health_monitor = HealthMonitor()
         self.execution_router = execution_router
+        self.mcp_manager = mcp_manager
 
         self._initialized = True
         logger.info("HostAgent initialized as the central authority.")
@@ -334,6 +336,7 @@ class HostAgent:
             "version": "3.0.0",
             "host_agent": "ONLINE",
             "execution_router": "ONLINE",
+            "mcp": [s.model_dump() for s in self.mcp_manager.get_all_statuses()],
             "gpu": gpu_metrics,
             "registered_tools": len(self.tool_registry.list_tools()),
             "recent_events": len(self.event_bus.get_recent_events()),

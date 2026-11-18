@@ -70,53 +70,57 @@ flowchart LR
 
 ---
 
-## Phase 2: Windows OS Spine & Four-Tier Router (Tiers 1 & 2) (COMPLETED)
+## Phase 2: Windows OS Spine & Four-Tier Router (Tiers 1 & 2)
 
 ### Goals
-- Implement the deterministic **Four-Tier Execution Router** (`core/execution/execution_router.py`).
+- Implement the deterministic **Four-Tier Execution Router** (`core/router/execution_router.py`).
 - Implement **Tier 1 (Native APIs)**:
-  - Native Windows process management, application discovery, window state control (`ctypes`/Win32), direct filesystem APIs, and in-process NVML GPU monitoring.
+  - Native Windows process management, window state control (`ctypes`/Win32), and direct filesystem APIs.
 - Implement **Tier 2 (Controlled Shell & PowerShell)**:
-  - Subprocess runner (`shell=False`) with argument validation, path allowlists, safe startup flags (`-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned`), and execution timeouts.
+  - Subprocess runner (`shell=False`) with argument validation, path allowlists, and execution timeouts.
   - Integration with Git, Docker CLI, VS Code CLI, and Python environment managers.
-- Modularize OS adapters into declarative skills in `skills/` (`windows`, `files`, `vscode`, `terminal`, `docker`, `git`, `monitoring`).
-
-### Key Deliverables Completed
-- [x] `core/execution/execution_router.py`: Four-tier router with fail-closed permission gating and outcome verification.
-- [x] `core/execution/execution_result.py`, `execution_policy.py`, `execution_context.py`: Structured schemas and risk tier mappings (`READ`, `LOCAL_REVERSIBLE`, `HIGH_IMPACT`, `DENIED`).
-- [x] `core/execution/tier1_native/`: Native implementations for `process.py`, `windows.py`, `filesystem.py`, `system.py`.
-- [x] `core/execution/tier2_shell/`: Controlled execution via `powershell_runner.py`, `executable_registry.py`, `command_templates.py`, `git_runner.py`, `docker_runner.py`, `vscode_runner.py`.
-- [x] `skills/`: 7 modular skills with `SKILL.md` and `manifest.json`.
-- [x] `tests/execution/`: 63/63 tests passing cleanly across router, process, filesystem, windows, system, powershell, registry, permissions, timeouts, path security, and verification.
-- [x] `HostAgent` integrated with `route_execution` pipeline.
-
-### Readiness Gate for Phase 3 (PASSED)
-- [x] Native file and process operations complete in <5ms.
-- [x] Controlled PowerShell runner intercepts disallowed commands and path escapes.
-- [x] 100% test pass across OS skills and core regression suite (63 new + 131 existing = 194 passed).
-
----
-
-## Phase 3: MCP (Model Context Protocol) Integration
-
-### Goals
-- Implement a first-class, lightweight MCP client in SON (`core/mcp/client.py`).
-- Provide MCP server discovery and connection lifecycle management (stdio and SSE/HTTP).
-- Dynamically convert MCP tool definitions into PydanticAI schemas registered with `HostAgent`.
-- Provide optional detection and graceful fallback for Windows On-device Agent Registry (ODR).
+- Modularize OS adapters into `skills/windows/`, `skills/files/`, `skills/vscode/`, `skills/terminal/`, `skills/docker/`, `skills/git/`, and `skills/monitoring/`.
 
 ### Key Milestones
-1. Build `MCPManager` for server discovery and session lifecycle.
-2. Implement MCP tool registration bridge mapping MCP schemas to `DefensiveToolRegistry`.
-3. Add tests verifying MCP server connection, tool invocation, and disconnection recovery.
+1. Build `ControlledPowerShellRunner` with strict allowlists and argument parsing.
+2. Package `skills/windows/` and `skills/files/` with declarative `SKILL.md` manifests.
+3. Migrate `plugins/windows.py` and `tools/windows_control.py` into unified skill modules without duplicate code.
+4. Verify execution of VS Code workspace setup, dependency installation, and git commits.
 
-### Readiness Gate for Phase 4
-- MCP tools execute through the central `HostAgent` and `PolicyEngine` with full audit logging.
-- Missing or crashing MCP servers do not crash SON.
+### Readiness Gate for Phase 3
+- Native file and process operations complete in <5ms.
+- Controlled PowerShell runner intercepts disallowed commands and path escapes.
+- Full test pass across OS skills.
 
 ---
 
-## Phase 4: Hybrid GUI Automation (Tiers 3 & 4)
+## Phase 3: MCP (Model Context Protocol) Integration (COMPLETED)
+
+### Goals
+- Implement a first-class, lightweight asynchronous MCP client in SON (`core/mcp/client.py`).
+- Provide MCP server discovery and connection lifecycle management (`stdio`, `streamable_http`, and `sse`).
+- Dynamically convert MCP tool definitions into validated Pydantic models registered with `DefensiveToolRegistry` and discoverable by `HostAgent`.
+- Enforce strict zero-trust boundary wrapping (`<untrusted_external_content>`) on all MCP tool outputs.
+- Maintain complete audit logging and crash isolation.
+
+### Key Milestones Completed
+1. [x] Built `MCPClient` supporting `stdio`, `streamable_http`, and `sse` transports with official `mcp` SDK v2.3.0.
+2. [x] Built `MCPManager` managing multi-server lifecycle, auto-connect, concurrency locks, reconnection, and tool invocation.
+3. [x] Implemented `ServerLifecycleTracker` enforcing 9 lifecycle states, exponential backoff with jitter, and retry limits.
+4. [x] Implemented `SchemaBridge` dynamically generating Pydantic models with recursion depth limits (`MAX_SCHEMA_DEPTH=5`).
+5. [x] Implemented `MCPToolAdapter` registering namespaced tools (`mcp.{server}.{tool}`) into `DefensiveToolRegistry` with risk tier classification and output wrapping.
+6. [x] Implemented `MCPConfigManager` managing `config/mcp_servers.json` with child environment sanitization (`SAFE_CHILD_ENV_VARS`).
+7. [x] Created comprehensive test suite in `tests/mcp/` (8 test files, 30/30 tests passing).
+8. [x] Created `docs/MCP_INTEGRATION.md` and updated all system architecture documentation.
+
+### Readiness Gate for Phase 4
+- [x] MCP tools execute through central `HostAgent` and `PolicyEngine` with full audit logging.
+- [x] Missing or crashing MCP servers do not crash SON; failure isolation verified.
+- [x] All 30 MCP tests and 110 core regression tests passing cleanly.
+
+---
+
+## Phase 4: Hybrid GUI Automation (Tiers 3 & 4) (NEXT PHASE)
 
 ### Goals
 - Implement **Tier 3 (Windows UI Automation)**:

@@ -205,6 +205,20 @@ class NativeTier:
                 res = self.system.restart_pc(delay_seconds=int(arguments.get("delay_seconds", 30)))
             elif tool_name == "cancel_shutdown":
                 res = self.system.cancel_shutdown()
+            elif tool_name.startswith("mcp."):
+                # Dispatch external MCP tool registered in DefensiveToolRegistry
+                from core.security.tool_registry import defensive_tool_registry
+                reg = defensive_tool_registry.get_tool(tool_name)
+                if not reg:
+                    return ExecutionResult(
+                        status=ExecutionStatus.FAILURE,
+                        error=f"MCP tool '{tool_name}' not found in registry.",
+                        tier_used=TierLevel.TIER1_NATIVE,
+                        tool_name=tool_name,
+                        duration_ms=(time.perf_counter() - start) * 1000,
+                    )
+                output_str = reg.handler(**arguments)
+                res = {"success": True, "output": output_str}
             else:
                 return ExecutionResult(
                     status=ExecutionStatus.FAILURE,

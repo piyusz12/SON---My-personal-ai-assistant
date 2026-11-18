@@ -129,8 +129,16 @@ class SecurityPolicyEngine:
         return True
 
     def is_tool_authorized(self, tool_name: str) -> bool:
-        """Verify whether the requested tool exists in the application-approved allowlist."""
-        return tool_name in self._authorized_tools
+        """Verify whether the requested tool exists in the application-approved allowlist or defensive registry."""
+        if tool_name in self._authorized_tools:
+            return True
+        try:
+            from core.security.tool_registry import defensive_tool_registry
+            if tool_name in defensive_tool_registry or defensive_tool_registry.get_tool(tool_name) is not None:
+                return True
+        except Exception:
+            pass
+        return False
 
     def classify_risk(self, tool_name: str, arguments: dict[str, Any]) -> RiskTier:
         """Deterministically determine the operation risk tier."""

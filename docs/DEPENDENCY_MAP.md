@@ -75,11 +75,15 @@ graph TD
     end
 
     subgraph Execution_Subsystem [Execution Layer]
-        EXEC_ROUTER[core.router.execution_router]
+        EXEC_ROUTER[core.execution.execution_router]
         ACT_EXEC[core.action_executor.ActionExecutor]
+        MCP_MGR[core.mcp.manager.MCPManager]
+        MCP_CLIENT[core.mcp.client.MCPClient]
+        MCP_ADAPT[core.mcp.tool_adapter.MCPToolAdapter]
         PLUGINS[plugins.*]
         TOOLS[tools.*]
         SKILLS[skills.*]
+        MCP_EXT[External MCP Servers]
     end
 
     WPF_EXE -->|Named Pipe| PIPE_SRV
@@ -87,6 +91,8 @@ graph TD
     DISP --> ORCH
     MAIN --> HOST
     HOST --> ORCH
+    HOST --> EXEC_ROUTER
+    HOST --> MCP_MGR
 
     ORCH --> SEC_CTX
     ORCH --> POLICY
@@ -100,6 +106,11 @@ graph TD
     EXEC_ROUTER --> SKILLS
     EXEC_ROUTER --> PLUGINS
     EXEC_ROUTER --> TOOLS
+    EXEC_ROUTER --> TOOL_REG
+    MCP_MGR --> MCP_CLIENT
+    MCP_MGR --> MCP_ADAPT
+    MCP_ADAPT --> TOOL_REG
+    MCP_CLIENT <--> MCP_EXT
 
     MEM_MGR --> RAM_MEM
     MEM_MGR --> STRUCT_MEM

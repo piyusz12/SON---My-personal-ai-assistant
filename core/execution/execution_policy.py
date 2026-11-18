@@ -170,6 +170,31 @@ def get_policy(tool_name: str) -> OperationPolicy:
     if tool_name in OPERATION_POLICIES:
         return OPERATION_POLICIES[tool_name]
 
+    # Dynamic MCP tool policy resolution
+    if tool_name.startswith("mcp."):
+        try:
+            from core.security.tool_registry import defensive_tool_registry
+            from core.security.policy import RiskTier
+            reg = defensive_tool_registry.get_tool(tool_name)
+            if reg:
+                level = READ
+                req_appr = False
+                if reg.risk_tier == RiskTier.HIGH:
+                    level = HIGH_IMPACT
+                    req_appr = True
+                elif reg.risk_tier == RiskTier.MEDIUM:
+                    level = LOCAL_REVERSIBLE
+                return OperationPolicy(
+                    permission_level=level,
+                    preferred_tier=TierLevel.TIER1_NATIVE,
+                    requires_approval=req_appr,
+                    timeout_seconds=30.0,
+                    verification_strategy="check_no_error",
+                    description=reg.description or f"External MCP tool: {tool_name}",
+                )
+        except Exception:
+            pass
+
     # Default policy for unmapped operations: safe READ, native tier, 30s timeout
     return OperationPolicy(
         permission_level=READ,
