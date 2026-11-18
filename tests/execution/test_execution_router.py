@@ -35,6 +35,7 @@ def test_route_tier2_git_status(router):
 
 
 def test_route_tier3_unavailable(router):
+    router._tier3 = None
     res = router.route("click_ui_element", {"element_id": "btn_save"})
     assert res.status == ExecutionStatus.UNAVAILABLE
     assert res.tier_used == TierLevel.TIER3_UIA
@@ -42,6 +43,7 @@ def test_route_tier3_unavailable(router):
 
 
 def test_route_tier4_unavailable(router):
+    router._tier4 = None
     res = router.route("visual_identify", {"target": "save_icon"})
     assert res.status == ExecutionStatus.UNAVAILABLE
     assert res.tier_used == TierLevel.TIER4_VISUAL

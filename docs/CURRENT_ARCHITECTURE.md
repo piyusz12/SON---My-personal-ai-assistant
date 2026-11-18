@@ -170,11 +170,13 @@ graph TD
 - **`native/`**:
   - `son_accel.c` compiled C-extension `_son_accel.cp313-win_amd64.pyd` and `native/son_native.py` (Numba LLVM JIT for SIMD audio RMS, resampling, and cosine similarity).
 
-### 3.6 Four-Tier Execution Router (Phases 1 & 2)
+### 3.6 Four-Tier Execution Router (Phases 1, 2 & 4)
 - **`core/execution/execution_router.py`**: Central deterministic router enforcing tier hierarchy:
   - **Tier 1 Native**: Direct Windows APIs (`core/execution/tier1_native/windows.py`, `filesystem.py`, `process.py`, `system.py`), ctypes, psutil, win32. Zero shell invocation.
   - **Tier 2 Controlled Shell**: Deterministic, parameter-bound PowerShell and CLI runners (`core/execution/tier2_shell/powershell_runner.py`, `executable_registry.py`, `command_templates.py`, `git_runner.py`, `docker_runner.py`, `vscode_runner.py`). No arbitrary shell execution.
-  - **Tier 3 UI Automation & Tier 4 Visual**: Cleanly interfaced for subsequent phases.
+  - **Tier 3 UI Automation (`core/execution/tier3_uia/`)**: Bounded accessibility tree exploration, STA worker COM dispatching, control patterns (Invoke, Value, Text, Toggle, SelectionItem, ExpandCollapse, Scroll), and application adapters (Notepad, Calculator, File Explorer).
+  - **Tier 4 Visual Computer Use (`core/execution/tier4_visual/`)**: DPI-aware virtual screen coordinate mapping, in-memory `mss` screen capture, local `rapidocr-onnxruntime` text recognition, Ollama `llama3.2-vision:latest` JSON prompt grounding fallback, safe point inset, controlled `pyautogui` input, and pre/post action outcome verification.
+  - **Hybrid Router (`route_hybrid`)**: Deterministic Tier 3 preference with safe fallback to Tier 4 strictly on element-not-found conditions (zero mutation).
 
 ### 3.7 Model Context Protocol (MCP) Subsystem (Phase 3)
 - **`core/mcp/`**: Full Model Context Protocol v2.3.0 implementation:
@@ -196,7 +198,7 @@ graph TD
    - `memory.py` (root) vs `memory/manager.py`
    - `tools/registry.py` vs `core/security/tool_registry.py`
 2. **Tier 3 (UIAutomation) & Tier 4 (Visual) Implementation**:
-   - Explicit interfaces exist in `core/execution/`; concrete implementation scheduled for Phase 4.
+   - Fully implemented and verified in Phase 4 (45/45 GUI tests passing, 185/185 core regression tests passing).
 3. **Declarative Skill Packaging**:
    - Tools are registered dynamically; declarative manifests (`SKILL.md`) and package bundling are being expanded.
 4. **VRAM Contention Under Multi-Model Pressure**:

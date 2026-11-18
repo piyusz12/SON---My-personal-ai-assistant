@@ -33,6 +33,7 @@ APPROVAL_REQUIRED_OPERATIONS: Set[str] = {
 DENIED_OPERATIONS: Set[str] = {
     "format_drive",
     "modify_critical_registry",
+    "reg_delete",
     "bypass_execution_policy",
     "arbitrary_powershell",
     "arbitrary_bash",
@@ -147,11 +148,32 @@ OPERATION_POLICIES: Dict[str, OperationPolicy] = {
     "pip_install": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER2_SHELL, True, 180.0, "check_no_error", "Install Python packages"),
     "run_tests": OperationPolicy(HIGH_IMPACT, TierLevel.TIER2_SHELL, True, 180.0, "check_no_error", "Run test suite (pytest)"),
 
-    # ── TIER 3 & 4 (Future Phase Stubs) ──────────────────────────────
+    # ── TIER 3 — Windows UI Automation ────────────────────────────────
     "click_ui_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Click UI element via UIA"),
-    "find_ui_element": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Find UI element via UIA"),
+    "uia_list_windows": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "List top-level windows via UIA"),
+    "uia_inspect_window": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 15.0, "check_no_error", "Inspect window control tree via UIA"),
+    "uia_find_element": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Find UI element via accessible attributes"),
+    "uia_read_element_text": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Read accessible text from element"),
+    "uia_invoke_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Invoke button or action control"),
+    "uia_set_element_value": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Set value on editable text control"),
+    "uia_toggle_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Toggle checkbox or switch"),
+    "uia_select_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Select list or tree item"),
+    "uia_expand_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Expand collapsible container"),
+    "uia_collapse_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Collapse container"),
+    "uia_scroll_element": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Scroll container contents"),
+    "notepad_write_text": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Write text into Notepad"),
+    "notepad_read_text": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Read text from Notepad"),
+    "calculator_click_button": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Click button on Calculator"),
+    "calculator_read_result": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Read result from Calculator"),
+    "explorer_read_location": OperationPolicy(READ, TierLevel.TIER3_UIA, False, 10.0, "check_no_error", "Read active Explorer folder location"),
+
+    # ── TIER 4 — Visual Computer Use ─────────────────────────────────
     "visual_identify": OperationPolicy(READ, TierLevel.TIER4_VISUAL, False, 10.0, "check_no_error", "Identify visual screen element"),
-    "visual_click": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER4_VISUAL, False, 10.0, "check_no_error", "Click screen coordinate via vision"),
+    "visual_capture_screen": OperationPolicy(READ, TierLevel.TIER4_VISUAL, False, 10.0, "check_no_error", "Capture screen or window observation"),
+    "visual_ocr_read_screen": OperationPolicy(READ, TierLevel.TIER4_VISUAL, False, 15.0, "check_no_error", "Extract all visible text via local OCR"),
+    "visual_ground_and_click": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER4_VISUAL, False, 20.0, "check_no_error", "Ground visual element and click"),
+    "visual_ground_and_type": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER4_VISUAL, False, 20.0, "check_no_error", "Ground visual element and enter text"),
+    "visual_hotkey": OperationPolicy(LOCAL_REVERSIBLE, TierLevel.TIER4_VISUAL, False, 5.0, "check_no_error", "Trigger approved keyboard hotkey"),
 }
 
 

@@ -715,6 +715,169 @@ def create_default_defensive_registry() -> DefensiveToolRegistry:
         risk_tier=RiskTier.MEDIUM,
     )
 
+    # ── Phase 4: Hybrid GUI Automation Tools (Tiers 3 & 4) ────────────
+    from core.security.schemas import (
+        UIAListWindowsParams,
+        UIAInspectWindowParams,
+        UIAFindElementParams,
+        UIAInvokeElementParams,
+        UIASetElementValueParams,
+        UIAReadElementTextParams,
+        UIAToggleElementParams,
+        UIAScrollElementParams,
+        NotepadWriteTextParams,
+        NotepadReadTextParams,
+        CalculatorClickButtonParams,
+        CalculatorReadResultParams,
+        ExplorerReadLocationParams,
+        VisualCaptureScreenParams,
+        VisualOCRReadScreenParams,
+        VisualGroundAndClickParams,
+        VisualGroundAndTypeParams,
+        VisualHotkeyParams,
+    )
+
+    def _gui_runner(t_name: str):
+        return lambda **kwargs: _dispatch_gui_tool(t_name, kwargs)
+
+    def _dispatch_gui_tool(t_name: str, kwargs: dict):
+        from core.execution.execution_router import execution_router
+        res = execution_router.route(t_name, kwargs)
+        if res.is_success:
+            return res.output
+        return f"Error executing {t_name}: {res.error}"
+
+    registry.register(
+        name="uia_list_windows",
+        handler=_gui_runner("uia_list_windows"),
+        schema=UIAListWindowsParams,
+        description="List all top-level application windows via UI Automation.",
+        risk_tier=RiskTier.LOW,
+    )
+    registry.register(
+        name="uia_inspect_window",
+        handler=_gui_runner("uia_inspect_window"),
+        schema=UIAInspectWindowParams,
+        description="Inspect window control tree hierarchy via UI Automation.",
+        risk_tier=RiskTier.LOW,
+        is_external_output=True,
+    )
+    registry.register(
+        name="uia_find_element",
+        handler=_gui_runner("uia_find_element"),
+        schema=UIAFindElementParams,
+        description="Find accessible control element in window via AutomationId or name.",
+        risk_tier=RiskTier.LOW,
+    )
+    registry.register(
+        name="uia_invoke_element",
+        handler=_gui_runner("uia_invoke_element"),
+        schema=UIAInvokeElementParams,
+        description="Invoke button or action control in window via UI Automation.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="uia_set_element_value",
+        handler=_gui_runner("uia_set_element_value"),
+        schema=UIASetElementValueParams,
+        description="Set text value into an editable text field via UI Automation.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="uia_read_element_text",
+        handler=_gui_runner("uia_read_element_text"),
+        schema=UIAReadElementTextParams,
+        description="Read accessible text from a control element via UI Automation.",
+        risk_tier=RiskTier.LOW,
+        is_external_output=True,
+    )
+    registry.register(
+        name="uia_toggle_element",
+        handler=_gui_runner("uia_toggle_element"),
+        schema=UIAToggleElementParams,
+        description="Toggle checkbox or switch state via UI Automation.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="uia_scroll_element",
+        handler=_gui_runner("uia_scroll_element"),
+        schema=UIAScrollElementParams,
+        description="Scroll container control contents via UI Automation.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="notepad_write_text",
+        handler=_gui_runner("notepad_write_text"),
+        schema=NotepadWriteTextParams,
+        description="Write text into open Notepad application via UI Automation.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="notepad_read_text",
+        handler=_gui_runner("notepad_read_text"),
+        schema=NotepadReadTextParams,
+        description="Read current text from open Notepad application via UI Automation.",
+        risk_tier=RiskTier.LOW,
+        is_external_output=True,
+    )
+    registry.register(
+        name="calculator_click_button",
+        handler=_gui_runner("calculator_click_button"),
+        schema=CalculatorClickButtonParams,
+        description="Click number or operator button on open Calculator via UI Automation.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="calculator_read_result",
+        handler=_gui_runner("calculator_read_result"),
+        schema=CalculatorReadResultParams,
+        description="Read displayed calculation result from open Calculator via UI Automation.",
+        risk_tier=RiskTier.LOW,
+    )
+    registry.register(
+        name="explorer_read_location",
+        handler=_gui_runner("explorer_read_location"),
+        schema=ExplorerReadLocationParams,
+        description="Read current active folder path from open File Explorer window via UI Automation.",
+        risk_tier=RiskTier.LOW,
+    )
+    registry.register(
+        name="visual_capture_screen",
+        handler=_gui_runner("visual_capture_screen"),
+        schema=VisualCaptureScreenParams,
+        description="Capture screen or window visual observation for Visual Computer Use.",
+        risk_tier=RiskTier.LOW,
+    )
+    registry.register(
+        name="visual_ocr_read_screen",
+        handler=_gui_runner("visual_ocr_read_screen"),
+        schema=VisualOCRReadScreenParams,
+        description="Extract all visible text on screen or window via local OCR.",
+        risk_tier=RiskTier.LOW,
+        is_external_output=True,
+    )
+    registry.register(
+        name="visual_ground_and_click",
+        handler=_gui_runner("visual_ground_and_click"),
+        schema=VisualGroundAndClickParams,
+        description="Ground visual element on screen and execute verified click.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="visual_ground_and_type",
+        handler=_gui_runner("visual_ground_and_type"),
+        schema=VisualGroundAndTypeParams,
+        description="Ground visual text entry control on screen and type text.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+    registry.register(
+        name="visual_hotkey",
+        handler=_gui_runner("visual_hotkey"),
+        schema=VisualHotkeyParams,
+        description="Trigger approved keyboard hotkey combination.",
+        risk_tier=RiskTier.MEDIUM,
+    )
+
     return registry
 
 

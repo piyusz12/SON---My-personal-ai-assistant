@@ -33,6 +33,8 @@ from core.execution.execution_result import (
 )
 from core.execution.tier1_native import NativeTier
 from core.execution.tier2_shell import ShellTier
+from core.execution.tier3_uia import UIATier
+from core.execution.tier4_visual import VisualTier
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,8 @@ class ExecutionRouter:
     def __init__(self):
         self._tier1: Optional[NativeTier] = None
         self._tier2: Optional[ShellTier] = None
+        self._tier3: Optional[UIATier] = None
+        self._tier4: Optional[VisualTier] = None
         self._initialized = False
 
     def initialize(self):
@@ -65,6 +69,18 @@ class ExecutionRouter:
         except Exception as e:
             logger.error(f"[ExecutionRouter] Failed to initialize Tier 2: {e}")
 
+        try:
+            self._tier3 = UIATier()
+            logger.info("[ExecutionRouter] Tier 3 (UIA) initialized.")
+        except Exception as e:
+            logger.error(f"[ExecutionRouter] Failed to initialize Tier 3: {e}")
+
+        try:
+            self._tier4 = VisualTier()
+            logger.info("[ExecutionRouter] Tier 4 (Visual) initialized.")
+        except Exception as e:
+            logger.error(f"[ExecutionRouter] Failed to initialize Tier 4: {e}")
+
         self._initialized = True
 
     @property
@@ -82,6 +98,22 @@ class ExecutionRouter:
         if not self._tier2:
             raise RuntimeError("Tier 2 Shell adapter is not available.")
         return self._tier2
+
+    @property
+    def tier3(self) -> UIATier:
+        if not self._initialized:
+            self.initialize()
+        if not self._tier3:
+            raise RuntimeError("Tier 3 UIA adapter is not available.")
+        return self._tier3
+
+    @property
+    def tier4(self) -> VisualTier:
+        if not self._initialized:
+            self.initialize()
+        if not self._tier4:
+            raise RuntimeError("Tier 4 Visual adapter is not available.")
+        return self._tier4
 
     def select_tier(self, tool_name: str, arguments: Dict[str, Any]) -> OperationPolicy:
         """Helper to get policy for tool."""
@@ -161,24 +193,28 @@ class ExecutionRouter:
                 result = self.tier2.execute(tool_name, arguments, ctx)
 
             elif policy.preferred_tier == TierLevel.TIER3_UIA:
-                # Explicit Tier 3 interface — reports unavailable
-                result = ExecutionResult(
-                    status=ExecutionStatus.UNAVAILABLE,
-                    error="Tier 3 (Windows UI Automation) is not yet implemented. This capability will be available in Phase 3.",
-                    tier_used=TierLevel.TIER3_UIA,
-                    tool_name=tool_name,
-                    routing_decision=decision,
-                )
+                if self._tier3 is None:
+                    return ExecutionResult(
+                        status=ExecutionStatus.UNAVAILABLE,
+                        error="Tier 3 (Windows UI Automation) is not yet implemented or available.",
+                        tier_used=TierLevel.TIER3_UIA,
+                        tool_name=tool_name,
+                        duration_ms=(time.perf_counter() - start_time) * 1000,
+                        routing_decision=decision,
+                    )
+                result = self.tier3.execute(tool_name, arguments, ctx)
 
             elif policy.preferred_tier == TierLevel.TIER4_VISUAL:
-                # Explicit Tier 4 interface — reports unavailable
-                result = ExecutionResult(
-                    status=ExecutionStatus.UNAVAILABLE,
-                    error="Tier 4 (Visual Computer Use) is not yet implemented. This capability will be available in Phase 4.",
-                    tier_used=TierLevel.TIER4_VISUAL,
-                    tool_name=tool_name,
-                    routing_decision=decision,
-                )
+                if self._tier4 is None:
+                    return ExecutionResult(
+                        status=ExecutionStatus.UNAVAILABLE,
+                        error="Tier 4 (Visual Computer Use) is not yet implemented or available.",
+                        tier_used=TierLevel.TIER4_VISUAL,
+                        tool_name=tool_name,
+                        duration_ms=(time.perf_counter() - start_time) * 1000,
+                        routing_decision=decision,
+                    )
+                result = self.tier4.execute(tool_name, arguments, ctx)
 
             else:
                 result = ExecutionResult(
@@ -251,6 +287,83 @@ class ExecutionRouter:
         except Exception as e:
             logger.debug(f"[ExecutionRouter] Verification exception: {e}")
             return False
+
+    def route_hybrid(
+        self,
+        target_description: str,
+        window_title: str,
+        action: str = "click",
+        text_to_type: Optional[str] = None,
+        context: Optional[ExecutionContext] = None,
+    ) -> ExecutionResult:
+        """
+        Preferred order: Tier 3 (Windows UIA) -> Tier 4 (Visual Computer Use fallback).
+        Strict fallback invariant: Only falls back to Tier 4 if Tier 3 definitively reports
+        that the element was not found in the accessible tree (zero mutation occurred).
+        If an action may have occurred but outcome is uncertain, it halts immediately without retry.
+        """
+        ctx = context or ExecutionContext()
+        logger.info(f"[ExecutionRouter] Attempting Tier 3 UIA for '{target_description}' in '{window_title}'...")
+
+        # 1. Attempt Tier 3 UIA
+        if action == "click":
+            uia_res = self.route(
+                "uia_invoke_element",
+                {"window_title": window_title, "name": target_description},
+                ctx,
+            )
+        elif action == "type_text" and text_to_type is not None:
+            uia_res = self.route(
+                "uia_set_element_value",
+                {"window_title": window_title, "name": target_description, "value": text_to_type},
+                ctx,
+            )
+        else:
+            uia_res = self.route(
+                "uia_find_element",
+                {"window_title": window_title, "name": target_description},
+                ctx,
+            )
+
+        if uia_res.is_success:
+            return uia_res
+
+        # 2. Check if Tier 3 failure is safe for fallback
+        # Safe only if element was NOT FOUND (meaning no button was clicked, no text typed)
+        err_msg = (uia_res.error or "").lower()
+        is_safe_not_found = "not found" in err_msg or "cannot find" in err_msg or "elementnotfound" in err_msg
+
+        if not is_safe_not_found:
+            logger.warning(
+                f"[ExecutionRouter] Tier 3 failed with potentially mutating or uncertain error: {uia_res.error}. "
+                "Halting without Tier 4 fallback to prevent duplicate execution."
+            )
+            return uia_res
+
+        logger.info(
+            f"[ExecutionRouter] Tier 3 could not locate accessible control ('{uia_res.error}'). "
+            f"Safely falling back to Tier 4 Visual Computer Use for '{target_description}'..."
+        )
+
+        # 3. Fallback to Tier 4 Visual Computer Use
+        if action == "click":
+            return self.route(
+                "visual_ground_and_click",
+                {"target_description": target_description, "title": window_title},
+                ctx,
+            )
+        elif action == "type_text" and text_to_type is not None:
+            return self.route(
+                "visual_ground_and_type",
+                {"target_description": target_description, "title": window_title, "text": text_to_type},
+                ctx,
+            )
+        else:
+            return self.route(
+                "visual_ocr_read_screen",
+                {"title": window_title},
+                ctx,
+            )
 
 
 # Global ExecutionRouter singleton

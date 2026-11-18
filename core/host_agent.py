@@ -302,6 +302,30 @@ class HostAgent:
             context=context,
         )
 
+    def route_hybrid(
+        self,
+        target_description: str,
+        window_title: str,
+        action: str = "click",
+        text_to_type: Optional[str] = None,
+        context: Optional[ExecutionContext] = None,
+    ) -> ExecutionResult:
+        """
+        Route hybrid GUI automation (Tier 3 UIA with safe Tier 4 Visual fallback).
+        """
+        self.event_bus.publish(
+            EventType.TOOL_STARTED,
+            {"target": target_description, "window": window_title, "action": action, "hybrid_gui": True},
+            source="host_agent",
+        )
+        return self.execution_router.route_hybrid(
+            target_description=target_description,
+            window_title=window_title,
+            action=action,
+            text_to_type=text_to_type,
+            context=context,
+        )
+
     # ── Approval Management ──────────────────────────────────────────
 
     def resolve_approval(

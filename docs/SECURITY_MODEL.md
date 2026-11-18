@@ -124,3 +124,33 @@ The Model Context Protocol (MCP) subsystem connects SON to external tool provide
 5. **Server Failure & Crash Isolation**:
    - An unresponsive or crashed MCP server transitions to `ERROR` state without crashing `MCPManager` or impacting independent healthy servers.
    - Reconnections are strictly bounded by `max_reconnect_attempts` with exponential backoff and jitter.
+
+---
+
+## 7. Hybrid GUI Automation & Visual Computer Use Security (Phase 4)
+
+Windows UI Automation (Tier 3) and Visual Computer Use (Tier 4) provide direct GUI interaction under strict defensive guarantees:
+
+1. **Defensive Schema Validation**:
+   - All 18 GUI tools are explicitly registered in `DefensiveToolRegistry` with strict Pydantic schemas in `core/security/schemas.py`.
+   - Arguments (e.g. window handles, automation IDs, coordinates, hotkeys) are strongly validated before execution.
+
+2. **Zero-Trust Coordinate Validation**:
+   - Every screen click point must be validated against `VirtualScreenMetrics` before execution (`coordinate_mapper.py`).
+   - Clicks intended for an application window must lie strictly within the target window's client bounds.
+   - Inset calculations (20% safe margin) ensure clicks land safely inside controls rather than on window borders or adjacent controls.
+
+3. **Visual Prompt Injection Neutralization**:
+   - Text extracted from application screens via OCR or UIA inspection is treated as untrusted input.
+   - All screen text is wrapped in cryptographic XML boundary tags:
+     `<untrusted_external_content source="gui_screen_ocr" source_type="ocr_text">...</untrusted_external_content>`
+   - Prompt injection patterns (such as instruction overrides, system role masquerading, or sensitive data exfiltration requests) are sanitized before being processed by the orchestrator.
+
+4. **Ephemeral In-Memory Observation**:
+   - Screenshot frames captured by `mss` are encoded directly into in-memory JPEG bytes.
+   - No temporary screen captures are written to disk, preventing sensitive data lingering in filesystem caches.
+   - Observations older than 5 seconds are marked stale and rejected to prevent acting on outdated UI states.
+
+5. **No Duplicate Execution Guarantee**:
+   - If an action outcome cannot be deterministically verified through pre/post visual diff or UIA state inspection, the system **halts** and alerts the user rather than blindly retrying a potentially non-idempotent action.
+
