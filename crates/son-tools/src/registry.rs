@@ -1,0 +1,464 @@
+use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use son_security::policy::RiskTier;
+use std::collections::HashMap;
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use thiserror::Error;
+
+pub type BoxToolFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, ToolRegistryError>> + Send + 'a>>;
+pub type ToolHandler = Arc<dyn Fn(Value) -> BoxToolFuture<'static> + Send + Sync>;
+
+#[derive(Debug, Error)]
+pub enum ToolRegistryError {
+    #[error("Security Error: tool '{0}' is not registered in DefensiveToolRegistry.")]
+    UnregisteredTool(String),
+
+    #[error("Tool '{0}' is currently disabled.")]
+    DisabledTool(String),
+
+    #[error("Parameter validation failed for tool '{tool}': {reason}")]
+    ValidationError { tool: String, reason: String },
+
+    #[error("Tool execution failed for '{tool}': {message}")]
+    ExecutionFailed { tool: String, message: String },
+
+    #[error("Manifest load failed: {0}")]
+    ManifestError(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCategory {
+    Windows,
+    Browser,
+    Files,
+    Terminal,
+    Docker,
+    Git,
+    Vscode,
+    Monitoring,
+    Web,
+    Memory,
+    Vision,
+    Automation,
+    Sandbox,
+    Mcp,
+    General,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolParameterSpec {
+    #[serde(rename = "type")]
+    pub param_type: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(default, rename = "enum", skip_serializing_if = "Option::is_none")]
+    pub enum_values: Option<Vec<Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub category: ToolCategory,
+    pub execution_tier: String,
+    pub risk_tier: RiskTier,
+    pub timeout_seconds: f64,
+    pub requires_approval: bool,
+    pub parameters: HashMap<String, ToolParameterSpec>,
+    pub required: Vec<String>,
+    pub enabled: bool,
+    pub is_mcp: bool,
+    pub mcp_server: Option<String>,
+}
+
+impl ToolDefinition {
+    pub fn to_ollama_schema(&self) -> Value {
+        let mut properties = serde_json::Map::new();
+        for (name, spec) in &self.parameters {
+            let mut obj = serde_json::Map::new();
+            obj.insert("type".to_string(), json!(spec.param_type));
+            obj.insert("description".to_string(), json!(spec.description));
+            if let Some(ev) = &spec.enum_values {
+                obj.insert("enum".to_string(), json!(ev));
+            }
+            if let Some(def) = &spec.default {
+                obj.insert("default".to_string(), def.clone());
+            }
+            if let Some(items) = &spec.items {
+                obj.insert("items".to_string(), items.clone());
+            }
+            properties.insert(name.clone(), Value::Object(obj));
+        }
+
+        json!({
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": self.required,
+                }
+            }
+        })
+    }
+
+    pub fn validate_arguments(&self, args: &Value) -> Result<Value, ToolRegistryError> {
+        let obj = match args {
+            Value::Null => serde_json::Map::new(),
+            Value::Object(m) => m.clone(),
+            _ => {
+                return Err(ToolRegistryError::ValidationError {
+                    tool: self.name.clone(),
+                    reason: "Arguments must be a JSON object.".to_string(),
+                });
+            }
+        };
+
+        for req in &self.required {
+            match obj.get(req) {
+                None | Some(Value::Null) => {
+                    return Err(ToolRegistryError::ValidationError {
+                        tool: self.name.clone(),
+                        reason: format!("Missing required parameter '{req}'."),
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        for (key, val) in &obj {
+            if let Some(spec) = self.parameters.get(key) {
+                if !val.is_null() && !matches_json_type(val, &spec.param_type) {
+                    return Err(ToolRegistryError::ValidationError {
+                        tool: self.name.clone(),
+                        reason: format!(
+                            "Parameter '{key}' expected type '{}', got {}",
+                            spec.param_type, val
+                        ),
+                    });
+                }
+                if let Some(allowed) = &spec.enum_values {
+                    if !allowed.contains(val) {
+                        return Err(ToolRegistryError::ValidationError {
+                            tool: self.name.clone(),
+                            reason: format!(
+                                "Parameter '{key}' value {val} is not in allowed enum set"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(Value::Object(obj))
+    }
+}
+
+fn matches_json_type(val: &Value, expected: &str) -> bool {
+    match expected {
+        "string" => val.is_string(),
+        "integer" => val.as_i64().is_some() || val.as_u64().is_some(),
+        "number" => val.is_number(),
+        "boolean" => val.is_boolean(),
+        "array" => val.is_array(),
+        "object" => val.is_object(),
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillManifestTool {
+    pub name: String,
+    pub description: String,
+    #[serde(default = "default_tier")]
+    pub execution_tier: String,
+    #[serde(default = "default_risk")]
+    pub risk_tier: String,
+    #[serde(default = "default_timeout")]
+    pub timeout: f64,
+    #[serde(default)]
+    pub requires_approval: bool,
+    #[serde(default)]
+    pub parameters: HashMap<String, ToolParameterSpec>,
+    #[serde(default)]
+    pub required: Vec<String>,
+}
+
+fn default_tier() -> String {
+    "tier1_native".to_string()
+}
+
+fn default_risk() -> String {
+    "READ".to_string()
+}
+
+fn default_timeout() -> f64 {
+    15.0
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SkillManifest {
+    pub name: String,
+    pub display_name: String,
+    pub version: String,
+    pub description: String,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub tools: Vec<SkillManifestTool>,
+}
+
+#[derive(Clone)]
+struct RegisteredEntry {
+    definition: ToolDefinition,
+    handler: Option<ToolHandler>,
+}
+
+/// Central security-gated tool catalog & dispatch registry.
+#[derive(Clone, Default)]
+pub struct DefensiveToolRegistry {
+    tools: Arc<DashMap<String, RegisteredEntry>>,
+    manifests: Arc<DashMap<String, SkillManifest>>,
+}
+
+impl std::fmt::Debug for DefensiveToolRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefensiveToolRegistry")
+            .field("tool_count", &self.tools.len())
+            .field("manifest_count", &self.manifests.len())
+            .finish()
+    }
+}
+
+impl DefensiveToolRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, definition: ToolDefinition, handler: Option<ToolHandler>) {
+        self.tools.insert(
+            definition.name.clone(),
+            RegisteredEntry {
+                definition,
+                handler,
+            },
+        );
+    }
+
+    pub fn unregister(&self, name: &str) -> bool {
+        self.tools.remove(name).is_some()
+    }
+
+    pub fn unregister_mcp_server(&self, server_name: &str) -> usize {
+        let keys: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|e| {
+                e.definition.is_mcp && e.definition.mcp_server.as_deref() == Some(server_name)
+            })
+            .map(|e| e.key().clone())
+            .collect();
+        let count = keys.len();
+        for key in keys {
+            self.tools.remove(&key);
+        }
+        count
+    }
+
+    pub fn get_definition(&self, name: &str) -> Option<ToolDefinition> {
+        self.tools.get(name).map(|e| e.definition.clone())
+    }
+
+    pub fn list_definitions(&self) -> Vec<ToolDefinition> {
+        let mut defs: Vec<ToolDefinition> =
+            self.tools.iter().map(|e| e.definition.clone()).collect();
+        defs.sort_by(|a, b| a.name.cmp(&b.name));
+        defs
+    }
+
+    pub fn to_ollama_tools(&self) -> Vec<Value> {
+        self.list_definitions()
+            .into_iter()
+            .filter(|d| d.enabled)
+            .map(|d| d.to_ollama_schema())
+            .collect()
+    }
+
+    pub fn load_skill_manifests(&self, skills_dir: &Path) -> Result<usize, ToolRegistryError> {
+        if !skills_dir.exists() {
+            return Ok(0);
+        }
+        let mut loaded = 0usize;
+        let entries = fs::read_dir(skills_dir)
+            .map_err(|e| ToolRegistryError::ManifestError(e.to_string()))?;
+        for entry in entries.flatten() {
+            let manifest_path = entry.path().join("manifest.json");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            let raw = fs::read_to_string(&manifest_path).map_err(|e| {
+                ToolRegistryError::ManifestError(format!("{}: {e}", manifest_path.display()))
+            })?;
+            let manifest: SkillManifest = serde_json::from_str(&raw).map_err(|e| {
+                ToolRegistryError::ManifestError(format!("{}: {e}", manifest_path.display()))
+            })?;
+            let category = category_from_name(&manifest.name);
+            for t in &manifest.tools {
+                let risk = parse_risk_tier(&t.risk_tier);
+                let mut required = t.required.clone();
+                if required.is_empty() {
+                    required = t
+                        .parameters
+                        .iter()
+                        .filter(|(_, p)| p.default.is_none())
+                        .map(|(k, _)| k.clone())
+                        .collect();
+                    required.sort();
+                }
+                let def = ToolDefinition {
+                    name: t.name.clone(),
+                    description: t.description.clone(),
+                    category,
+                    execution_tier: t.execution_tier.clone(),
+                    risk_tier: risk,
+                    timeout_seconds: t.timeout,
+                    requires_approval: t.requires_approval,
+                    parameters: t.parameters.clone(),
+                    required,
+                    enabled: true,
+                    is_mcp: false,
+                    mcp_server: None,
+                };
+                // Preserve any already-bound runtime handler if manifest loads after bootstrap.
+                let existing_handler = self.tools.get(&t.name).and_then(|e| e.handler.clone());
+                self.register(def, existing_handler);
+            }
+            self.manifests.insert(manifest.name.clone(), manifest);
+            loaded += 1;
+        }
+        Ok(loaded)
+    }
+
+    pub fn list_manifests(&self) -> Vec<SkillManifest> {
+        let mut list: Vec<_> = self.manifests.iter().map(|e| e.value().clone()).collect();
+        list.sort_by(|a, b| a.name.cmp(&b.name));
+        list
+    }
+
+    pub async fn dispatch(&self, name: &str, args: Value) -> Result<Value, ToolRegistryError> {
+        let entry = self
+            .tools
+            .get(name)
+            .ok_or_else(|| ToolRegistryError::UnregisteredTool(name.to_string()))?
+            .clone();
+
+        if !entry.definition.enabled {
+            return Err(ToolRegistryError::DisabledTool(name.to_string()));
+        }
+
+        let validated = entry.definition.validate_arguments(&args)?;
+        let handler = entry
+            .handler
+            .ok_or_else(|| ToolRegistryError::ExecutionFailed {
+                tool: name.to_string(),
+                message: "No execution handler bound for tool.".to_string(),
+            })?;
+
+        handler(validated).await
+    }
+}
+
+fn category_from_name(name: &str) -> ToolCategory {
+    match name.to_ascii_lowercase().as_str() {
+        "windows" => ToolCategory::Windows,
+        "files" => ToolCategory::Files,
+        "terminal" => ToolCategory::Terminal,
+        "docker" => ToolCategory::Docker,
+        "git" => ToolCategory::Git,
+        "vscode" => ToolCategory::Vscode,
+        "monitoring" => ToolCategory::Monitoring,
+        _ => ToolCategory::General,
+    }
+}
+
+fn parse_risk_tier(raw: &str) -> RiskTier {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "LOW" | "SAFE" | "READ" => RiskTier::Low,
+        "MEDIUM" | "LOCAL_REVERSIBLE" => RiskTier::Medium,
+        "HIGH" | "SENSITIVE" | "HIGH_IMPACT" | "CRITICAL" | "DENIED" => RiskTier::High,
+        _ => RiskTier::Medium,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn validates_schemas_and_loads_workspace_skill_manifests() {
+        let reg = DefensiveToolRegistry::new();
+        reg.register(
+            ToolDefinition {
+                name: "echo_msg".to_string(),
+                description: "Echo a message".to_string(),
+                category: ToolCategory::General,
+                execution_tier: "tier1_native".to_string(),
+                risk_tier: RiskTier::Low,
+                timeout_seconds: 5.0,
+                requires_approval: false,
+                parameters: HashMap::from([(
+                    "text".to_string(),
+                    ToolParameterSpec {
+                        param_type: "string".to_string(),
+                        description: "Input text".to_string(),
+                        default: None,
+                        enum_values: None,
+                        items: None,
+                    },
+                )]),
+                required: vec!["text".to_string()],
+                enabled: true,
+                is_mcp: false,
+                mcp_server: None,
+            },
+            Some(Arc::new(|args| Box::pin(async move { Ok(args) }))),
+        );
+
+        assert!(reg.dispatch("missing_tool", json!({})).await.is_err());
+        assert!(reg.dispatch("echo_msg", json!({})).await.is_err());
+        assert!(reg
+            .dispatch("echo_msg", json!({"text": 123}))
+            .await
+            .is_err());
+        let ok = reg
+            .dispatch("echo_msg", json!({"text": "hello"}))
+            .await
+            .unwrap();
+        assert_eq!(ok["text"], "hello");
+
+        let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("skills");
+        let count = reg.load_skill_manifests(&manifest_root).unwrap();
+        assert!(count >= 7, "expected workspace skill manifests");
+        assert!(reg.get_definition("docker_list_containers").is_some());
+        assert!(reg.get_definition("open_application").is_some());
+    }
+}

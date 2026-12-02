@@ -1,0 +1,108 @@
+use crate::dispatcher::ProtocolDispatcher;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
+use son_core::{IpcMessageEnvelope, IpcResponseEnvelope};
+use son_runtime::EventBus;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_util::sync::CancellationToken;
+
+const MAX_CONCURRENT_WS_CLIENTS: usize = 32;
+const MAX_WS_PAYLOAD_BYTES: usize = 10 * 1024 * 1024;
+
+/// Local WebSocket gateway (`ws://127.0.0.1:8765`) streaming `EventBus` updates
+/// and serving JSON envelopes to companion / future mobile clients.
+pub async fn serve_websocket(
+    bind_addr: String,
+    dispatcher: Arc<ProtocolDispatcher>,
+    events: Arc<EventBus>,
+    shutdown: CancellationToken,
+) -> std::io::Result<()> {
+    let listener = TcpListener::bind(&bind_addr).await?;
+    let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_WS_CLIENTS));
+    tracing::info!(addr = %bind_addr, "SON WebSocket gateway listening");
+
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accepted = listener.accept() => {
+                let Ok((stream, _peer)) = accepted else {
+                    continue;
+                };
+                let Ok(permit) = Arc::clone(&semaphore).try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let disp = Arc::clone(&dispatcher);
+                let mut rx = events.subscribe();
+                let tok = shutdown.clone();
+                let token_required = std::env::var("SON_IPC_TOKEN")
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false);
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let Ok(ws_stream) = accept_async(stream).await else {
+                        return;
+                    };
+                    let mut authenticated = !token_required;
+                    let (mut write, mut read) = ws_stream.split();
+                    loop {
+                        tokio::select! {
+                            _ = tok.cancelled() => break,
+                            Ok(evt) = rx.recv(), if authenticated => {
+                                if let Ok(txt) = serde_json::to_string(&evt) {
+                                    if write.send(Message::Text(txt.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            msg_opt = read.next() => {
+                                match msg_opt {
+                                    Some(Ok(Message::Text(txt))) => {
+                                        if txt.len() > MAX_WS_PAYLOAD_BYTES {
+                                            break;
+                                        }
+                                        if let Ok(env) = serde_json::from_str::<IpcMessageEnvelope>(&txt) {
+                                            if !authenticated && env.action != "handshake" && env.action != "ping" {
+                                                let mut denied = IpcResponseEnvelope::ok(
+                                                    &env.action,
+                                                    &env.request_id,
+                                                    json!({
+                                                        "status": "UNAUTHORIZED",
+                                                        "message": "Authenticate via handshake before sending actions."
+                                                    }),
+                                                );
+                                                denied.error = Some("UNAUTHORIZED".to_string());
+                                                if let Ok(out) = serde_json::to_string(&denied) {
+                                                    let _ = write.send(Message::Text(out.into())).await;
+                                                }
+                                                continue;
+                                            }
+                                            let is_hs = env.action == "handshake";
+                                            let resp = disp.dispatch_envelope(env).await;
+                                            if is_hs
+                                                && resp.payload.get("status").and_then(|v| v.as_str())
+                                                    == Some("AUTHENTICATED")
+                                            {
+                                                authenticated = true;
+                                            }
+                                            if let Ok(out) = serde_json::to_string(&resp) {
+                                                let _ = write.send(Message::Text(out.into())).await;
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+    Ok(())
+}

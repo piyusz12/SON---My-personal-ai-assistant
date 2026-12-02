@@ -26,7 +26,9 @@
 | `uvicorn` | Latest | ASGI web server | Remote/Web gateway |
 | `numba` | Latest | LLVM JIT compiler with AVX2 SIMD vectorization | Native audio/math |
 | `comtypes` | Latest | Win32 COM interop for UIAutomationCore | Tier 3 UI automation |
-| `pywinauto` | Optional | Windows GUI automation wrapper | Tier 3 UI automation |
+| `mss` | Latest | High-performance multi-monitor screen capture | Tier 4 screen observation |
+| `rapidocr-onnxruntime` | Latest | Fast local OCR engine using ONNX Runtime | Tier 4 visual text grounding |
+| `pyautogui` | Latest | Programmatic input simulation with failsafe | Tier 4 visual actions |
 | `mcp` / `fastmcp`| Latest | Model Context Protocol client/server SDK | Tier 1 tool protocol |
 
 ### 1.2 C# .NET 8 Desktop Dependencies (`SON.Desktop`)
@@ -75,11 +77,19 @@ graph TD
     end
 
     subgraph Execution_Subsystem [Execution Layer]
-        EXEC_ROUTER[core.router.execution_router]
+        EXEC_ROUTER[core.execution.execution_router]
+        TIER1[core.execution.tier1_native]
+        TIER2[core.execution.tier2_shell]
+        TIER3[core.execution.tier3_uia]
+        TIER4[core.execution.tier4_visual]
         ACT_EXEC[core.action_executor.ActionExecutor]
+        MCP_MGR[core.mcp.manager.MCPManager]
+        MCP_CLIENT[core.mcp.client.MCPClient]
+        MCP_ADAPT[core.mcp.tool_adapter.MCPToolAdapter]
         PLUGINS[plugins.*]
         TOOLS[tools.*]
         SKILLS[skills.*]
+        MCP_EXT[External MCP Servers]
     end
 
     WPF_EXE -->|Named Pipe| PIPE_SRV
@@ -87,6 +97,8 @@ graph TD
     DISP --> ORCH
     MAIN --> HOST
     HOST --> ORCH
+    HOST --> EXEC_ROUTER
+    HOST --> MCP_MGR
 
     ORCH --> SEC_CTX
     ORCH --> POLICY
@@ -97,9 +109,18 @@ graph TD
     ORCH --> MEM_MGR
     ORCH --> ACT_EXEC
     ACT_EXEC --> EXEC_ROUTER
+    EXEC_ROUTER --> TIER1
+    EXEC_ROUTER --> TIER2
+    EXEC_ROUTER --> TIER3
+    EXEC_ROUTER --> TIER4
     EXEC_ROUTER --> SKILLS
     EXEC_ROUTER --> PLUGINS
     EXEC_ROUTER --> TOOLS
+    EXEC_ROUTER --> TOOL_REG
+    MCP_MGR --> MCP_CLIENT
+    MCP_MGR --> MCP_ADAPT
+    MCP_ADAPT --> TOOL_REG
+    MCP_CLIENT <--> MCP_EXT
 
     MEM_MGR --> RAM_MEM
     MEM_MGR --> STRUCT_MEM

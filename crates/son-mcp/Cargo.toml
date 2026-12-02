@@ -1,0 +1,23 @@
+[package]
+name = "son-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+dashmap.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+son-security = { path = "../son-security" }
+son-tools = { path = "../son-tools" }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3.15"

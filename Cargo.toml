@@ -1,0 +1,103 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/son-config",
+    "crates/son-telemetry",
+    "crates/son-core",
+    "crates/son-runtime",
+    "crates/son-security",
+    "crates/son-windows",
+    "crates/son-browser",
+    "crates/son-tools",
+    "crates/son-execution",
+    "crates/son-memory",
+    "crates/son-models",
+    "crates/son-mcp",
+    "crates/son-voice",
+    "crates/son-vision",
+    "crates/son-automation",
+    "crates/son-workflow",
+    "crates/son-ipc",
+    "apps/son-backend",
+]
+
+[workspace.package]
+version = "3.0.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = "0.8"
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+cpal = "0.18"
+dashmap = "6.1"
+futures-util = "0.3"
+hmac = "0.13"
+image = "0.25"
+lru = "0.16"
+nvml-wrapper = "0.13"
+parking_lot = "0.12"
+regex = "1.11"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+rmcp = { version = "3.12", default-features = false, features = ["base64", "chrono", "client", "transport-child-process", "transport-streamable-http-client-reqwest", "client-side-sse"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+scraper = "0.29"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+subtle = "2.6"
+sysinfo = "0.40"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
+tokio-tungstenite = "0.30"
+tokio-util = { version = "0.7", features = ["rt"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+url = "2.5"
+uuid = { version = "1.12", features = ["v4", "serde"] }
+walkdir = "2.5"
+windows = { version = "0.101", features = [
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Power",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_Storage_Xps",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zip = "9.9"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

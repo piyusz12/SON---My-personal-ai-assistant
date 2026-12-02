@@ -1,0 +1,309 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::process::Command;
+use sysinfo::{Pid, Signal, System};
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ProcessError {
+    #[error("Security Error: Application '{0}' is not in the approved executable allowlist.")]
+    UnapprovedApplication(String),
+
+    #[error("Security Error: Refusing to terminate critical OS process '{0}'.")]
+    CriticalProcessProtected(String),
+
+    #[error("Process launch failed: {0}")]
+    LaunchFailed(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExecutableEntry {
+    pub key: String,
+    pub binary: String,
+    pub is_uri: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub cpu_usage: f32,
+    pub memory_mb: f64,
+}
+
+const CRITICAL_PROCESSES: &[&str] = &[
+    "system",
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "winlogon.exe",
+    "explorer.exe",
+];
+
+/// Approved executable registry & safe Windows process manager.
+#[derive(Debug)]
+pub struct NativeProcessManager {
+    allowlist: HashMap<String, ExecutableEntry>,
+}
+
+impl Default for NativeProcessManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NativeProcessManager {
+    pub fn new() -> Self {
+        let mut map = HashMap::new();
+        let entries = [
+            ("vscode", "code", false, "Visual Studio Code"),
+            ("vs code", "code", false, "Visual Studio Code"),
+            ("visual studio code", "code", false, "Visual Studio Code"),
+            ("code", "code", false, "Visual Studio Code CLI"),
+            (
+                "chrome",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                false,
+                "Google Chrome",
+            ),
+            (
+                "google chrome",
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                false,
+                "Google Chrome",
+            ),
+            (
+                "firefox",
+                r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                false,
+                "Mozilla Firefox",
+            ),
+            (
+                "edge",
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                false,
+                "Microsoft Edge",
+            ),
+            (
+                "msedge",
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                false,
+                "Microsoft Edge",
+            ),
+            ("notepad", "notepad.exe", false, "Windows Notepad"),
+            ("explorer", "explorer.exe", false, "Windows File Explorer"),
+            (
+                "file explorer",
+                "explorer.exe",
+                false,
+                "Windows File Explorer",
+            ),
+            ("calculator", "calc.exe", false, "Windows Calculator"),
+            ("calc", "calc.exe", false, "Windows Calculator"),
+            ("terminal", "wt.exe", false, "Windows Terminal"),
+            ("windows terminal", "wt.exe", false, "Windows Terminal"),
+            ("paint", "mspaint.exe", false, "Microsoft Paint"),
+            ("snipping tool", "snippingtool.exe", false, "Snipping Tool"),
+            ("task manager", "taskmgr.exe", false, "Windows Task Manager"),
+            ("word", "winword.exe", false, "Microsoft Word"),
+            ("excel", "excel.exe", false, "Microsoft Excel"),
+            ("powerpoint", "powerpnt.exe", false, "Microsoft PowerPoint"),
+            ("git", "git", false, "Git CLI"),
+            ("docker", "docker", false, "Docker CLI"),
+            ("python", "python", false, "Python Interpreter"),
+            ("powershell", "powershell.exe", false, "Windows PowerShell"),
+            ("spotify", "spotify:", true, "Spotify Desktop"),
+            ("settings", "ms-settings:", true, "Windows Settings"),
+        ];
+        for (key, bin, is_uri, desc) in entries {
+            map.insert(
+                key.to_string(),
+                ExecutableEntry {
+                    key: key.to_string(),
+                    binary: bin.to_string(),
+                    is_uri,
+                    description: desc.to_string(),
+                },
+            );
+        }
+        Self { allowlist: map }
+    }
+
+    pub fn resolve(&self, name: &str) -> Option<&ExecutableEntry> {
+        self.allowlist.get(&name.trim().to_ascii_lowercase())
+    }
+
+    pub fn list_approved(&self) -> Vec<ExecutableEntry> {
+        let mut v: Vec<_> = self.allowlist.values().cloned().collect();
+        v.sort_by(|a, b| a.key.cmp(&b.key));
+        v
+    }
+
+    pub fn list_processes(limit: usize) -> Vec<ProcessInfo> {
+        let Ok(mut sys) = System::new_all() else {
+            return Vec::new();
+        };
+        sys.refresh_all();
+        let mut list: Vec<ProcessInfo> = sys
+            .processes()
+            .iter()
+            .map(|(pid, proc_)| ProcessInfo {
+                pid: pid.as_u32(),
+                name: proc_.name().to_string_lossy().into_owned(),
+                cpu_usage: proc_.cpu_usage(),
+                memory_mb: proc_.memory() as f64 / (1024.0 * 1024.0),
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            b.memory_mb
+                .total_cmp(&a.memory_mb)
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        list.truncate(limit);
+        list
+    }
+
+    pub fn is_app_running(name: &str) -> bool {
+        let needle = name.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        let Ok(mut sys) = System::new() else {
+            return false;
+        };
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        sys.processes().values().any(|p| {
+            p.name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains(&needle)
+        })
+    }
+
+    /// Launch an allowlisted desktop application safely (`shell=False`, no interpolation).
+    pub fn launch_application(&self, name: &str, args: &[String]) -> Result<u32, ProcessError> {
+        let entry = self
+            .resolve(name)
+            .ok_or_else(|| ProcessError::UnapprovedApplication(name.to_string()))?;
+
+        if entry.is_uri {
+            Self::open_approved_url(&entry.binary)?;
+            return Ok(0);
+        }
+
+        let child = Command::new(&entry.binary)
+            .args(args)
+            .spawn()
+            .map_err(|e| ProcessError::LaunchFailed(format!("{}: {e}", entry.binary)))?;
+        Ok(child.id())
+    }
+
+    /// Safely open a validated `https://` URL or allowlisted Windows URI (`ms-settings:`, `spotify:`).
+    pub fn open_approved_url(target: &str) -> Result<(), ProcessError> {
+        let clean = target.trim();
+        let allowed = clean.starts_with("https://")
+            || clean.starts_with("http://")
+            || clean == "spotify:"
+            || clean == "ms-settings:";
+        if !allowed {
+            return Err(ProcessError::UnapprovedApplication(clean.to_string()));
+        }
+
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = format!("{clean}\0").encode_utf16().collect();
+        // SAFETY: `op` and `file` are null-terminated UTF-16 buffers valid for the call duration.
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(op.as_ptr()),
+                PCWSTR(file.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) <= 32 {
+            return Err(ProcessError::LaunchFailed(format!(
+                "ShellExecuteW failed with code {}",
+                hinst.0 as isize
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn close_application(name: &str, force: bool) -> Result<usize, ProcessError> {
+        let needle = name.trim().to_ascii_lowercase();
+        if CRITICAL_PROCESSES
+            .iter()
+            .any(|crit| needle == *crit || format!("{needle}.exe") == *crit)
+        {
+            return Err(ProcessError::CriticalProcessProtected(name.to_string()));
+        }
+
+        let mut sys = System::new()
+            .map_err(|e| ProcessError::LaunchFailed(format!("sysinfo init failed: {e}")))?;
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let mut terminated = 0usize;
+        for proc_ in sys.processes().values() {
+            let pname = proc_.name().to_string_lossy().to_ascii_lowercase();
+            if pname == needle || pname == format!("{needle}.exe") {
+                if CRITICAL_PROCESSES.contains(&pname.as_str()) {
+                    return Err(ProcessError::CriticalProcessProtected(pname));
+                }
+                if force {
+                    if proc_.kill() {
+                        terminated += 1;
+                    }
+                } else if proc_.kill_with(Signal::Term).unwrap_or(false) || proc_.kill() {
+                    terminated += 1;
+                }
+            }
+        }
+        Ok(terminated)
+    }
+
+    pub fn kill_pid(pid: u32) -> Result<bool, ProcessError> {
+        let mut sys = System::new()
+            .map_err(|e| ProcessError::LaunchFailed(format!("sysinfo init failed: {e}")))?;
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        if let Some(p) = sys.process(Pid::from_u32(pid)) {
+            let pname = p.name().to_string_lossy().to_ascii_lowercase();
+            if CRITICAL_PROCESSES.contains(&pname.as_str()) {
+                return Err(ProcessError::CriticalProcessProtected(pname));
+            }
+            return Ok(p.kill());
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforces_executable_allowlist_and_protects_os_processes() {
+        let mgr = NativeProcessManager::new();
+        assert!(mgr.resolve("notepad").is_some());
+        assert!(mgr.resolve("evil_malware").is_none());
+        assert!(matches!(
+            mgr.launch_application("unapproved_binary", &[]),
+            Err(ProcessError::UnapprovedApplication(_))
+        ));
+        assert!(matches!(
+            NativeProcessManager::close_application("lsass.exe", true),
+            Err(ProcessError::CriticalProcessProtected(_))
+        ));
+        assert!(!NativeProcessManager::list_processes(10).is_empty());
+    }
+}

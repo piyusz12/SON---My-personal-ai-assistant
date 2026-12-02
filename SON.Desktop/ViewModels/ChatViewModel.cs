@@ -40,7 +40,7 @@ namespace SON.Desktop.ViewModels
                 IsConnected = connected;
                 if (!connected)
                 {
-                    ErrorMessage = "Backend disconnected. Please check that the Python service is active.";
+                    ErrorMessage = "Backend disconnected. Please check that the SON Rust backend is active.";
                 }
                 else
                 {

@@ -1,0 +1,24 @@
+[package]
+name = "son-execution"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+dashmap.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+son-browser = { path = "../son-browser" }
+son-security = { path = "../son-security" }
+son-tools = { path = "../son-tools" }
+son-windows = { path = "../son-windows" }
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3.15"

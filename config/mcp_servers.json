@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "servers": [
+    {
+      "id": "integration-srv",
+      "name": "Integration Test Server",
+      "transport": "stdio",
+      "enabled": true,
+      "command": "python",
+      "args": [
+        "-c",
+        "print('integration')"
+      ],
+      "working_directory": null,
+      "environment_refs": [],
+      "url": null,
+      "credential_ref": null,
+      "startup_timeout": 5.0,
+      "request_timeout": 5.0,
+      "max_reconnect_attempts": 3,
+      "reconnect_backoff_base": 1.5,
+      "risk_overrides": {}
+    }
+  ]
+}

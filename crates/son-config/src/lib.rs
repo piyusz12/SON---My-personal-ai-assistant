@@ -1,0 +1,626 @@
+//! Strongly typed configuration loader and validator for SON V3.
+//!
+//! Preserves exact backward compatibility with `core/config.py`, `data/app_settings.json`,
+//! and `SON_*` / `OLLAMA_HOST` environment variable overrides while keeping plaintext
+//! secrets out of configuration files.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+
+/// Configuration validation and loading errors.
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("I/O error reading configuration file '{path}': {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("Failed to parse TOML configuration in '{path}': {source}")]
+    TomlParse {
+        path: PathBuf,
+        #[source]
+        source: Box<toml::de::Error>,
+    },
+
+    #[error("Invalid configuration value for '{field}': {message}")]
+    Validation {
+        field: &'static str,
+        message: String,
+    },
+
+    #[error("Security violation: plaintext secret key '{key}' is forbidden inside config files; use environment variable references instead")]
+    PlaintextSecretForbidden { key: String },
+}
+
+/// Legacy permission level classification mapped onto SON V3 Risk Tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityLevel {
+    Safe,
+    Medium,
+    Sensitive,
+    Critical,
+}
+
+/// Authoritative backend engine selector for staged cutover & rollback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendEngine {
+    #[default]
+    Rust,
+    Python,
+}
+
+/// Filesystem paths resolved relative to the SON workspace root.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathsConfig {
+    pub root_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    pub memory_dir: PathBuf,
+    pub screenshots_dir: PathBuf,
+    pub skills_dir: PathBuf,
+}
+
+impl PathsConfig {
+    /// Construct standard SON directory layout from `root_dir`.
+    pub fn from_root(root_dir: impl Into<PathBuf>) -> Self {
+        let root_dir = root_dir.into();
+        Self {
+            config_dir: root_dir.join("config"),
+            data_dir: root_dir.join("data"),
+            logs_dir: root_dir.join("logs"),
+            memory_dir: root_dir.join("memory"),
+            screenshots_dir: root_dir.join("screenshots"),
+            skills_dir: root_dir.join("skills"),
+            root_dir,
+        }
+    }
+
+    /// Ensure runtime directories exist on disk.
+    pub fn ensure_directories(&self) -> Result<(), ConfigError> {
+        for dir in [
+            &self.config_dir,
+            &self.data_dir,
+            &self.logs_dir,
+            &self.memory_dir,
+            &self.screenshots_dir,
+        ] {
+            if !dir.exists() {
+                fs::create_dir_all(dir).map_err(|source| ConfigError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Local LLM & Ollama model settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ModelsConfig {
+    pub ollama_host: String,
+    pub main_model: String,
+    pub coding_model: String,
+    pub vision_model: String,
+    pub embed_model: String,
+    pub temperature: f32,
+    pub context_window: u32,
+    pub stream: bool,
+    pub max_tool_turns: u32,
+    pub tool_calling_enabled: bool,
+    pub keep_alive: String,
+    pub num_gpu: i32,
+    pub num_predict: i32,
+    pub num_batch: u32,
+    pub num_thread: u32,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        Self {
+            ollama_host: "http://localhost:11434".to_string(),
+            main_model: "llama3.2:latest".to_string(),
+            coding_model: "qwen2.5-coder:7b".to_string(),
+            vision_model: "qwen3-vl:8b".to_string(),
+            embed_model: "nomic-embed-text:latest".to_string(),
+            temperature: 0.7,
+            context_window: 4096,
+            stream: true,
+            max_tool_turns: 5,
+            tool_calling_enabled: true,
+            keep_alive: "30m".to_string(),
+            num_gpu: 99,
+            num_predict: 512,
+            num_batch: 1024,
+            num_thread: 8,
+        }
+    }
+}
+
+/// Hardware VRAM & compute cap settings tailored to RTX 4060 Laptop GPU (8 GB VRAM).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GpuConfig {
+    pub total_vram_mb: f64,
+    pub safety_margin_mb: f64,
+    pub max_util_percent: f64,
+    pub max_vram_percent: f64,
+}
+
+impl Default for GpuConfig {
+    fn default() -> Self {
+        Self {
+            total_vram_mb: 8188.0,
+            safety_margin_mb: 512.0,
+            max_util_percent: 95.0,
+            max_vram_percent: 95.0,
+        }
+    }
+}
+
+/// Audio, VAD, STT, TTS, and Wake-word configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct VoiceConfig {
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub vad_silence_threshold: f32,
+    pub vad_silence_duration: f32,
+    pub wakeword_enabled: bool,
+    pub wakeword_model: String,
+    pub wakeword_threshold: f32,
+    pub whisper_model: String,
+    pub whisper_device: String,
+    pub whisper_compute_type: String,
+    pub whisper_cli_path: Option<String>,
+    pub whisper_model_path: Option<String>,
+    pub piper_model_path: String,
+    pub piper_config_path: String,
+    pub tts_sample_rate: u32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 16000,
+            channels: 1,
+            vad_silence_threshold: 0.015,
+            vad_silence_duration: 1.2,
+            wakeword_enabled: false,
+            wakeword_model: "hey_jarvis".to_string(),
+            wakeword_threshold: 0.5,
+            whisper_model: "medium".to_string(),
+            whisper_device: "cuda".to_string(),
+            whisper_compute_type: "float16".to_string(),
+            whisper_cli_path: None,
+            whisper_model_path: None,
+            piper_model_path: "models/en_US-lessac-medium.onnx".to_string(),
+            piper_config_path: "models/en_US-lessac-medium.onnx.json".to_string(),
+            tts_sample_rate: 22050,
+        }
+    }
+}
+
+/// Screen vision & privacy camera settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct VisionConfig {
+    pub vision_enabled: bool,
+    pub camera_enabled: bool,
+    pub camera_auto_start: bool,
+    pub camera_event_loop_enabled: bool,
+}
+
+impl Default for VisionConfig {
+    fn default() -> Self {
+        Self {
+            vision_enabled: true,
+            camera_enabled: true,
+            camera_auto_start: false,
+            camera_event_loop_enabled: false,
+        }
+    }
+}
+
+/// IPC, WebSocket, and feature toggles for the Rust runtime.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RuntimeSettings {
+    pub ipc_pipe_name: String,
+    pub ws_host: String,
+    pub ws_port: u16,
+    pub internet_enabled: bool,
+    pub command_timeout_secs: u64,
+    pub max_ipc_message_bytes: usize,
+    pub event_bus_capacity: usize,
+    pub backend_engine: BackendEngine,
+    pub allow_python_workers: bool,
+}
+
+impl Default for RuntimeSettings {
+    fn default() -> Self {
+        Self {
+            ipc_pipe_name: r"\\.\pipe\son_desktop_ipc".to_string(),
+            ws_host: "127.0.0.1".to_string(),
+            ws_port: 8765,
+            internet_enabled: true,
+            command_timeout_secs: 60,
+            max_ipc_message_bytes: 10 * 1024 * 1024,
+            event_bus_capacity: 512,
+            backend_engine: BackendEngine::Rust,
+            allow_python_workers: true,
+        }
+    }
+}
+
+/// Staged subsystem migration flags ensuring a single authoritative engine per layer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct MigrationFlags {
+    pub enable_rust_config: bool,
+    pub enable_rust_models: bool,
+    pub enable_rust_windows: bool,
+    pub enable_rust_security: bool,
+    pub enable_rust_memory: bool,
+    pub enable_rust_mcp: bool,
+    pub enable_rust_orchestrator: bool,
+    pub enable_rust_ipc: bool,
+}
+
+/// Reference to an environment secret (never stores the raw secret itself).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SecretRef {
+    pub env_var: String,
+}
+
+impl SecretRef {
+    pub fn new(env_var: impl Into<String>) -> Self {
+        Self {
+            env_var: env_var.into(),
+        }
+    }
+
+    /// Resolve secret value from environment at runtime without persisting it.
+    pub fn resolve(&self) -> Option<String> {
+        env::var(&self.env_var)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+}
+
+/// Raw TOML configuration schema (`config/son.toml`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct TomlFileSchema {
+    pub models: ModelsConfig,
+    pub gpu: GpuConfig,
+    pub voice: VoiceConfig,
+    pub vision: VisionConfig,
+    pub runtime: RuntimeSettings,
+    pub migration: MigrationFlags,
+    pub secret_refs: BTreeMap<String, String>,
+}
+
+/// Legacy `data/app_settings.json` fields shared with `SON.Desktop`.
+#[derive(Debug, Deserialize, Default)]
+struct AppSettingsJson {
+    #[serde(rename = "DefaultModel")]
+    default_model: Option<String>,
+    #[serde(rename = "OllamaHost")]
+    ollama_host: Option<String>,
+}
+
+/// Master strongly typed application configuration for SON V3.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SonConfig {
+    pub paths: PathsConfig,
+    pub models: ModelsConfig,
+    pub gpu: GpuConfig,
+    pub voice: VoiceConfig,
+    pub vision: VisionConfig,
+    pub runtime: RuntimeSettings,
+    pub migration: MigrationFlags,
+    pub secret_refs: BTreeMap<String, SecretRef>,
+}
+
+impl SonConfig {
+    /// Load configuration using `SON_ROOT_DIR` (or auto-detected `C:\AI\SON` / cwd),
+    /// optional `config/son.toml`, `data/app_settings.json`, and environment overrides.
+    pub fn load() -> Result<Self, ConfigError> {
+        let root_dir = detect_root_dir();
+        Self::load_from_root(&root_dir)
+    }
+
+    /// Load and validate configuration rooted at `root_dir`.
+    pub fn load_from_root(root_dir: &Path) -> Result<Self, ConfigError> {
+        let paths = PathsConfig::from_root(root_dir);
+        let toml_path = paths.config_dir.join("son.toml");
+
+        let mut schema = if toml_path.exists() {
+            let raw = fs::read_to_string(&toml_path).map_err(|source| ConfigError::Io {
+                path: toml_path.clone(),
+                source,
+            })?;
+            let value: toml::Value =
+                toml::from_str(&raw).map_err(|source| ConfigError::TomlParse {
+                    path: toml_path.clone(),
+                    source: Box::new(source),
+                })?;
+            reject_plaintext_secrets(&value)?;
+            value
+                .try_into::<TomlFileSchema>()
+                .map_err(|source| ConfigError::TomlParse {
+                    path: toml_path,
+                    source: Box::new(source),
+                })?
+        } else {
+            TomlFileSchema::default()
+        };
+
+        // Preserve user settings configured via C# WPF desktop (`data/app_settings.json`)
+        let app_settings_path = paths.data_dir.join("app_settings.json");
+        if app_settings_path.exists() {
+            if let Ok(raw_json) = fs::read_to_string(&app_settings_path) {
+                if let Ok(app_settings) = serde_json::from_str::<AppSettingsJson>(&raw_json) {
+                    if let Some(model) = app_settings.default_model.filter(|s| !s.trim().is_empty())
+                    {
+                        schema.models.main_model = model;
+                    }
+                    if let Some(host) = app_settings.ollama_host.filter(|s| !s.trim().is_empty()) {
+                        schema.models.ollama_host = host;
+                    }
+                }
+            }
+        }
+
+        // Standard environment variable overrides (matching core/config.py)
+        apply_env_overrides(&mut schema);
+
+        let mut secret_refs = BTreeMap::new();
+        secret_refs.insert("ipc_token".to_string(), SecretRef::new("SON_IPC_TOKEN"));
+        secret_refs.insert("e2b_api_key".to_string(), SecretRef::new("E2B_API_KEY"));
+        for (alias, env_name) in schema.secret_refs {
+            secret_refs.insert(alias, SecretRef::new(env_name));
+        }
+
+        let cfg = Self {
+            paths,
+            models: schema.models,
+            gpu: schema.gpu,
+            voice: schema.voice,
+            vision: schema.vision,
+            runtime: schema.runtime,
+            migration: schema.migration,
+            secret_refs,
+        };
+
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Enforce structural, security, and hardware safety invariants on configuration.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if !(0.0..=2.0).contains(&self.models.temperature) {
+            return Err(ConfigError::Validation {
+                field: "models.temperature",
+                message: format!("must be in [0.0, 2.0], got {}", self.models.temperature),
+            });
+        }
+        if self.models.context_window < 256 {
+            return Err(ConfigError::Validation {
+                field: "models.context_window",
+                message: "must be at least 256 tokens".to_string(),
+            });
+        }
+        if self.gpu.max_util_percent <= 0.0 || self.gpu.max_util_percent > 95.0 {
+            return Err(ConfigError::Validation {
+                field: "gpu.max_util_percent",
+                message: format!(
+                    "hardware ceiling cannot exceed 95.0%, got {}",
+                    self.gpu.max_util_percent
+                ),
+            });
+        }
+        if self.gpu.max_vram_percent <= 0.0 || self.gpu.max_vram_percent > 95.0 {
+            return Err(ConfigError::Validation {
+                field: "gpu.max_vram_percent",
+                message: format!(
+                    "VRAM ceiling cannot exceed 95.0%, got {}",
+                    self.gpu.max_vram_percent
+                ),
+            });
+        }
+        if !self.runtime.ipc_pipe_name.starts_with(r"\\.\pipe\") {
+            return Err(ConfigError::Validation {
+                field: "runtime.ipc_pipe_name",
+                message: "IPC pipe name must stay under local Windows \\\\.\\pipe\\ namespace"
+                    .to_string(),
+            });
+        }
+        if self.runtime.ws_host != "127.0.0.1" && self.runtime.ws_host != "localhost" {
+            return Err(ConfigError::Validation {
+                field: "runtime.ws_host",
+                message: "WebSocket gateway must bind strictly to loopback (127.0.0.1)".to_string(),
+            });
+        }
+        if self.runtime.max_ipc_message_bytes == 0
+            || self.runtime.max_ipc_message_bytes > 32 * 1024 * 1024
+        {
+            return Err(ConfigError::Validation {
+                field: "runtime.max_ipc_message_bytes",
+                message: "must be between 1 byte and 32 MiB".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Maximum allowed VRAM allocation in megabytes under configured ceiling.
+    pub fn max_allowed_vram_mb(&self) -> f64 {
+        self.gpu.total_vram_mb * (self.gpu.max_vram_percent / 100.0)
+    }
+}
+
+fn detect_root_dir() -> PathBuf {
+    if let Ok(explicit) = env::var("SON_ROOT_DIR") {
+        let p = PathBuf::from(explicit);
+        if p.exists() {
+            return p;
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        if cwd.join("SON.sln").exists() || cwd.join("Cargo.toml").exists() {
+            return cwd;
+        }
+    }
+    let default_win = PathBuf::from(r"C:\AI\SON");
+    if default_win.exists() {
+        return default_win;
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn apply_env_overrides(schema: &mut TomlFileSchema) {
+    if let Ok(v) = env::var("OLLAMA_HOST") {
+        if !v.trim().is_empty() {
+            schema.models.ollama_host = v;
+        }
+    }
+    if let Ok(v) = env::var("SON_MAIN_MODEL") {
+        if !v.trim().is_empty() {
+            schema.models.main_model = v;
+        }
+    }
+    if let Ok(v) = env::var("SON_CODING_MODEL") {
+        if !v.trim().is_empty() {
+            schema.models.coding_model = v;
+        }
+    }
+    if let Ok(v) = env::var("SON_VISION_MODEL") {
+        if !v.trim().is_empty() {
+            schema.models.vision_model = v;
+        }
+    }
+    if let Ok(v) = env::var("SON_EMBED_MODEL") {
+        if !v.trim().is_empty() {
+            schema.models.embed_model = v;
+        }
+    }
+    if let Ok(v) = env::var("SON_WHISPER_CLI") {
+        if !v.trim().is_empty() {
+            schema.voice.whisper_cli_path = Some(v);
+        }
+    }
+    if let Ok(v) = env::var("SON_WHISPER_MODEL") {
+        if !v.trim().is_empty() {
+            schema.voice.whisper_model_path = Some(v);
+        }
+    }
+    if let Ok(v) = env::var("SON_BACKEND_ENGINE") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "python" => schema.runtime.backend_engine = BackendEngine::Python,
+            "rust" => schema.runtime.backend_engine = BackendEngine::Rust,
+            _ => {}
+        }
+    }
+}
+
+fn reject_plaintext_secrets(value: &toml::Value) -> Result<(), ConfigError> {
+    const FORBIDDEN_KEYS: &[&str] = &[
+        "api_key",
+        "secret_key",
+        "password",
+        "auth_token",
+        "private_key",
+        "e2b_api_key",
+        "github_token",
+    ];
+    if let toml::Value::Table(table) = value {
+        for (k, v) in table {
+            let lower = k.to_ascii_lowercase();
+            if lower != "secret_refs" && FORBIDDEN_KEYS.contains(&lower.as_str()) {
+                return Err(ConfigError::PlaintextSecretForbidden { key: k.clone() });
+            }
+            reject_plaintext_secrets(v)?;
+        }
+    } else if let toml::Value::Array(items) = value {
+        for item in items {
+            reject_plaintext_secrets(item)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn loads_defaults_when_no_toml_exists() {
+        let dir = TempDir::new().expect("temp dir");
+        let cfg = SonConfig::load_from_root(dir.path()).expect("default config");
+        assert_eq!(cfg.models.main_model, "llama3.2:latest");
+        assert_eq!(cfg.models.coding_model, "qwen2.5-coder:7b");
+        assert!((cfg.gpu.max_vram_percent - 95.0).abs() < f64::EPSILON);
+        assert_eq!(cfg.runtime.ipc_pipe_name, r"\\.\pipe\son_desktop_ipc");
+        assert_eq!(cfg.runtime.ws_host, "127.0.0.1");
+        assert_eq!(cfg.runtime.ws_port, 8765);
+    }
+
+    #[test]
+    fn loads_app_settings_json_compatibility() {
+        let dir = TempDir::new().expect("temp dir");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).expect("mkdir data");
+        fs::write(
+            data_dir.join("app_settings.json"),
+            r#"{"DefaultModel": "Qwen3:8b", "OllamaHost": "http://127.0.0.1:11434"}"#,
+        )
+        .expect("write settings");
+
+        let cfg = SonConfig::load_from_root(dir.path()).expect("load config");
+        assert_eq!(cfg.models.main_model, "Qwen3:8b");
+        assert_eq!(cfg.models.ollama_host, "http://127.0.0.1:11434");
+    }
+
+    #[test]
+    fn rejects_plaintext_secret_in_toml() {
+        let dir = TempDir::new().expect("temp dir");
+        let cfg_dir = dir.path().join("config");
+        fs::create_dir_all(&cfg_dir).expect("mkdir config");
+        fs::write(cfg_dir.join("son.toml"), "api_key = \"sk-secret-123\"\n").expect("write toml");
+
+        let err = SonConfig::load_from_root(dir.path()).expect_err("must block plaintext secret");
+        assert!(matches!(err, ConfigError::PlaintextSecretForbidden { .. }));
+    }
+
+    #[test]
+    fn enforces_gpu_95_percent_safety_ceiling() {
+        let dir = TempDir::new().expect("temp dir");
+        let cfg_dir = dir.path().join("config");
+        fs::create_dir_all(&cfg_dir).expect("mkdir config");
+        fs::write(cfg_dir.join("son.toml"), "[gpu]\nmax_vram_percent = 99.0\n")
+            .expect("write toml");
+
+        let err = SonConfig::load_from_root(dir.path()).expect_err("must reject >95% VRAM cap");
+        assert!(matches!(
+            err,
+            ConfigError::Validation {
+                field: "gpu.max_vram_percent",
+                ..
+            }
+        ));
+    }
+}

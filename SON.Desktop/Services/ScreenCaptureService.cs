@@ -65,7 +65,10 @@ namespace SON.Desktop.Services
                 hBitmap = CreateCompatibleBitmap(hdcSrc, w, h);
                 hOld = SelectObject(hdcDest, hBitmap);
 
-                BitBlt(hdcDest, 0, 0, w, h, hdcSrc, 0, 0, SRCCOPY);
+                if (!BitBlt(hdcDest, 0, 0, w, h, hdcSrc, 0, 0, SRCCOPY))
+                {
+                    return null;
+                }
 
                 var bsrc = Imaging.CreateBitmapSourceFromHBitmap(
                     hBitmap,
@@ -106,7 +109,7 @@ namespace SON.Desktop.Services
             var bsrc = CapturePrimaryDisplay();
             if (bsrc == null) throw new InvalidOperationException("Failed to capture primary display.");
 
-            string screenshotsDir = @"C:\AI\SON\data\screenshots";
+            string screenshotsDir = SonPaths.ScreenshotsDirectory;
             Directory.CreateDirectory(screenshotsDir);
             string filePath = targetFilePath ?? Path.Combine(screenshotsDir, "latest_capture.png");
 

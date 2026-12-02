@@ -1,0 +1,209 @@
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+use thiserror::Error;
+use tokio::process::Command;
+
+#[derive(Debug, Error)]
+pub enum ShellError {
+    #[error("Security Error: Executable '{0}' is not allowed in ControlledShellRunner.")]
+    UnapprovedExecutable(String),
+
+    #[error("Security Error: Argument contains forbidden shell chaining/injection token: '{0}'")]
+    ShellInjectionBlocked(String),
+
+    #[error("Security Error: Forbidden PowerShell pattern detected: '{0}'")]
+    ArbitraryPowershellBlocked(String),
+
+    #[error("Invalid working directory: '{0}'")]
+    InvalidWorkingDir(String),
+
+    #[error("Command timed out after {0}s")]
+    Timeout(u64),
+
+    #[error("Process execution failed: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ShellOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub duration_ms: u64,
+    pub truncated: bool,
+}
+
+static CHAIN_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| match Regex::new(r"[&|;`$><\r\n]") {
+    Ok(r) => r,
+    Err(_) => unreachable!(),
+});
+
+const APPROVED_SHELL_BINARIES: &[&str] = &[
+    "git",
+    "docker",
+    "code",
+    "code.cmd",
+    "powershell",
+    "powershell.exe",
+    "python",
+];
+
+const FORBIDDEN_PS_PATTERNS: &[&str] = &[
+    "-encodedcommand",
+    "-enc",
+    "downloadstring",
+    "invoke-expression",
+    "iex ",
+    "set-executionpolicy",
+    "start-process",
+    "net.webclient",
+];
+
+/// Hardened parameter-bound subprocess executor enforcing allowlists, arg safety, timeouts, and output caps.
+#[derive(Debug)]
+pub struct ControlledShellRunner {
+    max_output_bytes: usize,
+}
+
+impl Default for ControlledShellRunner {
+    fn default() -> Self {
+        Self::new(64 * 1024)
+    }
+}
+
+impl ControlledShellRunner {
+    pub fn new(max_output_bytes: usize) -> Self {
+        Self { max_output_bytes }
+    }
+
+    pub fn validate_args(binary: &str, args: &[String]) -> Result<(), ShellError> {
+        let clean_bin = Path::new(binary)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(binary)
+            .to_ascii_lowercase();
+
+        if !APPROVED_SHELL_BINARIES.contains(&clean_bin.as_str()) {
+            return Err(ShellError::UnapprovedExecutable(binary.to_string()));
+        }
+
+        let is_ps = clean_bin.starts_with("powershell");
+        for arg in args {
+            if CHAIN_TOKEN_RE.is_match(arg) {
+                return Err(ShellError::ShellInjectionBlocked(arg.clone()));
+            }
+            if is_ps {
+                let lower = arg.to_ascii_lowercase();
+                for pat in FORBIDDEN_PS_PATTERNS {
+                    if lower.contains(pat) {
+                        return Err(ShellError::ArbitraryPowershellBlocked((*pat).to_string()));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn run(
+        &self,
+        binary: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        timeout_secs: u64,
+    ) -> Result<ShellOutput, ShellError> {
+        Self::validate_args(binary, args)?;
+
+        if let Some(dir) = cwd {
+            if !dir.is_dir() {
+                return Err(ShellError::InvalidWorkingDir(dir.display().to_string()));
+            }
+        }
+
+        let mut cmd = Command::new(binary);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+
+        let start = Instant::now();
+        let child = cmd.spawn()?;
+        let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
+            .await
+            .map_err(|_| ShellError::Timeout(timeout_secs))??;
+
+        let mut truncated = false;
+        let bound = |bytes: &[u8], truncated: &mut bool| -> String {
+            if bytes.len() > self.max_output_bytes {
+                *truncated = true;
+                format!(
+                    "{}\n...[OUTPUT TRUNCATED]",
+                    String::from_utf8_lossy(&bytes[..self.max_output_bytes])
+                )
+            } else {
+                String::from_utf8_lossy(bytes).trim().to_string()
+            }
+        };
+
+        Ok(ShellOutput {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: bound(&out.stdout, &mut truncated),
+            stderr: bound(&out.stderr, &mut truncated),
+            duration_ms: start.elapsed().as_millis() as u64,
+            truncated,
+        })
+    }
+
+    /// Pre-approved read-only `git status --short` command template.
+    pub async fn git_status(&self, repo_path: &Path) -> Result<ShellOutput, ShellError> {
+        self.run(
+            "git",
+            &["status".to_string(), "--short".to_string()],
+            Some(repo_path),
+            15,
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_shell_chaining_arbitrary_powershell_and_unknown_binaries() {
+        assert!(matches!(
+            ControlledShellRunner::validate_args("cmd.exe", &["/c".into(), "dir".into()]),
+            Err(ShellError::UnapprovedExecutable(_))
+        ));
+        assert!(matches!(
+            ControlledShellRunner::validate_args("git", &["status; calc.exe".into()]),
+            Err(ShellError::ShellInjectionBlocked(_))
+        ));
+        assert!(matches!(
+            ControlledShellRunner::validate_args(
+                "powershell",
+                &["-EncodedCommand".into(), "AAAA".into()]
+            ),
+            Err(ShellError::ArbitraryPowershellBlocked(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn runs_git_status_safely() {
+        let runner = ControlledShellRunner::default();
+        let out = runner
+            .git_status(Path::new(r"C:\AI\SON"))
+            .await
+            .expect("git status");
+        assert_eq!(out.exit_code, 0);
+    }
+}

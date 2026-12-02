@@ -95,3 +95,62 @@ All external content retrieved by SON (webpage text, search results, document co
 1. **Zero Plaintext Secrets**: API keys, tokens, and passwords must never be stored in plaintext within source code, configuration files, or git commits.
 2. **Windows Credential Manager Integration**: Secrets are read at runtime from Windows Credential Manager (`keyring` / Windows DPAPI).
 3. **Automatic Audit Redaction**: The structured audit logger (`core/security/audit_logger.py`) applies a comprehensive regex mask against API keys (OpenAI, Anthropic, HuggingFace, GitHub tokens), passwords, and session secrets before writing to `logs/security_audit.jsonl`.
+
+---
+
+## 6. Model Context Protocol (MCP) Security Architecture (Phase 3)
+
+The Model Context Protocol (MCP) subsystem connects SON to external tool providers while maintaining zero-trust boundaries:
+
+1. **Subprocess Environment Isolation**:
+   - `MCPConfigManager.build_child_env()` sanitizes the child execution environment for stdio servers.
+   - Host secrets (e.g. `OPENAI_API_KEY`, Windows session tokens) are completely stripped.
+   - Only allowlisted base variables (`SAFE_CHILD_ENV_VARS`) and explicitly declared `environment_refs` are forwarded.
+
+2. **Untrusted Tool Output Enclosure**:
+   - Output from any external MCP tool is treated as unverified data.
+   - Outputs are strictly wrapped in XML boundary delimiters (`<untrusted_external_content>`) via `core/security/sanitizer.py`.
+   - Prompt injection patterns embedded in MCP outputs are detected, logged to the security audit trail, and neutralized before LLM consumption.
+
+3. **Dynamic Schema & Recursion Bounding**:
+   - Remote JSON schemas are validated through `SchemaBridge` with a maximum depth limit (`MAX_SCHEMA_DEPTH = 5`).
+   - Recursion depth limits and property count caps prevent parser exhaustion and memory inflation attacks.
+
+4. **Risk Classification & Cryptographic Approval Gate**:
+   - Discovered tools undergo local heuristic risk classification (`delete_*`, `purge_*`, `drop_*` are classified as `HIGH` risk).
+   - High-impact operations require explicit human confirmation via `ApprovalManager` and HMAC-SHA256 signature verification.
+   - Blind retries of non-idempotent or destructive remote tool calls are strictly prohibited.
+
+5. **Server Failure & Crash Isolation**:
+   - An unresponsive or crashed MCP server transitions to `ERROR` state without crashing `MCPManager` or impacting independent healthy servers.
+   - Reconnections are strictly bounded by `max_reconnect_attempts` with exponential backoff and jitter.
+
+---
+
+## 7. Hybrid GUI Automation & Visual Computer Use Security (Phase 4)
+
+Windows UI Automation (Tier 3) and Visual Computer Use (Tier 4) provide direct GUI interaction under strict defensive guarantees:
+
+1. **Defensive Schema Validation**:
+   - All 18 GUI tools are explicitly registered in `DefensiveToolRegistry` with strict Pydantic schemas in `core/security/schemas.py`.
+   - Arguments (e.g. window handles, automation IDs, coordinates, hotkeys) are strongly validated before execution.
+
+2. **Zero-Trust Coordinate Validation**:
+   - Every screen click point must be validated against `VirtualScreenMetrics` before execution (`coordinate_mapper.py`).
+   - Clicks intended for an application window must lie strictly within the target window's client bounds.
+   - Inset calculations (20% safe margin) ensure clicks land safely inside controls rather than on window borders or adjacent controls.
+
+3. **Visual Prompt Injection Neutralization**:
+   - Text extracted from application screens via OCR or UIA inspection is treated as untrusted input.
+   - All screen text is wrapped in cryptographic XML boundary tags:
+     `<untrusted_external_content source="gui_screen_ocr" source_type="ocr_text">...</untrusted_external_content>`
+   - Prompt injection patterns (such as instruction overrides, system role masquerading, or sensitive data exfiltration requests) are sanitized before being processed by the orchestrator.
+
+4. **Ephemeral In-Memory Observation**:
+   - Screenshot frames captured by `mss` are encoded directly into in-memory JPEG bytes.
+   - No temporary screen captures are written to disk, preventing sensitive data lingering in filesystem caches.
+   - Observations older than 5 seconds are marked stale and rejected to prevent acting on outdated UI states.
+
+5. **No Duplicate Execution Guarantee**:
+   - If an action outcome cannot be deterministically verified through pre/post visual diff or UIA state inspection, the system **halts** and alerts the user rather than blindly retrying a potentially non-idempotent action.
+

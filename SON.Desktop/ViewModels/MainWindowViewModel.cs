@@ -81,7 +81,25 @@ namespace SON.Desktop.ViewModels
                 }
             };
 
+            _backendProcessManager.BackendExited += (s, exitCode) =>
+            {
+                _ = HandleUnexpectedBackendExitAsync(exitCode);
+            };
+
             InitializeCommandPaletteItems();
+        }
+
+        private async Task HandleUnexpectedBackendExitAsync(int exitCode)
+        {
+            ConnectionStatus = $"Backend exited ({exitCode}) — recovering...";
+            StatusMessage = $"SON Rust backend exited unexpectedly ({exitCode}); attempting automatic restart...";
+            await Task.Delay(750);
+            bool recovered = await _backendProcessManager.EnsureBackendRunningAsync();
+            IsConnected = recovered;
+            ConnectionStatus = recovered ? "Backend Online (Recovered)" : "Backend Offline";
+            StatusMessage = recovered
+                ? "SON Rust orchestrator automatically recovered."
+                : (_backendProcessManager.LastError ?? "Automatic backend recovery failed.");
         }
 
         private void InitializeCommandPaletteItems()
@@ -98,11 +116,12 @@ namespace SON.Desktop.ViewModels
             AllCommands.Add(new CommandPaletteItem { Title = "Files Workspace", Subtitle = "Inspect and summarize files", Category = "Workspaces", Shortcut = "Ctrl+7", IconKey = "GeometryFiles", ExecuteAction = () => Navigate(NavigationPage.Files) });
             AllCommands.Add(new CommandPaletteItem { Title = "Coding Studio", Subtitle = "AI code assistance & terminal", Category = "Workspaces", Shortcut = "Ctrl+8", IconKey = "GeometryCode", ExecuteAction = () => Navigate(NavigationPage.Code) });
             AllCommands.Add(new CommandPaletteItem { Title = "Task & Agent Execution", Subtitle = "Multi-step workflow monitor", Category = "Workspaces", Shortcut = "Ctrl+9", IconKey = "GeometryTasks", ExecuteAction = () => Navigate(NavigationPage.Tasks) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Workflow Engine (V4)", Subtitle = "Durable autonomous plans, approvals & recovery", Category = "Workspaces", Shortcut = "", IconKey = "GeometryWorkflows", ExecuteAction = () => Navigate(NavigationPage.Workflows) });
             AllCommands.Add(new CommandPaletteItem { Title = "Security & Approvals Gateway", Subtitle = "Human authorization inbox", Category = "Workspaces", Shortcut = "Ctrl+0", IconKey = "GeometrySecurity", ExecuteAction = () => Navigate(NavigationPage.Security) });
             AllCommands.Add(new CommandPaletteItem { Title = "System Settings", Subtitle = "Configure runtime & themes", Category = "Workspaces", Shortcut = "Ctrl+,", IconKey = "GeometrySettings", ExecuteAction = () => Navigate(NavigationPage.Settings) });
 
             // Quick Actions
-            AllCommands.Add(new CommandPaletteItem { Title = "Reconnect Python Backend", Subtitle = "Restart Named Pipe IPC handshake", Category = "Actions", Shortcut = "F5", IconKey = "GeometryCommand", ExecuteAction = () => _ = ReconnectBackendAsync() });
+            AllCommands.Add(new CommandPaletteItem { Title = "Reconnect Rust Backend", Subtitle = "Restart Named Pipe IPC handshake", Category = "Actions", Shortcut = "F5", IconKey = "GeometryCommand", ExecuteAction = () => _ = ReconnectBackendAsync() });
             AllCommands.Add(new CommandPaletteItem { Title = "Toggle Sidebar Collapse", Subtitle = "Maximize workspace area", Category = "Actions", Shortcut = "Ctrl+B", IconKey = "GeometrySidebar", ExecuteAction = ToggleSidebar });
             AllCommands.Add(new CommandPaletteItem { Title = "Inspect Zero-Trust Privacy", Subtitle = "Verify local execution status", Category = "Privacy", Shortcut = "", IconKey = "GeometrySecurity", ExecuteAction = TogglePrivacyPopup });
 
@@ -133,7 +152,7 @@ namespace SON.Desktop.ViewModels
         {
             _navigationService.NavigateTo(NavigationPage.Home);
 
-            StatusMessage = "Establishing connection with Python orchestrator...";
+            StatusMessage = "Establishing connection with Native Rust orchestrator...";
             bool ready = await _backendProcessManager.EnsureBackendRunningAsync();
             if (ready)
             {

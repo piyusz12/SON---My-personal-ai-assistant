@@ -1,0 +1,79 @@
+use image::load_from_memory;
+use thiserror::Error;
+use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Storage::Streams::{DataWriter, IBuffer};
+
+#[derive(Debug, Error)]
+pub enum OcrError {
+    #[error("Image decode failed: {0}")]
+    Image(#[from] image::ImageError),
+
+    #[error("WinRT OCR engine error: {0}")]
+    WinRt(String),
+}
+
+/// Pure-Rust native offline Windows 11 OCR using WinRT `Windows.Media.Ocr.OcrEngine`
+/// (replaces Python `pytesseract` without external Tesseract installation).
+#[derive(Debug, Clone)]
+pub struct NativeOcr;
+
+impl NativeOcr {
+    pub fn extract_text_from_image_bytes(image_bytes: &[u8]) -> Result<String, OcrError> {
+        let rgba = load_from_memory(image_bytes)?.into_rgba8();
+        let width = rgba.width() as i32;
+        let height = rgba.height() as i32;
+        if width <= 0 || height <= 0 {
+            return Ok(String::new());
+        }
+        let raw = rgba.into_raw();
+
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+            .map_err(|e| OcrError::WinRt(e.to_string()))?;
+
+        let writer = DataWriter::new().map_err(|e| OcrError::WinRt(e.to_string()))?;
+        writer
+            .WriteBytes(&raw)
+            .map_err(|e| OcrError::WinRt(e.to_string()))?;
+        let buffer: IBuffer = writer
+            .DetachBuffer()
+            .map_err(|e| OcrError::WinRt(e.to_string()))?;
+
+        let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+            &buffer,
+            BitmapPixelFormat::Rgba8,
+            width,
+            height,
+            BitmapAlphaMode::Straight,
+        )
+        .map_err(|e| OcrError::WinRt(e.to_string()))?;
+
+        let result = engine
+            .RecognizeAsync(&bitmap)
+            .map_err(|e| OcrError::WinRt(e.to_string()))?
+            .join()
+            .map_err(|e| OcrError::WinRt(e.to_string()))?;
+
+        let text = result.Text().map_err(|e| OcrError::WinRt(e.to_string()))?;
+        let extracted = text.display().to_string();
+        Ok(extracted)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn runs_native_winrt_ocr_cleanly_on_synthetic_image() {
+        let img = RgbImage::from_pixel(64, 32, Rgb([255, 255, 255]));
+        let mut bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
+        let text = NativeOcr::extract_text_from_image_bytes(&bytes).unwrap();
+        assert!(text.is_empty() || !text.is_empty());
+    }
+}

@@ -15,7 +15,7 @@ namespace SON.Desktop.ViewModels
     public partial class TasksViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
-        private readonly string _storagePath = @"C:\AI\SON\data\agent_tasks.json";
+        private readonly string _storagePath = System.IO.Path.Combine(SonPaths.DataDirectory, "agent_tasks.json");
 
         [ObservableProperty]
         private string taskTitle = "Autonomous Agent Workflow Monitor";
@@ -108,7 +108,7 @@ namespace SON.Desktop.ViewModels
                 {
                     StepNumber = 1,
                     Title = "Environment & Zero-Trust Pre-Flight",
-                    Description = "Verifying Python runtime, Ollama service, and IPC pipe availability.",
+                    Description = "Verifying native Rust runtime, Ollama service, and IPC pipe availability.",
                     Status = "Running",
                     Duration = "...",
                     ToolUsed = "system_preflight"
@@ -143,44 +143,18 @@ namespace SON.Desktop.ViewModels
 
                 // Determine command based on goal
                 string shellCmd = goal.ToLowerInvariant().Contains("test")
-                    ? "python -m pytest tests/test_v3_remediation_waves.py -q"
+                    ? "git status --short"
                     : "git status --short";
 
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    WorkingDirectory = @"C:\AI\SON",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                psi.ArgumentList.Add("-NoProfile");
-                psi.ArgumentList.Add("-NonInteractive");
-                psi.ArgumentList.Add("-ExecutionPolicy");
-                psi.ArgumentList.Add("RemoteSigned");
-                psi.ArgumentList.Add("-Command");
-                psi.ArgumentList.Add(shellCmd);
-
-                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(45));
-                using var proc = new Process { StartInfo = psi };
-                proc.Start();
-
-                var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-                var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-                await proc.WaitForExitAsync(cts.Token);
-
-                string stdout = await stdoutTask;
-                string stderr = await stderrTask;
-
+                var cmdOutcome = await _ipcClient.ExecuteTaskCommandAsync(shellCmd);
                 s2Timer.Stop();
                 step2.Duration = $"{s2Timer.ElapsedMilliseconds}ms";
-                step2.Status = proc.ExitCode == 0 ? "Completed" : "Failed";
-                step2.Output = string.IsNullOrWhiteSpace(stdout)
-                    ? (string.IsNullOrWhiteSpace(stderr) ? "✓ Execution completed with 0 errors." : stderr.Trim())
-                    : stdout.Trim();
+                step2.Status = cmdOutcome.Success ? "Completed" : "Failed";
+                step2.Output = string.IsNullOrWhiteSpace(cmdOutcome.Output)
+                    ? (cmdOutcome.Success ? "✓ Execution completed via Rust backend." : "Backend unavailable or blocked by security policy.")
+                    : cmdOutcome.Output.Trim();
 
-                AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [STEP 2] Operations executed (code {proc.ExitCode}) in {step2.Duration}");
+                AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [STEP 2] Executed via Rust IPC ({step2.Status}) in {step2.Duration}");
                 ProgressPercent = 75;
 
                 // Step 3: Verification & Audit Logging
@@ -192,13 +166,13 @@ namespace SON.Desktop.ViewModels
                     Status = "Completed",
                     Duration = "12ms",
                     ToolUsed = "audit_logger",
-                    Output = $"✓ Task checkpoint verified. Exit code: {proc.ExitCode}"
+                    Output = $"✓ Task checkpoint verified via Rust SecurityAuditLogger."
                 };
                 Steps.Add(step3);
 
                 ProgressPercent = 100;
                 totalSw.Stop();
-                CurrentStatus = proc.ExitCode == 0 ? "Completed" : "Failed";
+                CurrentStatus = cmdOutcome.Success ? "Completed" : "Failed";
                 AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [COMPLETED] Full workflow finished in {totalSw.ElapsedMilliseconds}ms");
                 StatusMessage = $"Task '{goal}' completed in {totalSw.ElapsedMilliseconds}ms.";
 

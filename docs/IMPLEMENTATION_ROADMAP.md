@@ -94,45 +94,65 @@ flowchart LR
 
 ---
 
-## Phase 3: MCP (Model Context Protocol) Integration
+## Phase 3: MCP (Model Context Protocol) Integration (COMPLETED)
 
 ### Goals
-- Implement a first-class, lightweight MCP client in SON (`core/mcp/client.py`).
-- Provide MCP server discovery and connection lifecycle management (stdio and SSE/HTTP).
-- Dynamically convert MCP tool definitions into PydanticAI schemas registered with `HostAgent`.
-- Provide optional detection and graceful fallback for Windows On-device Agent Registry (ODR).
+- Implement a first-class, lightweight asynchronous MCP client in SON (`core/mcp/client.py`).
+- Provide MCP server discovery and connection lifecycle management (`stdio`, `streamable_http`, and `sse`).
+- Dynamically convert MCP tool definitions into validated Pydantic models registered with `DefensiveToolRegistry` and discoverable by `HostAgent`.
+- Enforce strict zero-trust boundary wrapping (`<untrusted_external_content>`) on all MCP tool outputs.
+- Maintain complete audit logging and crash isolation.
 
-### Key Milestones
-1. Build `MCPManager` for server discovery and session lifecycle.
-2. Implement MCP tool registration bridge mapping MCP schemas to `DefensiveToolRegistry`.
-3. Add tests verifying MCP server connection, tool invocation, and disconnection recovery.
+### Key Milestones Completed
+1. [x] Built `MCPClient` supporting `stdio`, `streamable_http`, and `sse` transports with official `mcp` SDK v2.3.0.
+2. [x] Built `MCPManager` managing multi-server lifecycle, auto-connect, concurrency locks, reconnection, and tool invocation.
+3. [x] Implemented `ServerLifecycleTracker` enforcing 9 lifecycle states, exponential backoff with jitter, and retry limits.
+4. [x] Implemented `SchemaBridge` dynamically generating Pydantic models with recursion depth limits (`MAX_SCHEMA_DEPTH=5`).
+5. [x] Implemented `MCPToolAdapter` registering namespaced tools (`mcp.{server}.{tool}`) into `DefensiveToolRegistry` with risk tier classification and output wrapping.
+6. [x] Implemented `MCPConfigManager` managing `config/mcp_servers.json` with child environment sanitization (`SAFE_CHILD_ENV_VARS`).
+7. [x] Created comprehensive test suite in `tests/mcp/` (8 test files, 30/30 tests passing).
+8. [x] Created `docs/MCP_INTEGRATION.md` and updated all system architecture documentation.
 
 ### Readiness Gate for Phase 4
-- MCP tools execute through the central `HostAgent` and `PolicyEngine` with full audit logging.
-- Missing or crashing MCP servers do not crash SON.
+- [x] MCP tools execute through central `HostAgent` and `PolicyEngine` with full audit logging.
+- [x] Missing or crashing MCP servers do not crash SON; failure isolation verified.
+- [x] All 30 MCP tests and 110 core regression tests passing cleanly.
 
 ---
 
-## Phase 4: Hybrid GUI Automation (Tiers 3 & 4)
+## Phase 4: Hybrid GUI Automation (Tiers 3 & 4) (COMPLETED)
 
 ### Goals
 - Implement **Tier 3 (Windows UI Automation)**:
-  - Integration with `comtypes` / `UIAutomationCore.dll` and `pywinauto`.
+  - Integration with `comtypes` / `UIAutomationCore.dll`.
   - Accessible element query: AutomationId, Name, ClassName, ControlType.
-  - Programmatic button clicking, text entering, and menu navigation.
+  - Programmatic button clicking, text entering, toggle, selection, scroll, and menu navigation.
+  - STA worker thread protection against cross-thread COM marshal deadlocks.
 - Implement **Tier 4 (Visual Computer Use)**:
-  - Screen capture with OpenCV and DPI-aware coordinate mapping.
-  - Local OCR and visual grounding fallback (using Llama 3.2 Vision / UI-TARS).
-  - Strict action verification (pre-action vs post-action screen diff).
+  - Fast in-memory screen observation via `mss` with zero disk leaks.
+  - DPI-aware and multi-monitor virtual screen coordinate mapping.
+  - Fast-path local OCR (`rapidocr-onnxruntime`) and multi-modal Vision LLM fallback (`llama3.2-vision:latest`).
+  - Safe click inset (20% margin) and out-of-bounds rejection.
+  - Pre- and post-action outcome verification with pixel and OCR change detection.
+- Implement **Hybrid Execution Router**:
+  - Preferred order: Tier 1 -> Tier 2 -> Tier 3 -> Tier 4.
+  - Safe fallback: fallback to Tier 4 occurs strictly when Tier 3 reports element not found (zero mutation).
+  - Uncertain execution halts immediately without blind repetition.
 
-### Key Milestones
-1. Implement `core/router/tier3_uia.py` for structural UI element navigation.
-2. Implement `core/router/tier4_visual.py` for fallback coordinate visual computer use.
-3. Add automated Windows UI test tasks (Notepad, File Explorer, Calculator).
+### Key Milestones Completed
+1. [x] Implemented `core/execution/tier3_uia/`: `uia_client.py` (STA worker), `uia_element.py`, `uia_inspector.py`, `uia_actions.py`, and application adapters (`NotepadAdapter`, `CalculatorAdapter`, `FileExplorerAdapter`).
+2. [x] Implemented `core/execution/tier4_visual/`: `coordinate_mapper.py`, `screen_observer.py`, `ocr_engine.py`, `visual_grounder.py`, `visual_action.py`, `action_verifier.py`.
+3. [x] Integrated `UIATier` and `VisualTier` into `core/execution/execution_router.py` with `route_hybrid()`.
+4. [x] Registered all 18 GUI tools in `DefensiveToolRegistry` with strict Pydantic schemas in `core/security/schemas.py`.
+5. [x] Enforced prompt injection boundary fencing (`<untrusted_external_content>`) for all OCR and screen text.
+6. [x] Created comprehensive test suite in `tests/gui/` (12 test files, 45/45 tests passing).
+7. [x] Verified full core regression suite (185/185 Python tests passing, 18/18 .NET tests passing).
+8. [x] Created `docs/GUI_AUTOMATION.md` and updated all system architecture documentation.
 
 ### Readiness Gate for Phase 5
-- Automated tasks verify outcomes without relying exclusively on blind coordinate clicks.
-- Visual model is invoked only when Tiers 1-3 cannot fulfill the request.
+- [x] Automated tasks verify outcomes without relying exclusively on blind coordinate clicks.
+- [x] Visual model is invoked only when Tiers 1-3 cannot fulfill the request.
+- [x] Zero regressions across existing Python and .NET test suites.
 
 ---
 

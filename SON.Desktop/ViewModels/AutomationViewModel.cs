@@ -15,8 +15,8 @@ namespace SON.Desktop.ViewModels
     public partial class AutomationViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
-        private readonly string _storagePath = @"C:\AI\SON\data\automations.json";
-        private readonly string _historyPath = @"C:\AI\SON\data\automation_history.log";
+        private readonly string _storagePath = System.IO.Path.Combine(SonPaths.DataDirectory, "automations.json");
+        private readonly string _historyPath = System.IO.Path.Combine(SonPaths.DataDirectory, "automation_history.log");
 
         [ObservableProperty]
         private AutomationItem? selectedAutomation;
@@ -179,37 +179,13 @@ namespace SON.Desktop.ViewModels
                     cmd = "git status";
                 }
 
-                // Execute real process with hardened arguments & timeout
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    WorkingDirectory = @"C:\AI\SON",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                psi.ArgumentList.Add("-NoProfile");
-                psi.ArgumentList.Add("-NonInteractive");
-                psi.ArgumentList.Add("-ExecutionPolicy");
-                psi.ArgumentList.Add("RemoteSigned");
-                psi.ArgumentList.Add("-Command");
-                psi.ArgumentList.Add(cmd);
-
-                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(45));
-                using var proc = new Process { StartInfo = psi };
-                proc.Start();
-
-                var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-                var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-                await proc.WaitForExitAsync(cts.Token);
-
-                string stdout = await stdoutTask;
-                string stderr = await stderrTask;
-
+                // Execute strictly through Native Rust backend IPC (HostAgent -> PolicyEngine -> ControlledShellRunner)
+                var result = await _ipcClient.RunAutomationAsync(SelectedAutomation.Id);
                 sw.Stop();
-                success = proc.ExitCode == 0;
-                output = success ? stdout.Trim() : $"Error (code {proc.ExitCode}): {stderr.Trim()}";
+                success = result.Success;
+                output = string.IsNullOrWhiteSpace(result.Output)
+                    ? (success ? "Executed via SON Rust backend." : "Automation denied or backend offline.")
+                    : result.Output;
 
                 string logEntry = $"[{DateTime.Now:HH:mm:ss}] [{(success ? "SUCCESS" : "FAILED")}] '{SelectedAutomation.Name}' ({sw.ElapsedMilliseconds}ms): {(output.Length > 80 ? output.Substring(0, 80) + "..." : output)}";
 

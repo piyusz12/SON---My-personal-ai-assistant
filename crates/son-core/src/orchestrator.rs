@@ -1,0 +1,1837 @@
+use crate::contracts::{ActionResult, InterfaceRequest, InterfaceResponse, OrchestrationStatus};
+use crate::intent_router::{IntentRouter, IntentType};
+use crate::planner::ThinkingTracker;
+use parking_lot::RwLock;
+use serde_json::{json, Value};
+use son_automation::{DesktopAutomationStore, RoutineManager, WhatsAppService};
+use son_browser::BrowserManager;
+use son_config::SonConfig;
+use son_execution::{
+    ActionExecutor, ComputerUseRouter, E2BSandboxClient, ExecutionContext, ExecutionRouter,
+    ExecutionStatus, SandboxExecutionRequest,
+};
+use son_mcp::MCPManager;
+use son_memory::MemoryManager;
+use son_models::{ChatMessage, ChatRequest, GpuManager, OllamaClient};
+use son_runtime::{EventBus, EventType};
+use son_security::policy::RiskTier;
+use son_security::{
+    create_trusted_context, ApprovalManager, IdentityManager, SecurityAuditLogger, SecurityContext,
+    SecurityPolicyEngine, SessionManager, SYSTEM_INSTRUCTIONS_POLICY,
+};
+use son_tools::{
+    DefensiveToolRegistry, DockerAdapter, GitAdapter, ToolCategory, ToolDefinition,
+    ToolParameterSpec, ToolRegistryError, VscodeAdapter, WebClient,
+};
+use son_vision::VisionManager;
+use son_voice::VoiceManager;
+use son_windows::{
+    AudioVolumeController, ClipboardController, NativeProcessManager, OfficeDocFormat,
+    SafeFilesystem, ScreenInputController, SystemMonitor, UiaClient, WindowManager,
+    WindowsComputerUse,
+};
+use son_workflow::{WorkflowEngine, WorkflowEngineConfig};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+const SON_PERSONA_PROMPT: &str = "You are SON — a local-first personal Windows AI assistant created by your Father (Dad). \
+Run deterministically on your Father's Windows 11 hardware (Ryzen 7 7840HS, RTX 4060 8GB, 16GB RAM). \
+Keep responses accurate, helpful, warm, and concise unless Dad asks for deep detail. \
+Never invent file paths, command results, or hardware state you did not observe from a tool call.";
+
+/// Central orchestration runtime owning security, execution tiers, memory, MCP, models, voice, vision, and automations.
+pub struct SonOrchestrator {
+    pub config: Arc<SonConfig>,
+    pub identity: Arc<IdentityManager>,
+    pub sessions: Arc<SessionManager>,
+    pub approvals: Arc<ApprovalManager>,
+    pub audit: Arc<SecurityAuditLogger>,
+    pub policy: Arc<SecurityPolicyEngine>,
+    pub registry: DefensiveToolRegistry,
+    pub executor: Arc<ActionExecutor>,
+    pub router: Arc<ExecutionRouter>,
+    pub e2b: Arc<E2BSandboxClient>,
+    pub memory: Arc<MemoryManager>,
+    pub ollama: Arc<OllamaClient>,
+    pub gpu: Arc<GpuManager>,
+    pub mcp: Arc<MCPManager>,
+    pub voice: Arc<VoiceManager>,
+    pub vision: Arc<VisionManager>,
+    pub web: Arc<WebClient>,
+    pub routines: Arc<RoutineManager>,
+    pub desktop_automations: Arc<DesktopAutomationStore>,
+    pub whatsapp: Arc<WhatsAppService>,
+    pub thinking: Arc<ThinkingTracker>,
+    pub events: Arc<EventBus>,
+    pub workflow: Arc<WorkflowEngine>,
+    pub browser: Arc<BrowserManager>,
+    pub computer_use: Arc<WindowsComputerUse>,
+    pub computer_router: Arc<ComputerUseRouter>,
+    active_model_override: RwLock<Option<String>>,
+}
+
+impl std::fmt::Debug for SonOrchestrator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SonOrchestrator")
+            .field("root_dir", &self.config.paths.root_dir)
+            .field("main_model", &self.config.models.main_model)
+            .finish()
+    }
+}
+
+impl SonOrchestrator {
+    pub fn bootstrap(config: Arc<SonConfig>, events: Arc<EventBus>) -> Result<Arc<Self>, String> {
+        let _ = config.paths.ensure_directories();
+
+        let identity = Arc::new(IdentityManager::new());
+        let sessions = Arc::new(SessionManager::default());
+        let approvals = Arc::new(ApprovalManager::default());
+        let audit_path = config.paths.logs_dir.join("security_audit.jsonl");
+        let audit = Arc::new(SecurityAuditLogger::new(&audit_path));
+        let policy = Arc::new(SecurityPolicyEngine::new(
+            Arc::clone(&identity),
+            Arc::clone(&approvals),
+            Arc::clone(&audit),
+        ));
+
+        let memory = Arc::new(
+            MemoryManager::open(&config.paths.memory_dir)
+                .map_err(|e| format!("Failed opening MemoryManager: {e}"))?,
+        );
+        let ollama = Arc::new(OllamaClient::new(&config.models.ollama_host));
+        let gpu = Arc::new(GpuManager::new());
+        let e2b = Arc::new(E2BSandboxClient::default());
+        let web = Arc::new(WebClient::new(config.runtime.internet_enabled));
+        let voice = Arc::new(VoiceManager::new(son_voice::VoiceConfig {
+            sample_rate_hz: config.voice.tts_sample_rate,
+            vad_threshold: config.voice.vad_silence_threshold,
+            piper_model: Some(std::path::PathBuf::from(&config.voice.piper_model_path)),
+            whisper_binary: config
+                .voice
+                .whisper_cli_path
+                .as_ref()
+                .map(std::path::PathBuf::from),
+            whisper_model: config
+                .voice
+                .whisper_model_path
+                .as_ref()
+                .map(std::path::PathBuf::from),
+            ..Default::default()
+        }));
+        let vision = Arc::new(VisionManager::new(
+            Arc::clone(&ollama),
+            &config.models.vision_model,
+            Arc::clone(&audit),
+        ));
+        let routines = Arc::new(RoutineManager::load(
+            config.paths.config_dir.join("routines.json"),
+        ));
+        let desktop_automations = Arc::new(DesktopAutomationStore::load(
+            config.paths.data_dir.join("automations.json"),
+        ));
+        let contacts_json = config.paths.config_dir.join("contacts.json");
+        let whatsapp = Arc::new(WhatsAppService::new(
+            Arc::new(
+                son_memory::StructuredMemory::open(
+                    config.paths.memory_dir.join("son_structured.db"),
+                )
+                .map_err(|e| format!("Structured DB error: {e}"))?,
+            ),
+            contacts_json.is_file().then_some(contacts_json.as_path()),
+        ));
+
+        let registry = DefensiveToolRegistry::new();
+        let _ = registry.load_skill_manifests(&config.paths.skills_dir);
+
+        let executor = Arc::new(ActionExecutor::new(registry.clone(), Arc::clone(&policy)));
+        let router = Arc::new(ExecutionRouter::new(
+            registry.clone(),
+            Arc::clone(&executor),
+        ));
+        let mcp = Arc::new(MCPManager::new(
+            config.paths.config_dir.join("mcp_servers.json"),
+            registry.clone(),
+            Arc::clone(&policy),
+            Arc::clone(&audit),
+        ));
+        let mut wf_cfg = WorkflowEngineConfig::default();
+        wf_cfg.planner.default_model = config.models.main_model.clone();
+        wf_cfg.planner.context_window = (config.models.context_window as usize).clamp(2048, 8192);
+        let workflow = WorkflowEngine::open(
+            config.paths.memory_dir.join("son_workflows.db"),
+            wf_cfg,
+            registry.clone(),
+            Arc::clone(&policy),
+            Arc::clone(&identity),
+            Arc::clone(&sessions),
+            Arc::clone(&approvals),
+            Arc::clone(&audit),
+            Arc::clone(&router),
+            Arc::clone(&memory),
+            Arc::clone(&ollama),
+            Arc::clone(&gpu),
+            Arc::clone(&events),
+            config.models.embed_model.clone(),
+            CancellationToken::new(),
+        )
+        .map_err(|e| format!("Failed opening WorkflowEngine: {e}"))?;
+
+        let browser = Arc::new(BrowserManager::new(
+            &config.paths.data_dir,
+            &config.paths.screenshots_dir,
+            Arc::clone(&audit),
+        ));
+        let computer_use = Arc::new(WindowsComputerUse::new());
+        let computer_router = Arc::new(ComputerUseRouter::new(
+            Arc::clone(&router),
+            registry.clone(),
+            Arc::clone(&browser),
+            Arc::clone(&computer_use),
+        ));
+
+        let orch = Arc::new(Self {
+            config,
+            identity,
+            sessions,
+            approvals,
+            audit,
+            policy,
+            registry,
+            executor,
+            router,
+            e2b,
+            memory,
+            ollama,
+            gpu,
+            mcp,
+            voice,
+            vision,
+            web,
+            routines,
+            desktop_automations,
+            whatsapp,
+            thinking: Arc::new(ThinkingTracker::default()),
+            events,
+            workflow,
+            browser,
+            computer_use,
+            computer_router,
+            active_model_override: RwLock::new(None),
+        });
+        orch.register_native_tools();
+        crate::computer_use_tools::register_computer_use_tools(&orch);
+        match orch.workflow.recover_on_startup() {
+            Ok(report) => {
+                if report.inspected_workflows > 0 {
+                    tracing::info!(
+                        inspected = report.inspected_workflows,
+                        paused = report.recovered_to_paused.len(),
+                        recovery_required = report.marked_recovery_required.len(),
+                        expired_approvals = report.expired_approvals,
+                        "SON V4 startup workflow recovery reconciled"
+                    );
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "Workflow startup recovery warning"),
+        }
+        Ok(orch)
+    }
+
+    pub fn active_model(&self) -> String {
+        self.active_model_override
+            .read()
+            .clone()
+            .unwrap_or_else(|| self.config.models.main_model.clone())
+    }
+
+    pub fn set_active_model(&self, model: &str) {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            *self.active_model_override.write() = Some(trimmed.to_string());
+        }
+    }
+
+    fn register_native_tools(self: &Arc<Self>) {
+        // Tier 1: Windows process & window tools
+        self.bind_tool(
+            "open_application",
+            "Launch an approved Windows desktop application by name.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("name", "string", "Application name", true)],
+            |_, args| async move {
+                let name = str_arg(&args, "name")?;
+                let extra: Vec<String> = args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(ToOwned::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let pid = NativeProcessManager::new()
+                    .launch_application(&name, &extra)
+                    .map_err(|e| tool_err("open_application", e))?;
+                Ok(json!({ "launched": name, "pid": pid }))
+            },
+        );
+
+        self.bind_tool(
+            "close_application",
+            "Close a running Windows application safely.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("name", "string", "Application or process name", true),
+                ("force", "boolean", "Force termination", false),
+            ],
+            |_, args| async move {
+                let name = str_arg(&args, "name")?;
+                let force = args.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
+                let count = NativeProcessManager::close_application(&name, force)
+                    .map_err(|e| tool_err("close_application", e))?;
+                Ok(json!({ "closed": name, "terminated_count": count }))
+            },
+        );
+
+        self.bind_tool(
+            "list_open_windows",
+            "List visible desktop windows.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Low,
+            &[("query", "string", "Optional title filter", false)],
+            |_, args| async move {
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let wins = WindowManager::list_open_windows(q);
+                Ok(json!({ "windows": wins, "count": wins.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "minimize_window",
+            "Minimize a window matching title.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("title", "string", "Window title substring", true)],
+            |_, args| async move {
+                let title = str_arg(&args, "title")?;
+                let w = WindowManager::minimize_window(&title)
+                    .map_err(|e| tool_err("minimize_window", e))?;
+                Ok(json!({ "minimized": w.title }))
+            },
+        );
+
+        self.bind_tool(
+            "maximize_window",
+            "Maximize a window matching title.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("title", "string", "Window title substring", true)],
+            |_, args| async move {
+                let title = str_arg(&args, "title")?;
+                let w = WindowManager::maximize_window(&title)
+                    .map_err(|e| tool_err("maximize_window", e))?;
+                Ok(json!({ "maximized": w.title }))
+            },
+        );
+
+        self.bind_tool(
+            "snap_window",
+            "Snap a window to left, right, top, bottom, or full screen.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("title", "string", "Window title substring", true),
+                ("position", "string", "left/right/top/bottom/full", true),
+            ],
+            |_, args| async move {
+                let title = str_arg(&args, "title")?;
+                let pos = str_arg(&args, "position")?;
+                let w = WindowManager::snap_window(&title, &pos)
+                    .map_err(|e| tool_err("snap_window", e))?;
+                Ok(json!({ "snapped": w.title, "position": pos }))
+            },
+        );
+
+        self.bind_tool(
+            "get_system_info",
+            "Get real-time Windows CPU, RAM, GPU, battery, and disk telemetry.",
+            ToolCategory::Monitoring,
+            "tier1_native",
+            RiskTier::Low,
+            &[],
+            |orch, _| async move {
+                let sys = SystemMonitor::snapshot();
+                let gpu = orch.gpu.snapshot();
+                Ok(json!({ "system": sys, "gpu": gpu }))
+            },
+        );
+
+        self.bind_tool(
+            "list_processes",
+            "List top running Windows processes by memory.",
+            ToolCategory::Monitoring,
+            "tier1_native",
+            RiskTier::Low,
+            &[("limit", "integer", "Max processes", false)],
+            |_, args| async move {
+                let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15) as usize;
+                let procs = NativeProcessManager::list_processes(lim.clamp(1, 50));
+                Ok(json!({ "processes": procs }))
+            },
+        );
+
+        // Files & Native Rust Office documents
+        self.bind_tool(
+            "list_directory",
+            "List files and folders inside a permitted directory.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Low,
+            &[("path", "string", "Directory path", true)],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let entries = SafeFilesystem::list_directory(&p, 100)
+                    .map_err(|e| tool_err("list_directory", e))?;
+                Ok(json!({ "entries": entries }))
+            },
+        );
+
+        self.bind_tool(
+            "read_file",
+            "Read a UTF-8 text file within workspace/user folders.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Low,
+            &[("path", "string", "File path", true)],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let txt =
+                    SafeFilesystem::read_text_file(&p).map_err(|e| tool_err("read_file", e))?;
+                Ok(json!({ "path": p, "content": txt }))
+            },
+        );
+
+        self.bind_tool(
+            "create_file",
+            "Create or write text file within permitted user folders.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("path", "string", "Target file path", true),
+                ("content", "string", "File text content", true),
+            ],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let c = str_arg(&args, "content")?;
+                let out = SafeFilesystem::write_text_file(&p, &c)
+                    .map_err(|e| tool_err("create_file", e))?;
+                Ok(json!({ "written": out.display().to_string() }))
+            },
+        );
+
+        self.bind_tool(
+            "delete_path",
+            "Delete a file or directory (requires explicit HITL approval).",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::High,
+            &[("path", "string", "Target path to delete", true)],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                SafeFilesystem::delete_path(&p).map_err(|e| tool_err("delete_path", e))?;
+                Ok(json!({ "deleted": p }))
+            },
+        );
+
+        self.bind_tool(
+            "create_excel_spreadsheet",
+            "Create a valid OpenXML .xlsx Excel spreadsheet natively in Rust.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("path", "string", "Output .xlsx file path", true),
+                ("title", "string", "Workbook / sheet title", false),
+                ("content", "string", "CSV/newline row content", true),
+            ],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let title = args
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Sheet1")
+                    .to_string();
+                let content = str_arg(&args, "content")?;
+                let out = SafeFilesystem::create_office_document(
+                    &p,
+                    &title,
+                    &content,
+                    OfficeDocFormat::Xlsx,
+                )
+                .map_err(|e| tool_err("create_excel_spreadsheet", e))?;
+                Ok(json!({ "created": out.display().to_string(), "format": "xlsx" }))
+            },
+        );
+
+        self.bind_tool(
+            "create_office_document",
+            "Create a .docx Word document or .pptx/.xlsx office file natively in Rust.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("path", "string", "Output document path", true),
+                ("title", "string", "Document title", true),
+                ("content", "string", "Document content", true),
+                ("format", "string", "docx, xlsx, or pptx", false),
+            ],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let title = str_arg(&args, "title")?;
+                let content = str_arg(&args, "content")?;
+                let fmt = match args
+                    .get("format")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("docx")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "xlsx" => OfficeDocFormat::Xlsx,
+                    "pptx" => OfficeDocFormat::Pptx,
+                    _ => OfficeDocFormat::Docx,
+                };
+                let out = SafeFilesystem::create_office_document(&p, &title, &content, fmt)
+                    .map_err(|e| tool_err("create_office_document", e))?;
+                Ok(json!({ "created": out.display().to_string() }))
+            },
+        );
+
+        // Tier 2: Docker, Git, VS Code
+        self.bind_tool(
+            "docker_list_containers",
+            "List Docker containers.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Low,
+            &[("all_containers", "boolean", "Include stopped", false)],
+            |_, args| async move {
+                let all = args
+                    .get("all_containers")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let out = DockerAdapter::list_containers(all)
+                    .await
+                    .map_err(|e| tool_err("docker_list_containers", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "git_status",
+            "Check git repository status.",
+            ToolCategory::Git,
+            "tier2_shell",
+            RiskTier::Low,
+            &[],
+            |orch, _| async move {
+                let out = GitAdapter::status(Some(&orch.config.paths.root_dir))
+                    .await
+                    .map_err(|e| tool_err("git_status", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "open_vscode_project",
+            "Open a validated directory in VS Code.",
+            ToolCategory::Vscode,
+            "tier2_shell",
+            RiskTier::Medium,
+            &[("path", "string", "Workspace directory path", true)],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let out = VscodeAdapter::open_workspace(&p)
+                    .await
+                    .map_err(|e| tool_err("open_vscode_project", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        // Web tools (SSRF-hardened + untrusted content fencing)
+        self.bind_tool(
+            "web_search",
+            "Search the web using DuckDuckGo.",
+            ToolCategory::Web,
+            "tier1_native",
+            RiskTier::Low,
+            &[
+                ("query", "string", "Search query", true),
+                ("max_results", "integer", "Max hits", false),
+            ],
+            |orch, args| async move {
+                let q = str_arg(&args, "query")?;
+                let max = args
+                    .get("max_results")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(5) as usize;
+                let hits = orch
+                    .web
+                    .search_duckduckgo(&q, max)
+                    .await
+                    .map_err(|e| tool_err("web_search", e))?;
+                Ok(json!({ "results": hits }))
+            },
+        );
+
+        self.bind_tool(
+            "fetch_webpage",
+            "Fetch and read readable text from a public webpage.",
+            ToolCategory::Web,
+            "tier1_native",
+            RiskTier::Low,
+            &[("url", "string", "Public HTTPS URL", true)],
+            |orch, args| async move {
+                let url = str_arg(&args, "url")?;
+                let txt = orch
+                    .web
+                    .fetch_page_text(&url, 8000)
+                    .await
+                    .map_err(|e| tool_err("fetch_webpage", e))?;
+                Ok(json!({ "content": txt }))
+            },
+        );
+
+        // Tier 3: Windows UI Automation
+        self.bind_tool(
+            "uia_inspect_window",
+            "Inspect accessible UI Automation controls of a desktop window.",
+            ToolCategory::Windows,
+            "tier3_uia",
+            RiskTier::Low,
+            &[
+                ("window_title", "string", "Window title substring", true),
+                ("max_elements", "integer", "Max elements", false),
+            ],
+            |_, args| async move {
+                let w = str_arg(&args, "window_title")?;
+                let lim = args
+                    .get("max_elements")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(40) as usize;
+                let elems =
+                    tokio::task::spawn_blocking(move || UiaClient::new().inspect_window(&w, lim))
+                        .await
+                        .map_err(|e| tool_err("uia_inspect_window", e))?
+                        .map_err(|e| tool_err("uia_inspect_window", e))?;
+                Ok(json!({ "elements": elems, "count": elems.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "uia_invoke_element",
+            "Click/invoke an accessible UI control via Windows UI Automation.",
+            ToolCategory::Windows,
+            "tier3_uia",
+            RiskTier::Medium,
+            &[
+                ("window_title", "string", "Window title substring", true),
+                ("name", "string", "Control Name", false),
+                ("automation_id", "string", "Control AutomationId", false),
+            ],
+            |_, args| async move {
+                let w = str_arg(&args, "window_title")?;
+                let nm = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                let aid = args
+                    .get("automation_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                tokio::task::spawn_blocking(move || {
+                    UiaClient::new().invoke_element(&w, aid.as_deref(), nm.as_deref())
+                })
+                .await
+                .map_err(|e| tool_err("uia_invoke_element", e))?
+                .map_err(|e| tool_err("uia_invoke_element", e))?;
+                Ok(json!({ "invoked": true }))
+            },
+        );
+
+        // Tier 4: Vision + Screenshot + E2B
+        self.bind_tool(
+            "take_screenshot",
+            "Capture primary display screenshot in memory and analyze optionally.",
+            ToolCategory::Vision,
+            "tier4_visual",
+            RiskTier::Low,
+            &[("prompt", "string", "Optional analysis question", false)],
+            |orch, args| async move {
+                if let Some(prompt) = args.get("prompt").and_then(|v| v.as_str()) {
+                    let res = orch
+                        .vision
+                        .analyze_screen(prompt)
+                        .await
+                        .map_err(|e| tool_err("take_screenshot", e))?;
+                    Ok(json!(res))
+                } else {
+                    let cap = ScreenInputController::capture_primary_screen_jpeg(75)
+                        .map_err(|e| tool_err("take_screenshot", e))?;
+                    Ok(json!({ "width": cap.width, "height": cap.height, "bytes": cap.jpeg_bytes.len() }))
+                }
+            },
+        );
+
+        self.bind_tool(
+            "execute_sandbox_code",
+            "Execute Python or shell code strictly inside an isolated E2B microVM (fails closed without host fallback).",
+            ToolCategory::Sandbox,
+            "tier2_shell",
+            RiskTier::Medium,
+            &[
+                ("language", "string", "python or bash", true),
+                ("code", "string", "Source code to execute", true),
+            ],
+            |orch, args| async move {
+                let lang = str_arg(&args, "language")?;
+                let code = str_arg(&args, "code")?;
+                let res = orch
+                    .e2b
+                    .execute(SandboxExecutionRequest {
+                        language: lang,
+                        code,
+                        timeout_seconds: 30,
+                        session_id: "orchestrator".to_string(),
+                    })
+                    .await;
+                if res.success {
+                    Ok(json!(res))
+                } else {
+                    Err(tool_err(
+                        "execute_sandbox_code",
+                        res.error_message
+                            .unwrap_or_else(|| "Sandbox execution failed".to_string()),
+                    ))
+                }
+            },
+        );
+
+        self.bind_tool(
+            "create_whatsapp_draft",
+            "Create a WhatsApp Click-to-Chat draft awaiting Dad's explicit confirmation (never auto-sends).",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("contact", "string", "Contact name or alias", true),
+                ("message", "string", "Draft message text", true),
+            ],
+            |orch, args| async move {
+                let contact = str_arg(&args, "contact")?;
+                let message = str_arg(&args, "message")?;
+                let draft = orch
+                    .whatsapp
+                    .create_draft(&contact, &message, 60)
+                    .map_err(|e| tool_err("create_whatsapp_draft", e))?;
+                Ok(json!(draft))
+            },
+        );
+
+        self.bind_tool(
+            "remember_fact",
+            "Store a persistent fact into L2 SQLite structured memory and L3 vector store.",
+            ToolCategory::Memory,
+            "tier1_native",
+            RiskTier::Low,
+            &[
+                ("fact", "string", "Fact statement to store", true),
+                ("category", "string", "Fact category", false),
+            ],
+            |orch, args| async move {
+                let fact = str_arg(&args, "fact")?;
+                let cat = args
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("general");
+                if let Ok(mut embs) = orch
+                    .ollama
+                    .embed(&orch.config.models.embed_model, std::slice::from_ref(&fact))
+                    .await
+                {
+                    if let Some(emb) = embs.pop() {
+                        if !emb.is_empty() {
+                            let vec_id = orch
+                                .memory
+                                .remember_fact_with_embedding(&fact, cat, &emb)
+                                .map_err(|e| tool_err("remember_fact", e))?;
+                            return Ok(json!({ "stored": true, "semantic_id": vec_id, "fact": fact, "category": cat }));
+                        }
+                    }
+                }
+                orch.memory
+                    .remember_fact(&fact, cat)
+                    .map_err(|e| tool_err("remember_fact", e))?;
+                Ok(json!({ "stored": true, "fact": fact, "category": cat }))
+            },
+        );
+
+        self.bind_tool(
+            "recall_facts",
+            "Retrieve saved persistent facts from L2 structured memory.",
+            ToolCategory::Memory,
+            "tier1_native",
+            RiskTier::Low,
+            &[
+                ("category", "string", "Optional fact category filter", false),
+                ("limit", "integer", "Max facts to return", false),
+            ],
+            |orch, args| async move {
+                let cat = args.get("category").and_then(|v| v.as_str());
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
+                let facts = orch
+                    .memory
+                    .structured
+                    .get_facts(cat, limit)
+                    .map_err(|e| tool_err("recall_facts", e))?;
+                Ok(json!({ "facts": facts, "count": facts.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "semantic_search",
+            "Search L3 semantic vector memory using Ollama embeddings.",
+            ToolCategory::Memory,
+            "tier1_native",
+            RiskTier::Low,
+            &[
+                ("query", "string", "Semantic query text", true),
+                (
+                    "collection",
+                    "string",
+                    "Collection name (default facts)",
+                    false,
+                ),
+                ("top_k", "integer", "Max matches", false),
+            ],
+            |orch, args| async move {
+                let query = str_arg(&args, "query")?;
+                let col = args
+                    .get("collection")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("facts");
+                let top_k = args.get("top_k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
+                let mut embs = orch
+                    .ollama
+                    .embed(&orch.config.models.embed_model, &[query])
+                    .await
+                    .map_err(|e| tool_err("semantic_search", e))?;
+                let query_emb = embs.pop().unwrap_or_default();
+                let hits = orch
+                    .memory
+                    .vectors
+                    .query(col, &query_emb, top_k)
+                    .map_err(|e| tool_err("semantic_search", e))?;
+                Ok(json!({ "matches": hits, "count": hits.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "delete_fact",
+            "Delete a fact by numeric ID from structured and vector memory.",
+            ToolCategory::Memory,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("id", "integer", "Numeric fact ID", true)],
+            |orch, args| async move {
+                let id = args.get("id").and_then(|v| v.as_i64()).ok_or_else(|| {
+                    ToolRegistryError::ValidationError {
+                        tool: "delete_fact".to_string(),
+                        reason: "Missing integer 'id'".to_string(),
+                    }
+                })?;
+                let deleted = orch
+                    .memory
+                    .delete_fact_and_vector(id)
+                    .map_err(|e| tool_err("delete_fact", e))?;
+                Ok(json!({ "deleted": deleted, "id": id }))
+            },
+        );
+
+        // Additional Windows, Audio, Clipboard, Files, Web, Docker, Git, UIA, Vision & Routines parity tools
+        self.bind_tool(
+            "get_volume",
+            "Read current Windows master audio volume percent (0-100).",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Low,
+            &[],
+            |_, _| async move {
+                let v = AudioVolumeController::get_volume_percent()
+                    .map_err(|e| tool_err("get_volume", e))?;
+                Ok(json!({ "volume_percent": v }))
+            },
+        );
+
+        self.bind_tool(
+            "set_volume",
+            "Set Windows master audio volume percent (0-100).",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("level", "integer", "Target volume percent 0..=100", true)],
+            |_, args| async move {
+                let level = args.get("level").and_then(|v| v.as_i64()).ok_or_else(|| {
+                    ToolRegistryError::ValidationError {
+                        tool: "set_volume".to_string(),
+                        reason: "Missing integer 'level'".to_string(),
+                    }
+                })? as i32;
+                let applied = AudioVolumeController::set_volume_percent(level)
+                    .map_err(|e| tool_err("set_volume", e))?;
+                Ok(json!({ "volume_percent": applied }))
+            },
+        );
+
+        self.bind_tool(
+            "get_clipboard",
+            "Read plain UTF-16 text from Windows clipboard.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Low,
+            &[],
+            |_, _| async move {
+                let txt =
+                    ClipboardController::get_text().map_err(|e| tool_err("get_clipboard", e))?;
+                Ok(json!({ "text": txt }))
+            },
+        );
+
+        self.bind_tool(
+            "set_clipboard",
+            "Copy text onto the Windows clipboard.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("text", "string", "Text to copy", true)],
+            |_, args| async move {
+                let txt = str_arg(&args, "text")?;
+                ClipboardController::set_text(&txt).map_err(|e| tool_err("set_clipboard", e))?;
+                Ok(json!({ "copied_chars": txt.chars().count() }))
+            },
+        );
+
+        self.bind_tool(
+            "is_app_running",
+            "Check whether an application/process is running.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Low,
+            &[("name", "string", "Process or application name", true)],
+            |_, args| async move {
+                let name = str_arg(&args, "name")?;
+                Ok(json!({ "name": name, "running": NativeProcessManager::is_app_running(&name) }))
+            },
+        );
+
+        self.bind_tool(
+            "create_directory",
+            "Create a directory within permitted workspace/user folders.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("path", "string", "Directory path", true)],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let created = SafeFilesystem::create_directory(&p)
+                    .map_err(|e| tool_err("create_directory", e))?;
+                Ok(json!({ "created": created.display().to_string() }))
+            },
+        );
+
+        self.bind_tool(
+            "copy_path",
+            "Copy a file cleanly within permitted folders.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("source", "string", "Source path", true),
+                ("destination", "string", "Destination path", true),
+            ],
+            |_, args| async move {
+                let src = str_arg(&args, "source")?;
+                let dst = str_arg(&args, "destination")?;
+                let out =
+                    SafeFilesystem::copy_path(&src, &dst).map_err(|e| tool_err("copy_path", e))?;
+                Ok(json!({ "copied_to": out.display().to_string() }))
+            },
+        );
+
+        self.bind_tool(
+            "move_path",
+            "Move or rename a file cleanly within permitted folders.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("source", "string", "Source path", true),
+                ("destination", "string", "Destination path", true),
+            ],
+            |_, args| async move {
+                let src = str_arg(&args, "source")?;
+                let dst = str_arg(&args, "destination")?;
+                let out =
+                    SafeFilesystem::move_path(&src, &dst).map_err(|e| tool_err("move_path", e))?;
+                Ok(json!({ "moved_to": out.display().to_string() }))
+            },
+        );
+
+        self.bind_tool(
+            "search_files",
+            "Search files inside a permitted directory matching a query pattern.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Low,
+            &[
+                ("directory", "string", "Directory to search", true),
+                ("query", "string", "Substring filter", true),
+            ],
+            |_, args| async move {
+                let dir = str_arg(&args, "directory")?;
+                let query = str_arg(&args, "query")?;
+                let hits = SafeFilesystem::search_files(&dir, &query, 50)
+                    .map_err(|e| tool_err("search_files", e))?;
+                Ok(json!({ "matches": hits, "count": hits.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "compress_folder",
+            "Compress a folder into a ZIP archive safely.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("folder_path", "string", "Folder to archive", true),
+                ("zip_path", "string", "Output ZIP path", true),
+            ],
+            |_, args| async move {
+                let folder = str_arg(&args, "folder_path")?;
+                let zip_p = str_arg(&args, "zip_path")?;
+                let out = SafeFilesystem::compress_folder(&folder, &zip_p)
+                    .map_err(|e| tool_err("compress_folder", e))?;
+                Ok(json!({ "archive": out.display().to_string() }))
+            },
+        );
+
+        self.bind_tool(
+            "extract_zip",
+            "Extract a ZIP archive with strict Zip-Slip protection.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("zip_path", "string", "Input ZIP path", true),
+                ("extract_to", "string", "Destination directory", true),
+            ],
+            |_, args| async move {
+                let zp = str_arg(&args, "zip_path")?;
+                let dst = str_arg(&args, "extract_to")?;
+                let files = SafeFilesystem::extract_zip(&zp, &dst)
+                    .map_err(|e| tool_err("extract_zip", e))?;
+                Ok(json!({ "extracted_count": files.len(), "files": files }))
+            },
+        );
+
+        self.bind_tool(
+            "create_powerpoint_presentation",
+            "Create a valid OpenXML .pptx presentation natively in Rust.",
+            ToolCategory::Files,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("path", "string", "Output .pptx file path", true),
+                ("title", "string", "Presentation title", true),
+                ("content", "string", "Slide content", true),
+            ],
+            |_, args| async move {
+                let p = str_arg(&args, "path")?;
+                let title = str_arg(&args, "title")?;
+                let content = str_arg(&args, "content")?;
+                let out = SafeFilesystem::create_office_document(
+                    &p,
+                    &title,
+                    &content,
+                    OfficeDocFormat::Pptx,
+                )
+                .map_err(|e| tool_err("create_powerpoint_presentation", e))?;
+                Ok(json!({ "created": out.display().to_string(), "format": "pptx" }))
+            },
+        );
+
+        self.bind_tool(
+            "get_weather",
+            "Fetch current weather report for a city or auto-detected location.",
+            ToolCategory::Web,
+            "tier1_native",
+            RiskTier::Low,
+            &[("city", "string", "City name or 'auto'", false)],
+            |orch, args| async move {
+                let city = args.get("city").and_then(|v| v.as_str()).unwrap_or("auto");
+                let report = orch
+                    .web
+                    .get_weather(city)
+                    .await
+                    .map_err(|e| tool_err("get_weather", e))?;
+                Ok(json!({ "weather": report }))
+            },
+        );
+
+        self.bind_tool(
+            "get_news",
+            "Fetch latest headlines on a topic.",
+            ToolCategory::Web,
+            "tier1_native",
+            RiskTier::Low,
+            &[
+                ("topic", "string", "News topic", false),
+                ("max_results", "integer", "Max articles", false),
+            ],
+            |orch, args| async move {
+                let topic = args
+                    .get("topic")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("technology");
+                let max = args
+                    .get("max_results")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(5) as usize;
+                let hits = orch
+                    .web
+                    .get_news(topic, max)
+                    .await
+                    .map_err(|e| tool_err("get_news", e))?;
+                Ok(json!({ "topic": topic, "articles": hits }))
+            },
+        );
+
+        self.bind_tool(
+            "open_website",
+            "Open a validated HTTP/HTTPS URL in the default browser.",
+            ToolCategory::Web,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("url", "string", "Target HTTP/HTTPS URL", true)],
+            |_, args| async move {
+                let url = str_arg(&args, "url")?;
+                NativeProcessManager::open_approved_url(&url)
+                    .map_err(|e| tool_err("open_website", e))?;
+                Ok(json!({ "opened": url }))
+            },
+        );
+
+        self.bind_tool(
+            "docker_check_status",
+            "Check whether Docker daemon is reachable.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Low,
+            &[],
+            |_, _| async move {
+                let out = DockerAdapter::check_status()
+                    .await
+                    .map_err(|e| tool_err("docker_check_status", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "docker_inspect_container",
+            "Inspect Docker container metadata.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Low,
+            &[("container", "string", "Container name or ID", true)],
+            |_, args| async move {
+                let c = str_arg(&args, "container")?;
+                let out = DockerAdapter::inspect_container(&c)
+                    .await
+                    .map_err(|e| tool_err("docker_inspect_container", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "docker_start",
+            "Start a Docker container.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Medium,
+            &[("container", "string", "Container name or ID", true)],
+            |_, args| async move {
+                let c = str_arg(&args, "container")?;
+                let out = DockerAdapter::start(&c)
+                    .await
+                    .map_err(|e| tool_err("docker_start", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "docker_stop",
+            "Stop a Docker container cleanly.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Medium,
+            &[
+                ("container", "string", "Container name or ID", true),
+                ("timeout", "integer", "Grace timeout seconds", false),
+            ],
+            |_, args| async move {
+                let c = str_arg(&args, "container")?;
+                let t = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(10);
+                let out = DockerAdapter::stop(&c, t)
+                    .await
+                    .map_err(|e| tool_err("docker_stop", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "docker_restart",
+            "Restart a Docker container.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Medium,
+            &[("container", "string", "Container name or ID", true)],
+            |_, args| async move {
+                let c = str_arg(&args, "container")?;
+                let out = DockerAdapter::restart(&c)
+                    .await
+                    .map_err(|e| tool_err("docker_restart", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "docker_logs",
+            "Read recent container logs.",
+            ToolCategory::Docker,
+            "tier2_shell",
+            RiskTier::Low,
+            &[
+                ("container", "string", "Container name or ID", true),
+                ("lines", "integer", "Lines to tail", false),
+            ],
+            |_, args| async move {
+                let c = str_arg(&args, "container")?;
+                let l = args.get("lines").and_then(|v| v.as_u64()).unwrap_or(50) as u32;
+                let out = DockerAdapter::logs(&c, l)
+                    .await
+                    .map_err(|e| tool_err("docker_logs", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "git_log",
+            "Show recent git commits in repository.",
+            ToolCategory::Git,
+            "tier2_shell",
+            RiskTier::Low,
+            &[("limit", "integer", "Number of commits", false)],
+            |orch, args| async move {
+                let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
+                let out = GitAdapter::log(Some(&orch.config.paths.root_dir), lim)
+                    .await
+                    .map_err(|e| tool_err("git_log", e))?;
+                Ok(json!(out))
+            },
+        );
+
+        self.bind_tool(
+            "uia_list_windows",
+            "List windows accessible through Windows UI Automation.",
+            ToolCategory::Windows,
+            "tier3_uia",
+            RiskTier::Low,
+            &[("query", "string", "Optional title filter", false)],
+            |_, args| async move {
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let wins = WindowManager::list_open_windows(q);
+                Ok(json!({ "windows": wins }))
+            },
+        );
+
+        self.bind_tool(
+            "uia_set_element_value",
+            "Type/set text value on an accessible UI control via Windows UI Automation.",
+            ToolCategory::Windows,
+            "tier3_uia",
+            RiskTier::Medium,
+            &[
+                ("window_title", "string", "Window title substring", true),
+                ("value", "string", "Text value to enter", true),
+                ("name", "string", "Control Name", false),
+                ("automation_id", "string", "Control AutomationId", false),
+            ],
+            |_, args| async move {
+                let w = str_arg(&args, "window_title")?;
+                let val = str_arg(&args, "value")?;
+                let nm = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                let aid = args
+                    .get("automation_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                tokio::task::spawn_blocking(move || {
+                    UiaClient::new().set_element_value(&w, aid.as_deref(), nm.as_deref(), &val)
+                })
+                .await
+                .map_err(|e| tool_err("uia_set_element_value", e))?
+                .map_err(|e| tool_err("uia_set_element_value", e))?;
+                Ok(json!({ "value_set": true }))
+            },
+        );
+
+        self.bind_tool(
+            "uia_toggle_element",
+            "Toggle a checkbox/switch UI control via Windows UI Automation.",
+            ToolCategory::Windows,
+            "tier3_uia",
+            RiskTier::Medium,
+            &[
+                ("window_title", "string", "Window title substring", true),
+                ("name", "string", "Control Name", false),
+                ("automation_id", "string", "Control AutomationId", false),
+            ],
+            |_, args| async move {
+                let w = str_arg(&args, "window_title")?;
+                let nm = args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                let aid = args
+                    .get("automation_id")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
+                tokio::task::spawn_blocking(move || {
+                    UiaClient::new().toggle_element(&w, aid.as_deref(), nm.as_deref())
+                })
+                .await
+                .map_err(|e| tool_err("uia_toggle_element", e))?
+                .map_err(|e| tool_err("uia_toggle_element", e))?;
+                Ok(json!({ "toggled": true }))
+            },
+        );
+
+        self.bind_tool(
+            "visual_interact",
+            "Tier 4 visual GUI fallback: grounds target element on screen and performs validated click/type_text with pixel verification.",
+            ToolCategory::Vision,
+            "tier4_visual",
+            RiskTier::Medium,
+            &[
+                ("target", "string", "Visual element description", true),
+                ("window_title", "string", "Window title hint", false),
+                ("action", "string", "click or type_text", false),
+                ("text", "string", "Optional text to type", false),
+            ],
+            |orch, args| async move {
+                let target = str_arg(&args, "target")?;
+                let win = args.get("window_title").and_then(|v| v.as_str());
+                let act = args
+                    .get("action")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("click");
+                let txt = args.get("text").and_then(|v| v.as_str());
+                let out = orch
+                    .vision
+                    .visual_interact(&target, win, act, txt)
+                    .await
+                    .map_err(|e| tool_err("visual_interact", e))?;
+                Ok(out)
+            },
+        );
+
+        self.bind_tool(
+            "ocr_screen",
+            "Extract offline text from screen or image file via native Windows 11 WinRT OCR.",
+            ToolCategory::Vision,
+            "tier1_native",
+            RiskTier::Low,
+            &[("image_path", "string", "Optional image path", false)],
+            |orch, args| async move {
+                let txt = if let Some(p) = args.get("image_path").and_then(|v| v.as_str()) {
+                    orch.vision
+                        .ocr_image_file(p)
+                        .map_err(|e| tool_err("ocr_screen", e))?
+                } else {
+                    orch.vision
+                        .ocr_screen()
+                        .map_err(|e| tool_err("ocr_screen", e))?
+                };
+                Ok(json!({ "text": txt }))
+            },
+        );
+
+        self.bind_tool(
+            "camera_list",
+            "List local camera hardware devices cleanly without activating the webcam.",
+            ToolCategory::Vision,
+            "tier1_native",
+            RiskTier::Low,
+            &[],
+            |_, _| async move {
+                let cams = son_vision::CameraManager::list_cameras();
+                Ok(json!({ "cameras": cams, "count": cams.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "confirm_whatsapp_draft",
+            "Open a confirmed WhatsApp Click-to-Chat draft in the default browser (explicit draft_id required).",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("draft_id", "string", "Pending draft ID", true)],
+            |orch, args| async move {
+                let id = str_arg(&args, "draft_id")?;
+                let opened = orch
+                    .whatsapp
+                    .confirm_and_open(&id)
+                    .map_err(|e| tool_err("confirm_whatsapp_draft", e))?;
+                Ok(json!(opened))
+            },
+        );
+
+        self.bind_tool(
+            "list_routines",
+            "List saved automation routines from config/routines.json.",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Low,
+            &[],
+            |orch, _| async move { Ok(json!({ "routines": orch.routines.list() })) },
+        );
+
+        self.bind_tool(
+            "run_routine",
+            "Execute a named automation routine sequentially through ExecutionRouter.",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Medium,
+            &[(
+                "name",
+                "string",
+                "Routine name (e.g. morning, coding)",
+                true,
+            )],
+            |orch, args| async move {
+                let name = str_arg(&args, "name")?;
+                let ctx = ExecutionContext {
+                    security: create_trusted_context(
+                        "usr_primary",
+                        "automation",
+                        None,
+                        None,
+                        BTreeMap::new(),
+                        &orch.identity,
+                        &orch.sessions,
+                    )
+                    .map_err(|e| tool_err("run_routine", e))?,
+                    approval_id: None,
+                    allow_visual_fallback: false,
+                };
+                let results = orch
+                    .routines
+                    .run_routine(&name, &orch.router, &ctx)
+                    .await
+                    .map_err(|e| tool_err("run_routine", e))?;
+                Ok(json!({ "routine": name, "step_results": results }))
+            },
+        );
+
+        self.bind_tool(
+            "speak_text",
+            "Speak text locally through Piper/Windows SAPI via WASAPI output.",
+            ToolCategory::General,
+            "tier1_native",
+            RiskTier::Low,
+            &[("text", "string", "Spoken response text", true)],
+            |orch, args| async move {
+                let text = str_arg(&args, "text")?;
+                let o2 = Arc::clone(&orch);
+                let (backend, interrupted) =
+                    tokio::task::spawn_blocking(move || o2.voice.speak_interruptible(&text))
+                        .await
+                        .map_err(|e| tool_err("speak_text", e))?
+                        .map_err(|e| tool_err("speak_text", e))?;
+                Ok(json!({ "spoken": true, "backend": backend, "interrupted": interrupted }))
+            },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind_tool<F, Fut>(
+        self: &Arc<Self>,
+        name: &str,
+        description: &str,
+        category: ToolCategory,
+        tier: &str,
+        risk: RiskTier,
+        params: &[(&str, &str, &str, bool)],
+        handler: F,
+    ) where
+        F: Fn(Arc<Self>, Value) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Value, ToolRegistryError>> + Send + 'static,
+    {
+        let mut map = HashMap::new();
+        let mut required = Vec::new();
+        for &(pname, ptype, pdesc, req) in params {
+            map.insert(
+                pname.to_string(),
+                ToolParameterSpec {
+                    param_type: ptype.to_string(),
+                    description: pdesc.to_string(),
+                    default: None,
+                    enum_values: None,
+                    items: None,
+                },
+            );
+            if req {
+                required.push(pname.to_string());
+            }
+        }
+
+        let orch = Arc::clone(self);
+        self.policy.allow_tool(name);
+        self.registry.register(
+            ToolDefinition {
+                name: name.to_string(),
+                description: description.to_string(),
+                category,
+                execution_tier: tier.to_string(),
+                risk_tier: risk,
+                timeout_seconds: 30.0,
+                requires_approval: risk == RiskTier::High,
+                parameters: map,
+                required,
+                enabled: true,
+                is_mcp: false,
+                mcp_server: None,
+            },
+            Some(Arc::new(move |args| {
+                Box::pin(handler(Arc::clone(&orch), args))
+            })),
+        );
+    }
+
+    pub async fn process_request(
+        &self,
+        req: &InterfaceRequest,
+        sec_ctx: SecurityContext,
+    ) -> InterfaceResponse {
+        let start = Instant::now();
+        let intent = IntentRouter::classify(&req.message);
+        self.thinking
+            .record("intent", format!("{:?}: {}", intent.intent, intent.reason));
+
+        let approval_id = req
+            .metadata
+            .get("approval_id")
+            .and_then(|v| v.as_str())
+            .map(ToOwned::to_owned);
+
+        let exec_ctx = ExecutionContext {
+            security: sec_ctx,
+            approval_id,
+            allow_visual_fallback: true,
+        };
+
+        // Fast-path deterministic execution for Tier 1/2 commands (0 LLM latency)
+        if intent.intent == IntentType::Command {
+            if let Some(ref tool) = intent.direct_tool {
+                let res = self.router.route(tool, intent.direct_args, &exec_ctx).await;
+                let action_res = to_action_result(&res);
+                let ok = res.status == ExecutionStatus::Success;
+                let reply = if ok {
+                    let preview = res
+                        .output
+                        .as_ref()
+                        .map(|v| serde_json::to_string_pretty(v).unwrap_or_default())
+                        .unwrap_or_default();
+                    format!("Executed `{tool}` via native Rust fast-path:\n{preview}")
+                } else {
+                    res.error
+                        .clone()
+                        .unwrap_or_else(|| "Command failed".to_string())
+                };
+                self.memory.record_exchange(&req.message, &reply);
+                return InterfaceResponse {
+                    request_id: req.request_id.clone(),
+                    status: map_exec_status(res.status),
+                    response_text: reply,
+                    tool_results: vec![action_res],
+                    pending_approval: res
+                        .approval_id
+                        .map(|id| json!({ "approval_id": id, "tool": tool })),
+                    error: res.error,
+                    execution_metadata: meta_map(
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        "fast_path",
+                    ),
+                };
+            }
+        }
+
+        // LLM reasoning + L3 semantic context + Ollama tool-calling loop
+        let bundle = self.memory.build_context_bundle(8, 12);
+        let facts_text: String = bundle
+            .facts
+            .iter()
+            .map(|f| format!("- {}", f.fact))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let mut semantic_text = String::new();
+        if intent.needs_memory {
+            if let Ok(mut embs) = self
+                .ollama
+                .embed(
+                    &self.config.models.embed_model,
+                    std::slice::from_ref(&req.message),
+                )
+                .await
+            {
+                if let Some(emb) = embs.pop() {
+                    if let Ok(matches) = self.memory.vectors.query("facts", &emb, 5) {
+                        semantic_text = matches
+                            .into_iter()
+                            .filter(|m| m.score >= 0.45)
+                            .map(|m| format!("- [score={:.2}] {}", m.score, m.text))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                    }
+                }
+            }
+        }
+
+        let mut messages = vec![ChatMessage::system(format!(
+            "{SYSTEM_INSTRUCTIONS_POLICY}\n\n{SON_PERSONA_PROMPT}\n\nKnown persistent facts:\n{facts_text}\n\nSemantic matches:\n{semantic_text}"
+        ))];
+        for turn in bundle.recent_turns {
+            messages.push(ChatMessage {
+                role: turn.role,
+                content: turn.content,
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+            });
+        }
+        messages.push(ChatMessage::user(&req.message));
+
+        let tools = if intent.needs_tools && self.config.models.tool_calling_enabled {
+            self.registry.to_ollama_tools()
+        } else {
+            Vec::new()
+        };
+
+        let mut tool_results = Vec::new();
+        let mut pending_approval = None;
+        let max_turns = self.config.models.max_tool_turns.clamp(1, 6);
+        let chosen_model = self.active_model();
+
+        for _turn in 0..max_turns {
+            let chat_req = ChatRequest {
+                model: chosen_model.clone(),
+                messages: messages.clone(),
+                tools: tools.clone(),
+                temperature: self.config.models.temperature,
+                num_ctx: self.config.models.context_window as usize,
+                think: None,
+            };
+
+            let resp = match self.ollama.chat(&chat_req).await {
+                Ok(r) => r,
+                Err(e) => {
+                    return InterfaceResponse {
+                        request_id: req.request_id.clone(),
+                        status: OrchestrationStatus::Error,
+                        response_text: format!("Local AI runtime error: {e}"),
+                        tool_results,
+                        pending_approval,
+                        error: Some(e.to_string()),
+                        execution_metadata: meta_map(
+                            start.elapsed().as_secs_f64() * 1000.0,
+                            "ollama_error",
+                        ),
+                    };
+                }
+            };
+
+            if resp.message.tool_calls.is_empty() {
+                let text = resp.message.content.clone();
+                self.memory.record_exchange(&req.message, &text);
+                let mut evt_payload = BTreeMap::new();
+                evt_payload.insert("ttft_ms".to_string(), json!(resp.ttft_ms));
+                self.events.publish(
+                    EventType::RequestCompleted,
+                    "orchestrator",
+                    evt_payload,
+                    None,
+                    Some(req.request_id.clone()),
+                );
+                return InterfaceResponse {
+                    request_id: req.request_id.clone(),
+                    status: OrchestrationStatus::Success,
+                    response_text: text,
+                    tool_results,
+                    pending_approval,
+                    error: None,
+                    execution_metadata: meta_map(
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        "ollama_llm",
+                    ),
+                };
+            }
+
+            messages.push(resp.message.clone());
+            for call in resp.message.tool_calls {
+                let tool_name = call.function.name;
+                let res = self
+                    .router
+                    .route(&tool_name, call.function.arguments, &exec_ctx)
+                    .await;
+                tool_results.push(to_action_result(&res));
+                if res.status == ExecutionStatus::PendingApproval {
+                    pending_approval = res
+                        .approval_id
+                        .clone()
+                        .map(|id| json!({ "approval_id": id, "tool": tool_name }));
+                    let msg = format!(
+                        "Action `{}` requires your explicit approval (approval_id={}).",
+                        tool_name,
+                        res.approval_id.clone().unwrap_or_default()
+                    );
+                    return InterfaceResponse {
+                        request_id: req.request_id.clone(),
+                        status: OrchestrationStatus::PendingApproval,
+                        response_text: msg,
+                        tool_results,
+                        pending_approval,
+                        error: res.error,
+                        execution_metadata: meta_map(
+                            start.elapsed().as_secs_f64() * 1000.0,
+                            "awaiting_approval",
+                        ),
+                    };
+                }
+                let serialized = match (&res.output, &res.error) {
+                    (Some(out), _) => serde_json::to_string(out).unwrap_or_default(),
+                    (None, Some(err)) => format!("Error: {err}"),
+                    _ => "ok".to_string(),
+                };
+                messages.push(ChatMessage::tool(serialized));
+            }
+        }
+
+        InterfaceResponse {
+            request_id: req.request_id.clone(),
+            status: OrchestrationStatus::Success,
+            response_text: "Completed tool execution steps, son.".to_string(),
+            tool_results,
+            pending_approval,
+            error: None,
+            execution_metadata: meta_map(start.elapsed().as_secs_f64() * 1000.0, "tool_loop_limit"),
+        }
+    }
+}
+
+pub(crate) fn str_arg(args: &Value, key: &str) -> Result<String, ToolRegistryError> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| ToolRegistryError::ValidationError {
+            tool: "orchestrator".to_string(),
+            reason: format!("Missing string argument '{key}'"),
+        })
+}
+
+pub(crate) fn tool_err(tool: &str, err: impl std::fmt::Display) -> ToolRegistryError {
+    ToolRegistryError::ExecutionFailed {
+        tool: tool.to_string(),
+        message: err.to_string(),
+    }
+}
+
+fn to_action_result(res: &son_execution::ExecutionResult) -> ActionResult {
+    ActionResult {
+        success: res.status == ExecutionStatus::Success,
+        output: res
+            .output
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_default())
+            .unwrap_or_default(),
+        tool_name: res.tool_name.clone(),
+        requires_approval: res.status == ExecutionStatus::PendingApproval,
+        approval_id: res.approval_id.clone(),
+        risk_tier: format!("{:?}", res.tier_used),
+        error: res.error.clone(),
+        execution_metadata: BTreeMap::new(),
+    }
+}
+
+fn map_exec_status(st: ExecutionStatus) -> OrchestrationStatus {
+    match st {
+        ExecutionStatus::Success => OrchestrationStatus::Success,
+        ExecutionStatus::PendingApproval => OrchestrationStatus::PendingApproval,
+        ExecutionStatus::Denied => OrchestrationStatus::Denied,
+        ExecutionStatus::Timeout => OrchestrationStatus::Timeout,
+        ExecutionStatus::Failure | ExecutionStatus::Unavailable => OrchestrationStatus::ToolError,
+    }
+}
+
+fn meta_map(duration_ms: f64, path: &str) -> BTreeMap<String, Value> {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "duration_ms".to_string(),
+        json!((duration_ms * 10.0).round() / 10.0),
+    );
+    m.insert("execution_path".to_string(), json!(path));
+    m
+}
+
+pub fn build_context_for_request(
+    orch: &SonOrchestrator,
+    req: &InterfaceRequest,
+) -> Result<SecurityContext, String> {
+    create_trusted_context(
+        &req.user_id,
+        &req.interface,
+        req.session_id.as_deref(),
+        req.conversation_id.clone(),
+        req.metadata.clone(),
+        &orch.identity,
+        &orch.sessions,
+    )
+    .map_err(|e| e.to_string())
+}

@@ -1,0 +1,36 @@
+[package]
+name = "son-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+son-automation = { path = "../son-automation" }
+son-browser = { path = "../son-browser" }
+son-config = { path = "../son-config" }
+son-execution = { path = "../son-execution" }
+son-mcp = { path = "../son-mcp" }
+son-memory = { path = "../son-memory" }
+son-models = { path = "../son-models" }
+son-runtime = { path = "../son-runtime" }
+son-security = { path = "../son-security" }
+son-tools = { path = "../son-tools" }
+son-vision = { path = "../son-vision" }
+son-voice = { path = "../son-voice" }
+son-windows = { path = "../son-windows" }
+son-workflow = { path = "../son-workflow" }
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3.15"
