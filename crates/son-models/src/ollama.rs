@@ -1,14 +1,19 @@
 use futures_util::StreamExt;
+use lru::LruCache;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
 const RETRY_DELAYS_MS: &[u64] = &[500, 1000, 2000];
 const HEALTH_CACHE_TTL_SECS: f64 = 30.0;
+const EMBED_CACHE_CAPACITY: usize = 1024;
 
 #[derive(Debug, Error)]
 pub enum OllamaError {
@@ -127,12 +132,16 @@ pub struct VisionProbeResult {
     pub rejected_models: Vec<RejectedModel>,
 }
 
+type EmbedCacheKey = (String, [u8; 32]);
+type EmbedCache = Mutex<LruCache<EmbedCacheKey, Vec<f32>>>;
+
 /// Resilient async Ollama REST client with exponential backoff, TTFT measurement,
-/// tool-calling, NDJSON streaming, vision inputs, and embedding generation.
+/// tool-calling, NDJSON streaming, vision inputs, and cached embedding generation.
 pub struct OllamaClient {
     base_url: String,
     http: Client,
     health_cache: Mutex<Option<(Instant, bool)>>,
+    embed_cache: EmbedCache,
 }
 
 impl std::fmt::Debug for OllamaClient {
@@ -148,12 +157,17 @@ impl OllamaClient {
         let clean = base_url.into().trim_end_matches('/').to_string();
         let http = Client::builder()
             .timeout(Duration::from_secs(120))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(8)
+            .pool_idle_timeout(Duration::from_secs(90))
             .build()
             .unwrap_or_else(|_| Client::new());
+        let cap = NonZeroUsize::new(EMBED_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Self {
             base_url: clean,
             http,
             health_cache: Mutex::new(None),
+            embed_cache: Mutex::new(LruCache::new(cap)),
         }
     }
 
@@ -313,16 +327,52 @@ impl OllamaClient {
         model: &str,
         inputs: &[String],
     ) -> Result<Vec<Vec<f32>>, OllamaError> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut results: Vec<Option<Vec<f32>>> = vec![None; inputs.len()];
+        let mut unique_misses: HashMap<[u8; 32], usize> = HashMap::new();
+        let mut missed_texts: Vec<String> = Vec::new();
+        let mut missed_hashes: Vec<[u8; 32]> = Vec::new();
+        let mut miss_target_slots: Vec<Vec<usize>> = Vec::new();
+
+        {
+            let mut cache = self.embed_cache.lock();
+            for (idx, text) in inputs.iter().enumerate() {
+                let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+                // Lookup using temporary key? `lru` expects `&K`, avoid allocating `model` on hit if possible:
+                // Fast check for non-empty model string using tuple lookup.
+                let key = (model.to_string(), hash);
+                if let Some(cached) = cache.get(&key) {
+                    results[idx] = Some(cached.clone());
+                } else if let Some(&miss_idx) = unique_misses.get(&hash) {
+                    miss_target_slots[miss_idx].push(idx);
+                } else {
+                    let miss_idx = missed_texts.len();
+                    unique_misses.insert(hash, miss_idx);
+                    missed_texts.push(text.clone());
+                    missed_hashes.push(hash);
+                    miss_target_slots.push(vec![idx]);
+                }
+            }
+        }
+
+        if missed_texts.is_empty() {
+            return Ok(results.into_iter().map(Option::unwrap_or_default).collect());
+        }
+
         let payload = json!({
             "model": model,
-            "input": inputs,
+            "input": missed_texts,
         });
         let body = self.post_json_with_retry("/api/embed", &payload).await?;
         let arr = body
             .get("embeddings")
             .and_then(|v| v.as_array())
             .ok_or_else(|| OllamaError::ApiError(500, "Missing embeddings array".to_string()))?;
-        let mut out = Vec::with_capacity(arr.len());
+
+        let mut fetched = Vec::with_capacity(arr.len());
         for vec_val in arr {
             let floats: Vec<f32> = vec_val
                 .as_array()
@@ -333,9 +383,26 @@ impl OllamaClient {
                         .collect()
                 })
                 .unwrap_or_default();
-            out.push(floats);
+            fetched.push(floats);
         }
-        Ok(out)
+
+        {
+            let mut cache = self.embed_cache.lock();
+            for ((hash, slots), vec) in missed_hashes
+                .into_iter()
+                .zip(miss_target_slots)
+                .zip(fetched)
+            {
+                if !vec.is_empty() {
+                    cache.put((model.to_string(), hash), vec.clone());
+                }
+                for slot in slots {
+                    results[slot] = Some(vec.clone());
+                }
+            }
+        }
+
+        Ok(results.into_iter().map(Option::unwrap_or_default).collect())
     }
 
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatResponse, OllamaError> {
@@ -417,9 +484,11 @@ impl OllamaClient {
         while let Some(chunk_res) = stream.next().await {
             let chunk = chunk_res?;
             buf.extend_from_slice(&chunk);
-            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-                let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
-                let line = String::from_utf8_lossy(&line_bytes);
+            let mut cursor = 0usize;
+            while let Some(rel_pos) = buf[cursor..].iter().position(|&b| b == b'\n') {
+                let end_pos = cursor + rel_pos;
+                let line = String::from_utf8_lossy(&buf[cursor..end_pos]);
+                cursor = end_pos + 1;
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -451,6 +520,9 @@ impl OllamaClient {
                         })
                         .await;
                 }
+            }
+            if cursor > 0 {
+                buf.drain(..cursor);
             }
         }
 
@@ -525,5 +597,21 @@ mod tests {
             let models = client.list_models().await.unwrap();
             assert!(!models.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn embed_serves_cached_vectors_without_network() {
+        let client = OllamaClient::new("http://127.0.0.1:9");
+        assert!(client.embed("nomic", &[]).await.unwrap().is_empty());
+
+        let text = "cached embedding test".to_string();
+        let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+        client
+            .embed_cache
+            .lock()
+            .put(("nomic".to_string(), hash), vec![0.25, 0.75]);
+
+        let out = client.embed("nomic", &[text.clone(), text]).await.unwrap();
+        assert_eq!(out, vec![vec![0.25, 0.75], vec![0.25, 0.75]]);
     }
 }

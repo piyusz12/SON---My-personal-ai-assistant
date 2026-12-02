@@ -3617,11 +3617,13 @@ name = "son-models"
 version = "3.0.0"
 dependencies = [
  "futures-util",
+ "lru",
  "nvml-wrapper",
  "parking_lot",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

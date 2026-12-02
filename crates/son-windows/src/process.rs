@@ -1,8 +1,25 @@
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Command;
-use sysinfo::{Pid, Signal, System};
+use std::sync::LazyLock;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 use thiserror::Error;
+
+static SHARED_PROC_SYS: LazyLock<Mutex<Option<System>>> = LazyLock::new(|| Mutex::new(None));
+
+fn with_process_snapshot<T>(
+    refresh_kind: ProcessRefreshKind,
+    f: impl FnOnce(&System) -> T,
+) -> Option<T> {
+    let mut guard = SHARED_PROC_SYS.lock();
+    if guard.is_none() {
+        *guard = System::new().ok();
+    }
+    let sys = guard.as_mut()?;
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
+    Some(f(sys))
+}
 
 #[derive(Debug, Error)]
 pub enum ProcessError {
@@ -145,27 +162,27 @@ impl NativeProcessManager {
     }
 
     pub fn list_processes(limit: usize) -> Vec<ProcessInfo> {
-        let Ok(mut sys) = System::new_all() else {
-            return Vec::new();
-        };
-        sys.refresh_all();
-        let mut list: Vec<ProcessInfo> = sys
-            .processes()
-            .iter()
-            .map(|(pid, proc_)| ProcessInfo {
-                pid: pid.as_u32(),
-                name: proc_.name().to_string_lossy().into_owned(),
-                cpu_usage: proc_.cpu_usage(),
-                memory_mb: proc_.memory() as f64 / (1024.0 * 1024.0),
-            })
-            .collect();
-        list.sort_by(|a, b| {
-            b.memory_mb
-                .total_cmp(&a.memory_mb)
-                .then_with(|| a.pid.cmp(&b.pid))
-        });
-        list.truncate(limit);
-        list
+        let refresh = ProcessRefreshKind::nothing().with_cpu().with_memory();
+        with_process_snapshot(refresh, |sys| {
+            let mut list: Vec<ProcessInfo> = sys
+                .processes()
+                .iter()
+                .map(|(pid, proc_)| ProcessInfo {
+                    pid: pid.as_u32(),
+                    name: proc_.name().to_string_lossy().into_owned(),
+                    cpu_usage: proc_.cpu_usage(),
+                    memory_mb: proc_.memory() as f64 / (1024.0 * 1024.0),
+                })
+                .collect();
+            list.sort_by(|a, b| {
+                b.memory_mb
+                    .total_cmp(&a.memory_mb)
+                    .then_with(|| a.pid.cmp(&b.pid))
+            });
+            list.truncate(limit);
+            list
+        })
+        .unwrap_or_default()
     }
 
     pub fn is_app_running(name: &str) -> bool {
@@ -173,16 +190,15 @@ impl NativeProcessManager {
         if needle.is_empty() {
             return false;
         }
-        let Ok(mut sys) = System::new() else {
-            return false;
-        };
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        sys.processes().values().any(|p| {
-            p.name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .contains(&needle)
+        with_process_snapshot(ProcessRefreshKind::nothing(), |sys| {
+            sys.processes().values().any(|p| {
+                p.name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains(&needle)
+            })
         })
+        .unwrap_or(false)
     }
 
     /// Launch an allowlisted desktop application safely (`shell=False`, no interpolation).
@@ -249,40 +265,41 @@ impl NativeProcessManager {
             return Err(ProcessError::CriticalProcessProtected(name.to_string()));
         }
 
-        let mut sys = System::new()
-            .map_err(|e| ProcessError::LaunchFailed(format!("sysinfo init failed: {e}")))?;
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        let mut terminated = 0usize;
-        for proc_ in sys.processes().values() {
-            let pname = proc_.name().to_string_lossy().to_ascii_lowercase();
-            if pname == needle || pname == format!("{needle}.exe") {
-                if CRITICAL_PROCESSES.contains(&pname.as_str()) {
-                    return Err(ProcessError::CriticalProcessProtected(pname));
-                }
-                if force {
-                    if proc_.kill() {
+        let needle_exe = format!("{needle}.exe");
+        with_process_snapshot(ProcessRefreshKind::nothing(), |sys| {
+            let mut terminated = 0usize;
+            for proc_ in sys.processes().values() {
+                let pname = proc_.name().to_string_lossy().to_ascii_lowercase();
+                if pname == needle || pname == needle_exe {
+                    if CRITICAL_PROCESSES.contains(&pname.as_str()) {
+                        return Err(ProcessError::CriticalProcessProtected(pname));
+                    }
+                    if force {
+                        if proc_.kill() {
+                            terminated += 1;
+                        }
+                    } else if proc_.kill_with(Signal::Term).unwrap_or(false) || proc_.kill() {
                         terminated += 1;
                     }
-                } else if proc_.kill_with(Signal::Term).unwrap_or(false) || proc_.kill() {
-                    terminated += 1;
                 }
             }
-        }
-        Ok(terminated)
+            Ok(terminated)
+        })
+        .ok_or_else(|| ProcessError::LaunchFailed("sysinfo init failed".to_string()))?
     }
 
     pub fn kill_pid(pid: u32) -> Result<bool, ProcessError> {
-        let mut sys = System::new()
-            .map_err(|e| ProcessError::LaunchFailed(format!("sysinfo init failed: {e}")))?;
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
-        if let Some(p) = sys.process(Pid::from_u32(pid)) {
-            let pname = p.name().to_string_lossy().to_ascii_lowercase();
-            if CRITICAL_PROCESSES.contains(&pname.as_str()) {
-                return Err(ProcessError::CriticalProcessProtected(pname));
+        with_process_snapshot(ProcessRefreshKind::nothing(), |sys| {
+            if let Some(p) = sys.process(Pid::from_u32(pid)) {
+                let pname = p.name().to_string_lossy().to_ascii_lowercase();
+                if CRITICAL_PROCESSES.contains(&pname.as_str()) {
+                    return Err(ProcessError::CriticalProcessProtected(pname));
+                }
+                return Ok(p.kill());
             }
-            return Ok(p.kill());
-        }
-        Ok(false)
+            Ok(false)
+        })
+        .ok_or_else(|| ProcessError::LaunchFailed("sysinfo init failed".to_string()))?
     }
 }
 

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryStats {
@@ -30,7 +31,7 @@ pub struct MemoryContextBundle {
 pub struct MemoryManager {
     pub memory_dir: PathBuf,
     pub working: WorkingMemory,
-    pub structured: StructuredMemory,
+    pub structured: Arc<StructuredMemory>,
     pub vectors: VectorStore,
     pub indexer: CodebaseIndexer,
 }
@@ -39,7 +40,7 @@ impl MemoryManager {
     pub fn open(memory_dir: impl AsRef<Path>) -> Result<Self, MemoryError> {
         let dir = memory_dir.as_ref().to_path_buf();
         let working = WorkingMemory::new(&dir, 12);
-        let structured = StructuredMemory::open(dir.join("son_structured.db"))?;
+        let structured = Arc::new(StructuredMemory::open(dir.join("son_structured.db"))?);
         let vectors = VectorStore::open(dir.join("son_vectors.db"))?;
         let indexer = CodebaseIndexer::default();
         Ok(Self {
@@ -49,6 +50,10 @@ impl MemoryManager {
             vectors,
             indexer,
         })
+    }
+
+    pub fn structured_arc(&self) -> Arc<StructuredMemory> {
+        Arc::clone(&self.structured)
     }
 
     pub fn record_exchange(&self, user_input: &str, assistant_output: &str) {

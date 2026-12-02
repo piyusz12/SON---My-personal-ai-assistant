@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
-use std::sync::mpsc;
+use std::sync::{mpsc, LazyLock};
 use std::thread;
 use thiserror::Error;
 use windows::core::{Interface, BSTR};
@@ -108,7 +108,14 @@ impl Default for UiaClient {
     }
 }
 
+static SHARED_UIA_CLIENT: LazyLock<UiaClient> = LazyLock::new(UiaClient::new);
+
 impl UiaClient {
+    /// Process-wide shared UIA client backed by a single persistent COM STA thread.
+    pub fn shared() -> &'static Self {
+        &SHARED_UIA_CLIENT
+    }
+
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel::<UiaCommand>();
         thread::Builder::new()

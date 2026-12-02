@@ -1,5 +1,6 @@
 // SON.Desktop/Services/NamedPipeIpcClient.cs — High-Performance Named Pipe Client with Length Prefix Framing
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO.Pipes;
@@ -21,6 +22,7 @@ namespace SON.Desktop.Services
         };
         private NamedPipeClientStream? _pipeStream;
         private readonly SemaphoreSlim _ioLock = new(1, 1);
+        private readonly byte[] _respHeaderBuf = new byte[4];
         private bool _disposed;
         private bool _wasConnected;
 
@@ -111,12 +113,14 @@ namespace SON.Desktop.Services
                 Payload = payload,
             };
 
-            string json = JsonSerializer.Serialize(envelope, JsonOptions);
-            byte[] payloadBytes = Encoding.UTF8.GetBytes(json);
-            byte[] headerBytes = new byte[4];
-            BinaryPrimitives.WriteInt32BigEndian(headerBytes, payloadBytes.Length);
+            byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
+            int totalSendLen = 4 + payloadBytes.Length;
+            byte[] sendBuf = ArrayPool<byte>.Shared.Rent(totalSendLen);
+            BinaryPrimitives.WriteInt32BigEndian(sendBuf.AsSpan(0, 4), payloadBytes.Length);
+            payloadBytes.CopyTo(sendBuf.AsSpan(4));
 
             await _ioLock.WaitAsync(cancellationToken);
+            byte[]? respPoolBuf = null;
             try
             {
                 if (_pipeStream == null || !_pipeStream.IsConnected)
@@ -125,40 +129,37 @@ namespace SON.Desktop.Services
                     return null;
                 }
 
-                // 1. Write length prefix header + payload
-                await _pipeStream.WriteAsync(headerBytes, 0, 4, cancellationToken);
-                await _pipeStream.WriteAsync(payloadBytes, 0, payloadBytes.Length, cancellationToken);
+                // 1. Write 4-byte length prefix + JSON payload in a single Named Pipe write
+                await _pipeStream.WriteAsync(sendBuf.AsMemory(0, totalSendLen), cancellationToken);
                 await _pipeStream.FlushAsync(cancellationToken);
 
                 // 2. Read length prefix header from response
-                byte[] respHeader = new byte[4];
                 int totalRead = 0;
                 while (totalRead < 4)
                 {
-                    int read = await _pipeStream.ReadAsync(respHeader.AsMemory(totalRead, 4 - totalRead), cancellationToken);
+                    int read = await _pipeStream.ReadAsync(_respHeaderBuf.AsMemory(totalRead, 4 - totalRead), cancellationToken);
                     if (read == 0) throw new System.IO.EndOfStreamException("Backend pipe closed unexpectedly.");
                     totalRead += read;
                 }
 
-                uint rawLength = BinaryPrimitives.ReadUInt32BigEndian(respHeader);
+                uint rawLength = BinaryPrimitives.ReadUInt32BigEndian(_respHeaderBuf);
                 if (rawLength == 0 || rawLength > (uint)MaxMessageSize)
                 {
                     throw new InvalidOperationException($"Invalid IPC response length: {rawLength} bytes.");
                 }
                 int respLength = (int)rawLength;
 
-                // 3. Read payload bytes
-                byte[] respPayload = new byte[respLength];
+                // 3. Read payload bytes into pooled buffer and deserialize directly from UTF-8 span
+                respPoolBuf = ArrayPool<byte>.Shared.Rent(respLength);
                 totalRead = 0;
                 while (totalRead < respLength)
                 {
-                    int read = await _pipeStream.ReadAsync(respPayload.AsMemory(totalRead, respLength - totalRead), cancellationToken);
+                    int read = await _pipeStream.ReadAsync(respPoolBuf.AsMemory(totalRead, respLength - totalRead), cancellationToken);
                     if (read == 0) throw new System.IO.EndOfStreamException("Backend pipe closed while reading payload.");
                     totalRead += read;
                 }
 
-                string respJson = Encoding.UTF8.GetString(respPayload);
-                return JsonSerializer.Deserialize<IpcResponseEnvelope>(respJson, JsonOptions);
+                return JsonSerializer.Deserialize<IpcResponseEnvelope>(respPoolBuf.AsSpan(0, respLength), JsonOptions);
             }
             catch (Exception)
             {
@@ -169,6 +170,11 @@ namespace SON.Desktop.Services
             }
             finally
             {
+                ArrayPool<byte>.Shared.Return(sendBuf);
+                if (respPoolBuf != null)
+                {
+                    ArrayPool<byte>.Shared.Return(respPoolBuf);
+                }
                 _ioLock.Release();
             }
         }
@@ -185,7 +191,7 @@ namespace SON.Desktop.Services
 
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
-                var result = JsonSerializer.Deserialize<HandshakeResult>(resp.Payload.GetRawText());
+                var result = resp.Payload.Deserialize<HandshakeResult>(JsonOptions);
                 if (result != null && result.Status == "AUTHENTICATED")
                 {
                     ActiveSessionId = result.SessionId;
@@ -210,7 +216,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("chat_send", payload, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
-                var result = JsonSerializer.Deserialize<ChatResult>(resp.Payload.GetRawText());
+                var result = resp.Payload.Deserialize<ChatResult>(JsonOptions);
                 if (result != null && !string.IsNullOrEmpty(result.SessionId))
                 {
                     ActiveSessionId = result.SessionId;
@@ -225,7 +231,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("hardware_telemetry", new { }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
-                return JsonSerializer.Deserialize<HardwareTelemetryResult>(resp.Payload.GetRawText());
+                return resp.Payload.Deserialize<HardwareTelemetryResult>(JsonOptions);
             }
             return null;
         }
@@ -235,7 +241,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("security_status", new { }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
-                return JsonSerializer.Deserialize<SecurityStatusResult>(resp.Payload.GetRawText());
+                return resp.Payload.Deserialize<SecurityStatusResult>(JsonOptions);
             }
             return null;
         }
@@ -245,7 +251,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("approvals_list", new { }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("approvals", out var approvalsElement))
             {
-                var list = JsonSerializer.Deserialize<List<ApprovalItem>>(approvalsElement.GetRawText());
+                var list = approvalsElement.Deserialize<List<ApprovalItem>>(JsonOptions);
                 return list ?? new List<ApprovalItem>();
             }
             return new List<ApprovalItem>();
@@ -272,7 +278,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("memory_list", new { category = category, limit = 50 }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("facts", out var factsElement))
             {
-                var list = JsonSerializer.Deserialize<List<MemoryFactItem>>(factsElement.GetRawText());
+                var list = factsElement.Deserialize<List<MemoryFactItem>>(JsonOptions);
                 return list ?? new List<MemoryFactItem>();
             }
             return new List<MemoryFactItem>();
@@ -388,7 +394,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<WorkflowListResultDto>(resp.Payload.GetRawText(), JsonOptions);
+                    return resp.Payload.Deserialize<WorkflowListResultDto>(JsonOptions);
                 }
                 catch { }
             }
@@ -493,7 +499,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<List<WorkflowEventDto>>(evArr.GetRawText(), JsonOptions) ?? new();
+                    return evArr.Deserialize<List<WorkflowEventDto>>(JsonOptions) ?? new();
                 }
                 catch { }
             }
@@ -507,7 +513,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<ComputerUseStatusDto>(resp.Payload.GetRawText(), JsonOptions);
+                    return resp.Payload.Deserialize<ComputerUseStatusDto>(JsonOptions);
                 }
                 catch { }
             }
@@ -521,7 +527,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<List<BrowserTabDto>>(tabsArr.GetRawText(), JsonOptions) ?? new();
+                    return tabsArr.Deserialize<List<BrowserTabDto>>(JsonOptions) ?? new();
                 }
                 catch { }
             }
@@ -535,7 +541,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<PageObservationDto>(obsElem.GetRawText(), JsonOptions);
+                    return obsElem.Deserialize<PageObservationDto>(JsonOptions);
                 }
                 catch { }
             }
@@ -555,7 +561,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<WindowInspectionReportDto>(inspElem.GetRawText(), JsonOptions);
+                    return inspElem.Deserialize<WindowInspectionReportDto>(JsonOptions);
                 }
                 catch { }
             }
@@ -569,7 +575,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    return JsonSerializer.Deserialize<ComputerCaptureResultDto>(resp.Payload.GetRawText(), JsonOptions);
+                    return resp.Payload.Deserialize<ComputerCaptureResultDto>(JsonOptions);
                 }
                 catch { }
             }
@@ -581,7 +587,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("automation.get_status", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
-                try { return JsonSerializer.Deserialize<AutomationStatusResponseDto>(resp.Payload.GetRawText(), JsonOptions); } catch { }
+                try { return resp.Payload.Deserialize<AutomationStatusResponseDto>(JsonOptions); } catch { }
             }
             return null;
         }
@@ -591,7 +597,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("routine.list", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routines", out var arr))
             {
-                try { return JsonSerializer.Deserialize<List<BackgroundRoutineDto>>(arr.GetRawText(), JsonOptions) ?? new(); } catch { }
+                try { return arr.Deserialize<List<BackgroundRoutineDto>>(JsonOptions) ?? new(); } catch { }
             }
             return new();
         }
@@ -637,7 +643,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("routine.get_runs", new { schema_version = "1.0", routine_id = routineId, limit, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("runs", out var arr))
             {
-                try { return JsonSerializer.Deserialize<List<RoutineRunDto>>(arr.GetRawText(), JsonOptions) ?? new(); } catch { }
+                try { return arr.Deserialize<List<RoutineRunDto>>(JsonOptions) ?? new(); } catch { }
             }
             return new();
         }
@@ -647,7 +653,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync("routine.get_events", new { schema_version = "1.0", routine_id = routineId, since_id = sinceId, limit = 100, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("events", out var arr))
             {
-                try { return JsonSerializer.Deserialize<List<RoutineEventDto>>(arr.GetRawText(), JsonOptions) ?? new(); } catch { }
+                try { return arr.Deserialize<List<RoutineEventDto>>(JsonOptions) ?? new(); } catch { }
             }
             return new();
         }
@@ -669,7 +675,7 @@ namespace SON.Desktop.Services
             var resp = await SendRequestAsync(action, new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("automation_status", out var st))
             {
-                try { return JsonSerializer.Deserialize<AutomationEngineStatusDto>(st.GetRawText(), JsonOptions); } catch { }
+                try { return st.Deserialize<AutomationEngineStatusDto>(JsonOptions); } catch { }
             }
             return null;
         }
@@ -684,7 +690,7 @@ namespace SON.Desktop.Services
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routine", out var r))
             {
-                try { return JsonSerializer.Deserialize<BackgroundRoutineDto>(r.GetRawText(), JsonOptions); } catch { }
+                try { return r.Deserialize<BackgroundRoutineDto>(JsonOptions); } catch { }
             }
             return null;
         }
@@ -693,7 +699,7 @@ namespace SON.Desktop.Services
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("run", out var r))
             {
-                try { return JsonSerializer.Deserialize<RoutineRunDto>(r.GetRawText(), JsonOptions); } catch { }
+                try { return r.Deserialize<RoutineRunDto>(JsonOptions); } catch { }
             }
             return null;
         }
@@ -709,7 +715,7 @@ namespace SON.Desktop.Services
             {
                 try
                 {
-                    var dto = JsonSerializer.Deserialize<WorkflowDetailDto>(resp.Payload.GetRawText(), JsonOptions);
+                    var dto = resp.Payload.Deserialize<WorkflowDetailDto>(JsonOptions);
                     if (dto != null)
                     {
                         dto.ErrorMessage = resp.Error;

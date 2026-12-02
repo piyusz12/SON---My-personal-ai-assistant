@@ -8,6 +8,7 @@ use son_runtime::{EventType, SonEvent};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::LazyLock;
 use sysinfo::System;
 
 #[cfg(windows)]
@@ -416,14 +417,29 @@ pub trait ProcessProbe: Send + Sync + std::fmt::Debug {
     fn running_processes(&self) -> Result<Vec<(String, u32)>, AutomationError>;
 }
 
+static SHARED_AUTOMATION_PROC_SYS: LazyLock<Mutex<Option<System>>> =
+    LazyLock::new(|| Mutex::new(None));
+
 #[derive(Debug, Default)]
 pub struct SysinfoProcessProbe;
 
 impl ProcessProbe for SysinfoProcessProbe {
     fn running_processes(&self) -> Result<Vec<(String, u32)>, AutomationError> {
-        let mut sys = System::new()
-            .map_err(|e| AutomationError::Validation(format!("Process probe unavailable: {e}")))?;
-        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let mut guard = SHARED_AUTOMATION_PROC_SYS.lock();
+        if guard.is_none() {
+            let created = System::new().map_err(|e| {
+                AutomationError::Validation(format!("Process probe unavailable: {e}"))
+            })?;
+            *guard = Some(created);
+        }
+        let Some(sys) = guard.as_mut() else {
+            return Ok(Vec::new());
+        };
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::All,
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
         let list = sys
             .processes()
             .iter()

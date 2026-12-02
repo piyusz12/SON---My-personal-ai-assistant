@@ -1,4 +1,6 @@
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 use sysinfo::{Disks, System};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -41,11 +43,37 @@ pub struct SystemSnapshot {
     pub disks: Vec<DiskSnapshot>,
 }
 
+static SHARED_SYSTEM: LazyLock<Mutex<Option<System>>> = LazyLock::new(|| Mutex::new(None));
+
 /// Real-time hardware & OS telemetry monitor backed by `sysinfo` and Win32 APIs.
 #[derive(Debug, Default)]
 pub struct SystemMonitor;
 
 impl SystemMonitor {
+    /// Lightweight CPU + RAM metrics using a persistent `System` handle (avoids enumerating all
+    /// OS processes on every telemetry poll and yields accurate inter-poll CPU deltas).
+    pub fn cpu_and_memory() -> (f32, usize, u64, u64) {
+        let mut guard = SHARED_SYSTEM.lock();
+        if guard.is_none() {
+            if let Ok(mut sys) = System::new() {
+                sys.refresh_cpu_usage();
+                *guard = Some(sys);
+            }
+        }
+        match guard.as_mut() {
+            Some(sys) => {
+                sys.refresh_cpu_usage();
+                sys.refresh_memory();
+                (
+                    sys.global_cpu_usage(),
+                    sys.cpus().len(),
+                    sys.used_memory(),
+                    sys.total_memory(),
+                )
+            }
+            None => (0.0, 0, 0, 0),
+        }
+    }
     pub fn display_metrics() -> DisplayMetrics {
         // SAFETY: `GetSystemMetrics` reads read-only OS display configuration integers.
         unsafe {
@@ -80,19 +108,7 @@ impl SystemMonitor {
 
     pub fn snapshot() -> SystemSnapshot {
         let (cpu_percent, cpu_logical_cores, ram_used_bytes, ram_total_bytes) =
-            match System::new_all() {
-                Ok(mut sys) => {
-                    sys.refresh_cpu_usage();
-                    sys.refresh_memory();
-                    (
-                        sys.global_cpu_usage(),
-                        sys.cpus().len(),
-                        sys.used_memory(),
-                        sys.total_memory(),
-                    )
-                }
-                Err(_) => (0.0, 0, 0, 0),
-            };
+            Self::cpu_and_memory();
 
         let disks = match Disks::new_with_refreshed_list() {
             Ok(disks) => (&disks)

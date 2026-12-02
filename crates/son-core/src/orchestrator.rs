@@ -138,12 +138,7 @@ impl SonOrchestrator {
         ));
         let contacts_json = config.paths.config_dir.join("contacts.json");
         let whatsapp = Arc::new(WhatsAppService::new(
-            Arc::new(
-                son_memory::StructuredMemory::open(
-                    config.paths.memory_dir.join("son_structured.db"),
-                )
-                .map_err(|e| format!("Structured DB error: {e}"))?,
-            ),
+            memory.structured_arc(),
             contacts_json.is_file().then_some(contacts_json.as_path()),
         ));
 
@@ -655,11 +650,12 @@ impl SonOrchestrator {
                     .get("max_elements")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(40) as usize;
-                let elems =
-                    tokio::task::spawn_blocking(move || UiaClient::new().inspect_window(&w, lim))
-                        .await
-                        .map_err(|e| tool_err("uia_inspect_window", e))?
-                        .map_err(|e| tool_err("uia_inspect_window", e))?;
+                let elems = tokio::task::spawn_blocking(move || {
+                    UiaClient::shared().inspect_window(&w, lim)
+                })
+                .await
+                .map_err(|e| tool_err("uia_inspect_window", e))?
+                .map_err(|e| tool_err("uia_inspect_window", e))?;
                 Ok(json!({ "elements": elems, "count": elems.len() }))
             },
         );
@@ -686,7 +682,7 @@ impl SonOrchestrator {
                     .and_then(|v| v.as_str())
                     .map(ToOwned::to_owned);
                 tokio::task::spawn_blocking(move || {
-                    UiaClient::new().invoke_element(&w, aid.as_deref(), nm.as_deref())
+                    UiaClient::shared().invoke_element(&w, aid.as_deref(), nm.as_deref())
                 })
                 .await
                 .map_err(|e| tool_err("uia_invoke_element", e))?
@@ -1327,7 +1323,7 @@ impl SonOrchestrator {
                     .and_then(|v| v.as_str())
                     .map(ToOwned::to_owned);
                 tokio::task::spawn_blocking(move || {
-                    UiaClient::new().set_element_value(&w, aid.as_deref(), nm.as_deref(), &val)
+                    UiaClient::shared().set_element_value(&w, aid.as_deref(), nm.as_deref(), &val)
                 })
                 .await
                 .map_err(|e| tool_err("uia_set_element_value", e))?
@@ -1358,7 +1354,7 @@ impl SonOrchestrator {
                     .and_then(|v| v.as_str())
                     .map(ToOwned::to_owned);
                 tokio::task::spawn_blocking(move || {
-                    UiaClient::new().toggle_element(&w, aid.as_deref(), nm.as_deref())
+                    UiaClient::shared().toggle_element(&w, aid.as_deref(), nm.as_deref())
                 })
                 .await
                 .map_err(|e| tool_err("uia_toggle_element", e))?

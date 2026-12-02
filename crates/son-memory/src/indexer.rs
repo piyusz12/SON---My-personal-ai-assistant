@@ -80,8 +80,22 @@ impl CodebaseIndexer {
     }
 
     pub fn chunk_file(&self, path: &Path) -> Vec<CodeChunk> {
-        let key = path.display().to_string();
-        if let Some(cached) = self.cache.get(&key) {
+        let Ok(meta) = fs::metadata(path) else {
+            return Vec::new();
+        };
+        let file_len = meta.len();
+        if file_len > 512 * 1024 {
+            return Vec::new();
+        }
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+
+        let path_str = path.display().to_string();
+        let cache_key = format!("{path_str}|{mtime_nanos}|{file_len}");
+        if let Some(cached) = self.cache.get(&cache_key) {
             return cached;
         }
         let Ok(raw) = fs::read_to_string(path) else {
@@ -100,7 +114,7 @@ impl CodebaseIndexer {
             let end = (start + chunk_lines).min(lines.len());
             let content = lines[start..end].join("\n");
             let mut h = Sha256::new();
-            h.update(key.as_bytes());
+            h.update(path_str.as_bytes());
             h.update(start.to_le_bytes());
             let digest = h.finalize();
             let mut id = String::with_capacity(digest.len() * 2);
@@ -110,7 +124,7 @@ impl CodebaseIndexer {
             }
             chunks.push(CodeChunk {
                 id,
-                path: key.clone(),
+                path: path_str.clone(),
                 start_line: start + 1,
                 end_line: end,
                 content,
@@ -121,7 +135,7 @@ impl CodebaseIndexer {
             start = end.saturating_sub(overlap);
         }
 
-        self.cache.put(key, chunks.clone(), raw.len());
+        self.cache.put(cache_key, chunks.clone(), raw.len());
         chunks
     }
 }

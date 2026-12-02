@@ -8,7 +8,17 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
+
+static DOWNLOAD_HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .tcp_nodelay(true)
+        .build()
+        .unwrap_or_else(|_| Client::new())
+});
 
 pub const DEFAULT_MAX_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
@@ -109,15 +119,9 @@ pub async fn download_safely(
         .url
         .to_string();
 
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|e| BrowserError::DownloadRejected(e.to_string()))?;
-
     let mut resp = None;
     for _hop in 0..=MAX_REDIRECT_HOPS {
-        let r = client
+        let r = DOWNLOAD_HTTP_CLIENT
             .get(&current_url)
             .send()
             .await

@@ -7,7 +7,8 @@ use std::fs;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use thiserror::Error;
 
 pub type BoxToolFuture<'a> =
@@ -232,6 +233,8 @@ struct RegisteredEntry {
 pub struct DefensiveToolRegistry {
     tools: Arc<DashMap<String, RegisteredEntry>>,
     manifests: Arc<DashMap<String, SkillManifest>>,
+    generation: Arc<AtomicU64>,
+    ollama_schema_cache: Arc<RwLock<(u64, Arc<Vec<Value>>)>>,
 }
 
 impl std::fmt::Debug for DefensiveToolRegistry {
@@ -256,10 +259,15 @@ impl DefensiveToolRegistry {
                 handler,
             },
         );
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     pub fn unregister(&self, name: &str) -> bool {
-        self.tools.remove(name).is_some()
+        let removed = self.tools.remove(name).is_some();
+        if removed {
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        removed
     }
 
     pub fn unregister_mcp_server(&self, server_name: &str) -> usize {
@@ -274,6 +282,9 @@ impl DefensiveToolRegistry {
         let count = keys.len();
         for key in keys {
             self.tools.remove(&key);
+        }
+        if count > 0 {
+            self.generation.fetch_add(1, Ordering::Release);
         }
         count
     }
@@ -290,11 +301,29 @@ impl DefensiveToolRegistry {
     }
 
     pub fn to_ollama_tools(&self) -> Vec<Value> {
-        self.list_definitions()
-            .into_iter()
-            .filter(|d| d.enabled)
-            .map(|d| d.to_ollama_schema())
-            .collect()
+        self.to_ollama_tools_arc().as_ref().clone()
+    }
+
+    pub fn to_ollama_tools_arc(&self) -> Arc<Vec<Value>> {
+        let gen = self.generation.load(Ordering::Acquire);
+        if gen > 0 {
+            if let Ok(guard) = self.ollama_schema_cache.read() {
+                if guard.0 == gen {
+                    return Arc::clone(&guard.1);
+                }
+            }
+        }
+        let built: Arc<Vec<Value>> = Arc::new(
+            self.list_definitions()
+                .into_iter()
+                .filter(|d| d.enabled)
+                .map(|d| d.to_ollama_schema())
+                .collect(),
+        );
+        if let Ok(mut guard) = self.ollama_schema_cache.write() {
+            *guard = (gen, Arc::clone(&built));
+        }
+        built
     }
 
     pub fn load_skill_manifests(&self, skills_dir: &Path) -> Result<usize, ToolRegistryError> {
@@ -460,5 +489,10 @@ mod tests {
         assert!(count >= 7, "expected workspace skill manifests");
         assert!(reg.get_definition("docker_list_containers").is_some());
         assert!(reg.get_definition("open_application").is_some());
+
+        let initial_len = reg.to_ollama_tools().len();
+        assert!(initial_len >= 2);
+        assert!(reg.unregister("echo_msg"));
+        assert_eq!(reg.to_ollama_tools().len(), initial_len - 1);
     }
 }

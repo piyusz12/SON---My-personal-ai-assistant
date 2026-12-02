@@ -120,6 +120,9 @@ impl WebClient {
     pub fn new(internet_enabled: bool) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(12))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(6)
+            .pool_idle_timeout(Duration::from_secs(60))
             .user_agent("SON-Rust-Assistant/3.0")
             .redirect(reqwest::redirect::Policy::limited(3))
             .build()

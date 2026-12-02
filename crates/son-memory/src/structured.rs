@@ -47,8 +47,9 @@ pub struct WhatsAppContactRecord {
 /// L2 SQLite structured persistence compatible with existing `memory/son_structured.db`.
 #[derive(Debug)]
 pub struct StructuredMemory {
+    #[allow(dead_code)]
     db_path: PathBuf,
-    lock: Mutex<()>,
+    conn: Mutex<Connection>,
 }
 
 impl StructuredMemory {
@@ -57,28 +58,25 @@ impl StructuredMemory {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let conn = Connection::open(&path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = 10000;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA mmap_size = 67108864;",
+        )?;
         let instance = Self {
             db_path: path,
-            lock: Mutex::new(()),
+            conn: Mutex::new(conn),
         };
         instance.init_schema()?;
         Ok(instance)
     }
 
-    fn connect(&self) -> Result<Connection, MemoryError> {
-        let conn = Connection::open(&self.db_path)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA cache_size = 10000;",
-        )?;
-        Ok(conn)
-    }
-
     fn init_schema(&self) -> Result<(), MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS user_preferences (
                 key TEXT PRIMARY KEY,
@@ -131,30 +129,23 @@ impl StructuredMemory {
     }
 
     pub fn set_preference(&self, key: &str, value: &Value) -> Result<(), MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         let val_str = match value {
             Value::String(s) => s.clone(),
             other => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
         };
         let now = Local::now().to_rfc3339();
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO user_preferences (key, value, updated_at) VALUES (?1, ?2, ?3)",
-            params![key, val_str, now],
         )?;
+        stmt.execute(params![key, val_str, now])?;
         Ok(())
     }
 
     pub fn get_preference(&self, key: &str) -> Result<Option<Value>, MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value FROM user_preferences WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("SELECT value FROM user_preferences WHERE key = ?1")?;
+        let raw: Option<String> = stmt.query_row(params![key], |row| row.get(0)).optional()?;
         Ok(raw.map(|s| serde_json::from_str(&s).unwrap_or(Value::String(s))))
     }
 
@@ -164,13 +155,12 @@ impl StructuredMemory {
         category: &str,
         confidence: f64,
     ) -> Result<(), MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         let now = Local::now().to_rfc3339();
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO facts (fact, category, confidence, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![fact.trim(), category, confidence, now],
         )?;
+        stmt.execute(params![fact.trim(), category, confidence, now])?;
         Ok(())
     }
 
@@ -179,12 +169,11 @@ impl StructuredMemory {
         category: Option<&str>,
         limit: usize,
     ) -> Result<Vec<FactRecord>, MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         let mut out = Vec::new();
         let lim = limit.max(1) as i64;
         if let Some(cat) = category {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, fact, category, confidence, created_at FROM facts WHERE category = ?1 ORDER BY id DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![cat, lim], map_fact_row)?;
@@ -192,7 +181,7 @@ impl StructuredMemory {
                 out.push(row?);
             }
         } else {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT id, fact, category, confidence, created_at FROM facts ORDER BY id DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map(params![lim], map_fact_row)?;
@@ -204,27 +193,25 @@ impl StructuredMemory {
     }
 
     pub fn delete_fact_by_id(&self, fact_id: i64) -> Result<bool, MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
-        let count = conn.execute("DELETE FROM facts WHERE id = ?1", params![fact_id])?;
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("DELETE FROM facts WHERE id = ?1")?;
+        let count = stmt.execute(params![fact_id])?;
         Ok(count > 0)
     }
 
     pub fn log_episodic_event(&self, event_type: &str, details: &Value) -> Result<(), MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         let now = Local::now().to_rfc3339();
         let details_str = serde_json::to_string(details).unwrap_or_else(|_| "{}".to_string());
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT INTO episodic_events (event_type, details, timestamp) VALUES (?1, ?2, ?3)",
-            params![event_type, details_str, now],
         )?;
+        stmt.execute(params![event_type, details_str, now])?;
         Ok(())
     }
 
     pub fn table_counts(&self) -> Result<(i64, i64, i64, i64), MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         let prefs: i64 =
             conn.query_row("SELECT COUNT(*) FROM user_preferences", [], |r| r.get(0))?;
         let facts: i64 = conn.query_row("SELECT COUNT(*) FROM facts", [], |r| r.get(0))?;
@@ -239,30 +226,28 @@ impl StructuredMemory {
         &self,
         contact: &WhatsAppContactRecord,
     ) -> Result<(), MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
+        let conn = self.conn.lock();
         let aliases = serde_json::to_string(&contact.aliases).unwrap_or_else(|_| "[]".to_string());
-        conn.execute(
+        let mut stmt = conn.prepare_cached(
             "INSERT OR REPLACE INTO whatsapp_contacts
              (id, display_name, phone_number, aliases_json, notes, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                contact.id,
-                contact.display_name,
-                contact.phone_number,
-                aliases,
-                contact.notes,
-                contact.created_at,
-                contact.updated_at
-            ],
         )?;
+        stmt.execute(params![
+            contact.id,
+            contact.display_name,
+            contact.phone_number,
+            aliases,
+            contact.notes,
+            contact.created_at,
+            contact.updated_at
+        ])?;
         Ok(())
     }
 
     pub fn list_whatsapp_contacts(&self) -> Result<Vec<WhatsAppContactRecord>, MemoryError> {
-        let _guard = self.lock.lock();
-        let conn = self.connect()?;
-        let mut stmt = conn.prepare(
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
             "SELECT id, display_name, phone_number, aliases_json, notes, created_at, updated_at
              FROM whatsapp_contacts ORDER BY display_name ASC",
         )?;

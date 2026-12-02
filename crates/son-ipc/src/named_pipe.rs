@@ -91,7 +91,8 @@ async fn handle_pipe_client(
             break;
         }
 
-        let resp_bytes = match serde_json::from_slice::<IpcMessageEnvelope>(&payload) {
+        let mut frame = vec![0u8; 4];
+        let write_ok = match serde_json::from_slice::<IpcMessageEnvelope>(&payload) {
             Ok(env) => {
                 if !authenticated && env.action != "handshake" && env.action != "ping" {
                     let mut err_resp = IpcResponseEnvelope::ok(
@@ -100,7 +101,7 @@ async fn handle_pipe_client(
                         json!({ "status": "UNAUTHORIZED", "message": "Named Pipe connection requires valid handshake." }),
                     );
                     err_resp.error = Some("Unauthorized: handshake required".to_string());
-                    serde_json::to_vec(&err_resp).unwrap_or_default()
+                    serde_json::to_writer(&mut frame, &err_resp).is_ok()
                 } else {
                     let resp = dispatcher.dispatch_envelope(env.clone()).await;
                     if env.action == "handshake"
@@ -109,22 +110,23 @@ async fn handle_pipe_client(
                     {
                         authenticated = true;
                     }
-                    serde_json::to_vec(&resp).unwrap_or_default()
+                    serde_json::to_writer(&mut frame, &resp).is_ok()
                 }
             }
             Err(e) => {
                 let mut err_resp =
                     IpcResponseEnvelope::ok("error", "unknown", json!({ "status": "ERROR" }));
                 err_resp.error = Some(format!("Malformed IPC JSON: {e}"));
-                serde_json::to_vec(&err_resp).unwrap_or_default()
+                serde_json::to_writer(&mut frame, &err_resp).is_ok()
             }
         };
-
-        let resp_len = (resp_bytes.len() as u32).to_be_bytes();
-        if stream.write_all(&resp_len).await.is_err() {
-            break;
+        if !write_ok {
+            frame.truncate(4);
         }
-        if stream.write_all(&resp_bytes).await.is_err() {
+
+        let payload_len = ((frame.len().saturating_sub(4)) as u32).to_be_bytes();
+        frame[..4].copy_from_slice(&payload_len);
+        if stream.write_all(&frame).await.is_err() {
             break;
         }
         if stream.flush().await.is_err() {

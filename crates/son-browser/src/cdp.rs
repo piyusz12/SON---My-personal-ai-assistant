@@ -7,8 +7,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use son_security::SecurityAuditLogger;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
+
+static CDP_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .tcp_nodelay(true)
+        .pool_max_idle_per_host(4)
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -195,13 +204,8 @@ impl CdpConnection {
 /// Discover browser-level WebSocket URL from loopback `/json/version`.
 pub async fn fetch_browser_ws_url(debug_port: u16) -> Result<String, BrowserError> {
     let url = format!("http://127.0.0.1:{debug_port}/json/version");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|e| BrowserError::CdpError(e.to_string()))?;
-
     let resp =
-        client.get(&url).send().await.map_err(|e| {
+        CDP_HTTP_CLIENT.get(&url).send().await.map_err(|e| {
             BrowserError::CdpError(format!("CDP version endpoint unreachable: {e}"))
         })?;
     let val: Value = resp
@@ -217,11 +221,7 @@ pub async fn fetch_browser_ws_url(debug_port: u16) -> Result<String, BrowserErro
 /// List open page/tab targets from loopback `/json/list`.
 pub async fn fetch_page_targets(debug_port: u16) -> Result<Vec<CdpTargetInfo>, BrowserError> {
     let url = format!("http://127.0.0.1:{debug_port}/json/list");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|e| BrowserError::CdpError(e.to_string()))?;
-    let resp = client
+    let resp = CDP_HTTP_CLIENT
         .get(&url)
         .send()
         .await

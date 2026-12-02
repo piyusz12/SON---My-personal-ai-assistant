@@ -362,14 +362,15 @@ impl ProtocolDispatcher {
             }
 
             "hardware_telemetry" => {
-                let sys = SystemMonitor::snapshot();
+                let (cpu_percent, _cores, ram_used_bytes, ram_total_bytes) =
+                    SystemMonitor::cpu_and_memory();
                 let gpu = orch.gpu.snapshot();
                 let ollama_active = orch.ollama.is_healthy().await;
                 Ok(json!({
                     "status": "SUCCESS",
-                    "cpu_percent": sys.cpu_percent,
-                    "ram_used_bytes": sys.ram_used_bytes,
-                    "ram_total_bytes": sys.ram_total_bytes,
+                    "cpu_percent": cpu_percent,
+                    "ram_used_bytes": ram_used_bytes,
+                    "ram_total_bytes": ram_total_bytes,
                     "gpu_percent": gpu.gpu_util_percent,
                     "vram_used_bytes": gpu.vram_used_mb * 1024 * 1024,
                     "vram_total_bytes": gpu.vram_total_mb * 1024 * 1024,
