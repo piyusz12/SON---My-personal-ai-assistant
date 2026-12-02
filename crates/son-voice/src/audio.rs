@@ -3,9 +3,42 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use thiserror::Error;
+
+const AUDIO_DEVICE_CACHE_TTL: Duration = Duration::from_secs(10);
+const MAX_RECORDED_AUDIO_SECS: usize = 60;
+
+type AudioDeviceCache = Mutex<Option<(Instant, Vec<AudioDeviceSummary>)>>;
+
+static AUDIO_DEVICE_CACHE: LazyLock<AudioDeviceCache> = LazyLock::new(|| Mutex::new(None));
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioRecoveryReport {
+    pub input_count: usize,
+    pub output_count: usize,
+    pub recovered: bool,
+}
+
+pub fn invalidate_audio_device_cache() {
+    if let Ok(mut guard) = AUDIO_DEVICE_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+/// Re-initialize WASAPI endpoint cache cleanly without restarting the backend.
+pub fn recover_audio_devices() -> Result<AudioRecoveryReport, AudioError> {
+    invalidate_audio_device_cache();
+    let devices = list_audio_devices()?;
+    let input_count = devices.iter().filter(|d| d.is_input).count();
+    let output_count = devices.iter().filter(|d| d.is_output).count();
+    Ok(AudioRecoveryReport {
+        input_count,
+        output_count,
+        recovered: input_count > 0 || output_count > 0,
+    })
+}
 
 #[derive(Debug, Error)]
 pub enum AudioError {
@@ -24,8 +57,16 @@ pub struct AudioDeviceSummary {
     pub is_default: bool,
 }
 
-/// Enumerate WASAPI audio input and output endpoints using `cpal`.
+/// Enumerate WASAPI audio input and output endpoints using `cpal` (cached 10s TTL to reduce idle COM polling).
 pub fn list_audio_devices() -> Result<Vec<AudioDeviceSummary>, AudioError> {
+    if let Ok(guard) = AUDIO_DEVICE_CACHE.lock() {
+        if let Some((ts, ref cached)) = *guard {
+            if ts.elapsed() < AUDIO_DEVICE_CACHE_TTL {
+                return Ok(cached.clone());
+            }
+        }
+    }
+
     let host = cpal::default_host();
     let default_in = host
         .default_input_device()
@@ -62,6 +103,9 @@ pub fn list_audio_devices() -> Result<Vec<AudioDeviceSummary>, AudioError> {
                 });
             }
         }
+    }
+    if let Ok(mut guard) = AUDIO_DEVICE_CACHE.lock() {
+        *guard = Some((Instant::now(), devices.clone()));
     }
     Ok(devices)
 }
@@ -162,6 +206,7 @@ pub fn record_utterance_pcm_i16_on_device(
     let sample_fmt = supported.sample_format();
     let cfg = supported.config();
 
+    let max_samples = (sample_rate as usize).saturating_mul(MAX_RECORDED_AUDIO_SECS);
     let buf = Arc::new(Mutex::new(Vec::<i16>::with_capacity(
         sample_rate as usize * 4,
     )));
@@ -176,7 +221,13 @@ pub fn record_utterance_pcm_i16_on_device(
             cfg,
             move |data: &[f32], _| {
                 if let Ok(mut guard) = buf_writer.lock() {
+                    if guard.len() >= max_samples {
+                        return;
+                    }
                     for frame in data.chunks(channels) {
+                        if guard.len() >= max_samples {
+                            break;
+                        }
                         let sum: f32 = frame.iter().copied().sum();
                         let mono = (sum / channels as f32).clamp(-1.0, 1.0);
                         guard.push((mono * f32::from(i16::MAX)) as i16);
@@ -190,7 +241,13 @@ pub fn record_utterance_pcm_i16_on_device(
             cfg,
             move |data: &[i16], _| {
                 if let Ok(mut guard) = buf_writer.lock() {
+                    if guard.len() >= max_samples {
+                        return;
+                    }
                     for frame in data.chunks(channels) {
+                        if guard.len() >= max_samples {
+                            break;
+                        }
                         let sum: i32 = frame.iter().map(|&s| i32::from(s)).sum();
                         guard.push((sum / channels as i32) as i16);
                     }
@@ -364,4 +421,27 @@ pub fn play_pcm_i16_interruptible_on_device(
     }
     drop(stream);
     Ok(cancelled)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caches_audio_device_enumeration_within_ttl() {
+        invalidate_audio_device_cache();
+        let first = list_audio_devices().unwrap();
+        let second = list_audio_devices().unwrap();
+        let keys_first: Vec<(&str, bool, bool)> = first
+            .iter()
+            .map(|d| (d.name.as_str(), d.is_input, d.is_output))
+            .collect();
+        let keys_second: Vec<(&str, bool, bool)> = second
+            .iter()
+            .map(|d| (d.name.as_str(), d.is_input, d.is_output))
+            .collect();
+        assert_eq!(keys_first, keys_second);
+        invalidate_audio_device_cache();
+    }
 }

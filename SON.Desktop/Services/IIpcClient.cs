@@ -74,6 +74,18 @@ namespace SON.Desktop.Services
         Task<RoutineRunDto?> RejectRoutineRunAsync(string routineId, string runId, string approvalId, string? reason = null, CancellationToken cancellationToken = default);
         Task<AutomationEngineStatusDto?> GlobalAutomationControlAsync(string action, CancellationToken cancellationToken = default);
         Task<bool> SetNotificationPreferencesAsync(NotificationPreferencesDto prefs, CancellationToken cancellationToken = default);
+
+        // SON V4.4 Adaptive Resource Governor IPC Operations
+        Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default);
+        Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default);
+
+        // SON V4.5 Self-Healing Health, Diagnostics & Support Bundle Operations
+        Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default);
+        Task<DiagnosticsSnapshotDto?> GetSystemDiagnosticsAsync(int limit = 100, string? category = null, string? component = null, CancellationToken cancellationToken = default);
+        Task<bool> ClearDiagnosticsAsync(CancellationToken cancellationToken = default);
+        Task<(bool Success, string Message)> RecoverSubsystemAsync(string component, bool confirmed, CancellationToken cancellationToken = default);
+        Task<DiagnosticBundlePreviewDto?> PreviewSupportBundleAsync(CancellationToken cancellationToken = default);
+        Task<(bool Success, string Message, string? Path, string? Sha256)> ExportSupportBundleAsync(string path, bool confirmed, CancellationToken cancellationToken = default);
     }
 }
 

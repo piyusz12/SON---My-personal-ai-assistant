@@ -21,6 +21,12 @@ namespace SON.Desktop.ViewModels
         private string selectedModel = "llama3.2:latest";
 
         [ObservableProperty]
+        private string selectedRuntimeMode = "Auto";
+
+        [ObservableProperty]
+        private string runtimeGovernorSummary = "Adaptive governor: Auto (loading...)";
+
+        [ObservableProperty]
         private string ollamaHost = "http://localhost:11434";
 
         [ObservableProperty]
@@ -56,20 +62,68 @@ namespace SON.Desktop.ViewModels
             "llama3.2-vision:latest",
         };
 
+        public ObservableCollection<string> AvailableRuntimeModes { get; } = new()
+        {
+            "Auto",
+            "Balanced",
+            "Performance",
+            "BatterySaver",
+        };
+
+        private bool _isLoadingSettings;
+
         public SettingsViewModel(IIpcClient ipcClient)
         {
             _ipcClient = ipcClient;
+            _isLoadingSettings = true;
             LoadSettings();
+            _isLoadingSettings = false;
         }
 
         partial void OnSelectedModelChanged(string value)
         {
+            if (_isLoadingSettings) return;
             SaveSettings();
             if (_ipcClient.IsConnected && !string.IsNullOrWhiteSpace(value))
             {
                 _ = _ipcClient.SetActiveModelAsync(value);
             }
         }
+
+        partial void OnSelectedRuntimeModeChanged(string value)
+        {
+            if (_isLoadingSettings) return;
+            SaveSettings();
+            if (_ipcClient.IsConnected && !string.IsNullOrWhiteSpace(value))
+            {
+                _ = SyncRuntimeModeAsync(value);
+            }
+        }
+
+        private async Task SyncRuntimeModeAsync(string mode)
+        {
+            var st = await _ipcClient.SetRuntimeModeAsync(NormalizeRuntimeModeKey(mode));
+            if (st != null)
+            {
+                RuntimeGovernorSummary = $"Mode: {st.Limits.EffectiveMode} (requested: {st.Limits.ConfiguredMode}) | Pressure: {st.Limits.PressureState} | Poll: {st.Limits.BackgroundPollingIntervalMs}ms";
+            }
+        }
+
+        private static string NormalizeRuntimeModeKey(string uiMode) => uiMode switch
+        {
+            "BatterySaver" => "battery_saver",
+            "Performance" => "performance",
+            "Balanced" => "balanced",
+            _ => "auto"
+        };
+
+        private static string DisplayRuntimeModeKey(string? backendMode) => backendMode switch
+        {
+            "battery_saver" => "BatterySaver",
+            "performance" => "Performance",
+            "balanced" => "Balanced",
+            _ => "Auto"
+        };
 
         partial void OnSelectedThemeChanged(string value)
         {
@@ -91,7 +145,8 @@ namespace SON.Desktop.ViewModels
                     DefaultModel = SelectedModel,
                     Theme = SelectedTheme,
                     OllamaHost = OllamaHost,
-                    LaunchOnStartup = LaunchOnStartup
+                    LaunchOnStartup = LaunchOnStartup,
+                    RuntimeMode = NormalizeRuntimeModeKey(SelectedRuntimeMode)
                 }, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
                 System.IO.File.WriteAllText(file, json);
             }
@@ -111,6 +166,10 @@ namespace SON.Desktop.ViewModels
                     {
                         SelectedModel = m;
                     }
+                    if (doc.RootElement.TryGetProperty("RuntimeMode", out var modeProp) && modeProp.GetString() is string rm && !string.IsNullOrWhiteSpace(rm))
+                    {
+                        SelectedRuntimeMode = DisplayRuntimeModeKey(rm);
+                    }
                 }
             }
             catch { }
@@ -123,6 +182,22 @@ namespace SON.Desktop.ViewModels
             if (!string.IsNullOrEmpty(_ipcClient.ActiveModel))
             {
                 SelectedModel = _ipcClient.ActiveModel;
+            }
+            if (_ipcClient.IsConnected)
+            {
+                _ = RefreshGovernorStatusAsync();
+            }
+        }
+
+        private async Task RefreshGovernorStatusAsync()
+        {
+            var st = await _ipcClient.GetRuntimeStatusAsync();
+            if (st != null)
+            {
+                _isLoadingSettings = true;
+                SelectedRuntimeMode = DisplayRuntimeModeKey(st.Limits.ConfiguredMode);
+                _isLoadingSettings = false;
+                RuntimeGovernorSummary = $"Mode: {st.Limits.EffectiveMode} (requested: {st.Limits.ConfiguredMode}) | Pressure: {st.Limits.PressureState} | Workflows<= {st.Limits.MaxConcurrentWorkflows} | Inference<= {st.Limits.MaxConcurrentInference}";
             }
         }
 

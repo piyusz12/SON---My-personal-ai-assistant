@@ -1,20 +1,31 @@
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, LazyLock};
 use std::thread;
+use std::time::Duration;
 use thiserror::Error;
 use windows::core::{Interface, BSTR};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern,
     IUIAutomationValuePattern, TreeScope_Children, TreeScope_Descendants, UIA_InvokePatternId,
     UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, PeekMessageW, PostThreadMessageW, TranslateMessage, MSG,
+    PM_NOREMOVE, WM_APP, WM_QUIT,
+};
+
+const WM_APP_DISPATCH_UIA: u32 = WM_APP + 1;
+const UIA_OP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Error)]
 pub enum UiaError {
@@ -96,10 +107,29 @@ enum UiaCommand {
     },
 }
 
-/// Dedicated Single-Threaded Apartment (STA) Windows UI Automation client (`UIAutomationCore.dll`).
+#[derive(Debug)]
+struct UiaWorkerHandle {
+    tx: mpsc::Sender<UiaCommand>,
+    thread_id: u32,
+    join: Option<thread::JoinHandle<()>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UiaHealthReport {
+    pub worker_thread_id: u32,
+    pub worker_alive: bool,
+    pub restart_count: u32,
+    pub consecutive_timeouts: u32,
+}
+
+/// Dedicated Single-Threaded Apartment (STA) Windows UI Automation client (`UIAutomationCore.dll`)
+/// with native STA message pump, 10s bounded timeout, and self-healing single-worker supervision.
 #[derive(Debug)]
 pub struct UiaClient {
-    tx: mpsc::Sender<UiaCommand>,
+    worker: Mutex<UiaWorkerHandle>,
+    owns_lifetime: bool,
+    restart_count: AtomicU32,
+    consecutive_timeouts: AtomicU32,
 }
 
 impl Default for UiaClient {
@@ -108,21 +138,128 @@ impl Default for UiaClient {
     }
 }
 
-static SHARED_UIA_CLIENT: LazyLock<UiaClient> = LazyLock::new(UiaClient::new);
+impl Drop for UiaClient {
+    fn drop(&mut self) {
+        if !self.owns_lifetime {
+            return;
+        }
+        let (tid, join) = {
+            let mut guard = self.worker.lock();
+            (guard.thread_id, guard.join.take())
+        };
+        if tid != 0 {
+            // SAFETY: Posts standard `WM_QUIT` to our owned STA worker thread so it exits its GetMessageW loop cleanly.
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(handle) = join {
+            let _ = handle.join();
+        }
+    }
+}
+
+static SHARED_UIA_CLIENT: LazyLock<UiaClient> = LazyLock::new(|| UiaClient::new_internal(false));
 
 impl UiaClient {
-    /// Process-wide shared UIA client backed by a single persistent COM STA thread.
+    /// Process-wide shared UIA client backed by a supervised persistent COM STA thread.
     pub fn shared() -> &'static Self {
         &SHARED_UIA_CLIENT
     }
 
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel::<UiaCommand>();
-        thread::Builder::new()
-            .name("son-uia-sta".to_string())
-            .spawn(move || sta_worker_loop(rx))
-            .ok();
-        Self { tx }
+        Self::new_internal(true)
+    }
+
+    fn new_internal(owns_lifetime: bool) -> Self {
+        Self {
+            worker: Mutex::new(spawn_sta_worker()),
+            owns_lifetime,
+            restart_count: AtomicU32::new(0),
+            consecutive_timeouts: AtomicU32::new(0),
+        }
+    }
+
+    pub fn health_status(&self) -> UiaHealthReport {
+        let guard = self.worker.lock();
+        let alive = guard.thread_id != 0 && guard.join.as_ref().is_none_or(|h| !h.is_finished());
+        UiaHealthReport {
+            worker_thread_id: guard.thread_id,
+            worker_alive: alive,
+            restart_count: self.restart_count.load(Ordering::Relaxed),
+            consecutive_timeouts: self.consecutive_timeouts.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Safely terminate any stale owned STA thread before spawning one replacement STA worker.
+    pub fn reset_worker(&self) -> UiaHealthReport {
+        let old = {
+            let mut guard = self.worker.lock();
+            let old_tid = guard.thread_id;
+            let old_join = guard.join.take();
+            *guard = spawn_sta_worker();
+            (old_tid, old_join)
+        };
+        if old.0 != 0 {
+            // SAFETY: Request prior STA worker exit via WM_QUIT before joining to avoid dual STA workers.
+            unsafe {
+                let _ = PostThreadMessageW(old.0, WM_QUIT, WPARAM(0), LPARAM(0));
+            }
+        }
+        if let Some(join) = old.1 {
+            let _ = join.join();
+        }
+        self.restart_count.fetch_add(1, Ordering::Relaxed);
+        self.consecutive_timeouts.store(0, Ordering::Relaxed);
+        self.health_status()
+    }
+
+    fn dispatch<T>(
+        &self,
+        build_cmd: impl FnOnce(mpsc::Sender<Result<T, UiaError>>) -> UiaCommand,
+    ) -> Result<T, UiaError> {
+        let (reply, rx) = mpsc::channel();
+        let cmd = build_cmd(reply);
+        {
+            let mut guard = self.worker.lock();
+            if let Err(returned) = guard.tx.send(cmd) {
+                // Worker crashed or stopped — respawn fresh single STA worker seamlessly.
+                let old_join = guard.join.take();
+                *guard = spawn_sta_worker();
+                drop(old_join);
+                self.restart_count.fetch_add(1, Ordering::Relaxed);
+                guard
+                    .tx
+                    .send(returned.0)
+                    .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
+            }
+            if guard.thread_id != 0 {
+                // SAFETY: Signals STA worker message queue to wake and drain pending commands.
+                unsafe {
+                    let _ = PostThreadMessageW(
+                        guard.thread_id,
+                        WM_APP_DISPATCH_UIA,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        }
+        match rx.recv_timeout(UIA_OP_TIMEOUT) {
+            Ok(res) => {
+                self.consecutive_timeouts.store(0, Ordering::Relaxed);
+                res
+            }
+            Err(_) => {
+                let n = self.consecutive_timeouts.fetch_add(1, Ordering::Relaxed) + 1;
+                if n >= 2 {
+                    let _ = self.reset_worker();
+                }
+                Err(UiaError::Com(
+                    "UIA operation timed out or STA worker dropped response".to_string(),
+                ))
+            }
+        }
     }
 
     pub fn inspect_window(
@@ -130,16 +267,11 @@ impl UiaClient {
         window_query: &str,
         max_elements: usize,
     ) -> Result<Vec<UIElement>, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::InspectWindow {
-                window_query: window_query.to_string(),
-                max_elements: max_elements.clamp(1, 300),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::InspectWindow {
+            window_query: window_query.to_string(),
+            max_elements: max_elements.clamp(1, 300),
+            reply,
+        })
     }
 
     pub fn invoke_element(
@@ -148,17 +280,12 @@ impl UiaClient {
         automation_id: Option<&str>,
         name: Option<&str>,
     ) -> Result<UIElement, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::FindAndInvoke {
-                window_query: window_query.to_string(),
-                automation_id: automation_id.map(str::to_string),
-                name: name.map(str::to_string),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::FindAndInvoke {
+            window_query: window_query.to_string(),
+            automation_id: automation_id.map(str::to_string),
+            name: name.map(str::to_string),
+            reply,
+        })
     }
 
     pub fn set_element_value(
@@ -168,18 +295,13 @@ impl UiaClient {
         name: Option<&str>,
         value: &str,
     ) -> Result<UIElement, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::FindAndSetValue {
-                window_query: window_query.to_string(),
-                automation_id: automation_id.map(str::to_string),
-                name: name.map(str::to_string),
-                value: value.to_string(),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::FindAndSetValue {
+            window_query: window_query.to_string(),
+            automation_id: automation_id.map(str::to_string),
+            name: name.map(str::to_string),
+            value: value.to_string(),
+            reply,
+        })
     }
 
     pub fn toggle_element(
@@ -188,17 +310,12 @@ impl UiaClient {
         automation_id: Option<&str>,
         name: Option<&str>,
     ) -> Result<UIElement, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::FindAndToggle {
-                window_query: window_query.to_string(),
-                automation_id: automation_id.map(str::to_string),
-                name: name.map(str::to_string),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::FindAndToggle {
+            window_query: window_query.to_string(),
+            automation_id: automation_id.map(str::to_string),
+            name: name.map(str::to_string),
+            reply,
+        })
     }
 
     pub fn select_element(
@@ -207,17 +324,12 @@ impl UiaClient {
         automation_id: Option<&str>,
         name: Option<&str>,
     ) -> Result<UIElement, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::FindAndSelect {
-                window_query: window_query.to_string(),
-                automation_id: automation_id.map(str::to_string),
-                name: name.map(str::to_string),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::FindAndSelect {
+            window_query: window_query.to_string(),
+            automation_id: automation_id.map(str::to_string),
+            name: name.map(str::to_string),
+            reply,
+        })
     }
 
     pub fn focus_element(
@@ -226,17 +338,12 @@ impl UiaClient {
         automation_id: Option<&str>,
         name: Option<&str>,
     ) -> Result<UIElement, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::FocusElement {
-                window_query: window_query.to_string(),
-                automation_id: automation_id.map(str::to_string),
-                name: name.map(str::to_string),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::FocusElement {
+            window_query: window_query.to_string(),
+            automation_id: automation_id.map(str::to_string),
+            name: name.map(str::to_string),
+            reply,
+        })
     }
 
     pub fn read_element_text(
@@ -245,150 +352,179 @@ impl UiaClient {
         automation_id: Option<&str>,
         name: Option<&str>,
     ) -> Result<String, UiaError> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(UiaCommand::ReadText {
-                window_query: window_query.to_string(),
-                automation_id: automation_id.map(str::to_string),
-                name: name.map(str::to_string),
-                reply,
-            })
-            .map_err(|_| UiaError::Com("UIA STA worker disconnected".to_string()))?;
-        rx.recv()
-            .map_err(|_| UiaError::Com("UIA STA worker dropped response".to_string()))?
+        self.dispatch(|reply| UiaCommand::ReadText {
+            window_query: window_query.to_string(),
+            automation_id: automation_id.map(str::to_string),
+            name: name.map(str::to_string),
+            reply,
+        })
     }
 }
 
-fn sta_worker_loop(rx: mpsc::Receiver<UiaCommand>) {
-    // SAFETY: Initialize COM STA apartment once on this dedicated worker thread and clean up on exit.
+fn spawn_sta_worker() -> UiaWorkerHandle {
+    let (tx, rx) = mpsc::channel::<UiaCommand>();
+    let (tid_tx, tid_rx) = mpsc::channel::<u32>();
+    let join = thread::Builder::new()
+        .name("son-uia-sta".to_string())
+        .spawn(move || sta_worker_loop(rx, tid_tx))
+        .ok();
+    let thread_id = tid_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
+    UiaWorkerHandle {
+        tx,
+        thread_id,
+        join,
+    }
+}
+
+fn sta_worker_loop(rx: mpsc::Receiver<UiaCommand>, tid_tx: mpsc::Sender<u32>) {
+    // SAFETY: Initialize COM STA apartment and ensure a Win32 message queue exists before advertising `GetCurrentThreadId()`.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        let _ = tid_tx.send(GetCurrentThreadId());
+
         let uia: Result<IUIAutomation, _> =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER);
 
-        while let Ok(cmd) = rx.recv() {
-            let Ok(ref automation) = uia else {
-                let err = Err(UiaError::Com(
-                    "Failed to instantiate CUIAutomation".to_string(),
-                ));
-                match cmd {
-                    UiaCommand::InspectWindow { reply, .. } => {
-                        let _ = reply.send(err.map(|_: ()| Vec::new()));
-                    }
-                    UiaCommand::FindAndInvoke { reply, .. }
-                    | UiaCommand::FindAndSetValue { reply, .. }
-                    | UiaCommand::FindAndToggle { reply, .. }
-                    | UiaCommand::FindAndSelect { reply, .. }
-                    | UiaCommand::FocusElement { reply, .. } => {
-                        let _ =
-                            reply.send(Err(UiaError::Com("CUIAutomation unavailable".to_string())));
-                    }
-                    UiaCommand::ReadText { reply, .. } => {
-                        let _ =
-                            reply.send(Err(UiaError::Com("CUIAutomation unavailable".to_string())));
-                    }
-                }
-                continue;
-            };
-
-            match cmd {
-                UiaCommand::InspectWindow {
-                    window_query,
-                    max_elements,
-                    reply,
-                } => {
-                    let _ = reply.send(handle_inspect(automation, &window_query, max_elements));
-                }
-                UiaCommand::FindAndInvoke {
-                    window_query,
-                    automation_id,
-                    name,
-                    reply,
-                } => {
-                    let res = handle_invoke(
-                        automation,
-                        &window_query,
-                        automation_id.as_deref(),
-                        name.as_deref(),
-                    );
-                    let _ = reply.send(res);
-                }
-                UiaCommand::FindAndSetValue {
-                    window_query,
-                    automation_id,
-                    name,
-                    value,
-                    reply,
-                } => {
-                    let res = handle_set_value(
-                        automation,
-                        &window_query,
-                        automation_id.as_deref(),
-                        name.as_deref(),
-                        &value,
-                    );
-                    let _ = reply.send(res);
-                }
-                UiaCommand::FindAndToggle {
-                    window_query,
-                    automation_id,
-                    name,
-                    reply,
-                } => {
-                    let res = handle_toggle(
-                        automation,
-                        &window_query,
-                        automation_id.as_deref(),
-                        name.as_deref(),
-                    );
-                    let _ = reply.send(res);
-                }
-                UiaCommand::FindAndSelect {
-                    window_query,
-                    automation_id,
-                    name,
-                    reply,
-                } => {
-                    let res = handle_select(
-                        automation,
-                        &window_query,
-                        automation_id.as_deref(),
-                        name.as_deref(),
-                    );
-                    let _ = reply.send(res);
-                }
-                UiaCommand::FocusElement {
-                    window_query,
-                    automation_id,
-                    name,
-                    reply,
-                } => {
-                    let res = handle_focus(
-                        automation,
-                        &window_query,
-                        automation_id.as_deref(),
-                        name.as_deref(),
-                    );
-                    let _ = reply.send(res);
-                }
-                UiaCommand::ReadText {
-                    window_query,
-                    automation_id,
-                    name,
-                    reply,
-                } => {
-                    let res = handle_read_text(
-                        automation,
-                        &window_query,
-                        automation_id.as_deref(),
-                        name.as_deref(),
-                    );
-                    let _ = reply.send(res);
-                }
+        loop {
+            while let Ok(cmd) = rx.try_recv() {
+                process_uia_command(&uia, cmd);
+            }
+            let gm = GetMessageW(&mut msg, None, 0, 0);
+            if gm.0 <= 0 {
+                break;
+            }
+            if msg.message != WM_APP_DISPATCH_UIA {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
 
+        drop(uia);
         CoUninitialize();
+    }
+}
+
+fn process_uia_command(uia: &Result<IUIAutomation, windows::core::Error>, cmd: UiaCommand) {
+    let Ok(ref automation) = uia else {
+        match cmd {
+            UiaCommand::InspectWindow { reply, .. } => {
+                let _ = reply.send(Err(UiaError::Com(
+                    "Failed to instantiate CUIAutomation".to_string(),
+                )));
+            }
+            UiaCommand::FindAndInvoke { reply, .. }
+            | UiaCommand::FindAndSetValue { reply, .. }
+            | UiaCommand::FindAndToggle { reply, .. }
+            | UiaCommand::FindAndSelect { reply, .. }
+            | UiaCommand::FocusElement { reply, .. } => {
+                let _ = reply.send(Err(UiaError::Com("CUIAutomation unavailable".to_string())));
+            }
+            UiaCommand::ReadText { reply, .. } => {
+                let _ = reply.send(Err(UiaError::Com("CUIAutomation unavailable".to_string())));
+            }
+        }
+        return;
+    };
+
+    // SAFETY: Running exclusively on the COM STA thread owning `automation`.
+    unsafe {
+        match cmd {
+            UiaCommand::InspectWindow {
+                window_query,
+                max_elements,
+                reply,
+            } => {
+                let _ = reply.send(handle_inspect(automation, &window_query, max_elements));
+            }
+            UiaCommand::FindAndInvoke {
+                window_query,
+                automation_id,
+                name,
+                reply,
+            } => {
+                let res = handle_invoke(
+                    automation,
+                    &window_query,
+                    automation_id.as_deref(),
+                    name.as_deref(),
+                );
+                let _ = reply.send(res);
+            }
+            UiaCommand::FindAndSetValue {
+                window_query,
+                automation_id,
+                name,
+                value,
+                reply,
+            } => {
+                let res = handle_set_value(
+                    automation,
+                    &window_query,
+                    automation_id.as_deref(),
+                    name.as_deref(),
+                    &value,
+                );
+                let _ = reply.send(res);
+            }
+            UiaCommand::FindAndToggle {
+                window_query,
+                automation_id,
+                name,
+                reply,
+            } => {
+                let res = handle_toggle(
+                    automation,
+                    &window_query,
+                    automation_id.as_deref(),
+                    name.as_deref(),
+                );
+                let _ = reply.send(res);
+            }
+            UiaCommand::FindAndSelect {
+                window_query,
+                automation_id,
+                name,
+                reply,
+            } => {
+                let res = handle_select(
+                    automation,
+                    &window_query,
+                    automation_id.as_deref(),
+                    name.as_deref(),
+                );
+                let _ = reply.send(res);
+            }
+            UiaCommand::FocusElement {
+                window_query,
+                automation_id,
+                name,
+                reply,
+            } => {
+                let res = handle_focus(
+                    automation,
+                    &window_query,
+                    automation_id.as_deref(),
+                    name.as_deref(),
+                );
+                let _ = reply.send(res);
+            }
+            UiaCommand::ReadText {
+                window_query,
+                automation_id,
+                name,
+                reply,
+            } => {
+                let res = handle_read_text(
+                    automation,
+                    &window_query,
+                    automation_id.as_deref(),
+                    name.as_deref(),
+                );
+                let _ = reply.send(res);
+            }
+        }
     }
 }
 

@@ -3,6 +3,12 @@
 //! Diagnostic logs (`logs/son.log`) are strictly separate from the security
 //! audit trail (`logs/security_audit.jsonl`, owned by `son-security`).
 
+pub mod diagnostics;
+pub use diagnostics::{
+    scrub_sensitive_text, DiagnosticBuffer, DiagnosticCategory, DiagnosticRecord,
+    DiagnosticSeverity, DiagnosticsSnapshot, OperationErrorClass,
+};
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};

@@ -95,15 +95,24 @@ namespace SON.Desktop.ViewModels
 
             Task.Run(async () =>
             {
+                int nextDelayMs = 4000;
                 while (!token.IsCancellationRequested)
                 {
                     try
                     {
-                        if (_ipcClient.IsConnected)
+                        bool isMinimized = false;
+                        if (System.Windows.Application.Current?.Dispatcher != null)
+                        {
+                            isMinimized = await System.Windows.Application.Current.Dispatcher.InvokeAsync(
+                                () => System.Windows.Application.Current?.MainWindow?.WindowState == System.Windows.WindowState.Minimized);
+                        }
+
+                        if (!isMinimized && _ipcClient.IsConnected)
                         {
                             var telemetry = await _ipcClient.GetTelemetryAsync(token);
                             if (telemetry != null)
                             {
+                                nextDelayMs = Math.Clamp(telemetry.TelemetryIntervalMs, 2000, 15000);
                                 if (System.Windows.Application.Current?.Dispatcher != null)
                                 {
                                     await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => UpdateTelemetry(telemetry));
@@ -115,7 +124,7 @@ namespace SON.Desktop.ViewModels
                             }
                         }
 
-                        await Task.Delay(2000, token);
+                        await Task.Delay(isMinimized ? 6000 : nextDelayMs, token);
                     }
                     catch (OperationCanceledException)
                     {

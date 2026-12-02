@@ -16,6 +16,9 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+son-config = { path = "../son-config" }
+son-runtime = { path = "../son-runtime" }
+son-telemetry = { path = "../son-telemetry" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

@@ -13,8 +13,8 @@ pub use discovery::{
 };
 pub use error::BrowserError;
 pub use manager::{
-    BrowserActionVerification, BrowserManager, BrowserSessionInfo, BrowserTabInfo,
-    InteractiveElementInfo, LaunchSessionOptions, PageObservation, SessionState,
+    BrowserActionVerification, BrowserManager, BrowserRecoveryReport, BrowserSessionInfo,
+    BrowserTabInfo, InteractiveElementInfo, LaunchSessionOptions, PageObservation, SessionState,
     MAX_BROWSER_SESSIONS, MAX_DOM_TEXT_CHARS, MAX_RETAINED_SCREENSHOTS, MAX_TABS_PER_SESSION,
 };
 pub use policy::{

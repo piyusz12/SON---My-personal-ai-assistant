@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use son_security::audit::redact_secrets_str;
 use son_security::redact_secrets;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 pub const MAX_QUEUED_TRIGGERS_GLOBAL: usize = 128;
@@ -21,6 +24,8 @@ pub const MAX_QUEUED_TRIGGERS_GLOBAL: usize = 128;
 pub struct AutomationStore {
     pub db_path: PathBuf,
     conn: Mutex<Connection>,
+    mutation_seq: AtomicU64,
+    wakeup: Arc<Notify>,
 }
 
 impl AutomationStore {
@@ -34,7 +39,22 @@ impl AutomationStore {
         Ok(Self {
             db_path: p,
             conn: Mutex::new(conn),
+            mutation_seq: AtomicU64::new(1),
+            wakeup: Arc::new(Notify::new()),
         })
+    }
+
+    pub fn mutation_seq(&self) -> u64 {
+        self.mutation_seq.load(Ordering::Acquire)
+    }
+
+    pub fn wakeup_handle(&self) -> Arc<Notify> {
+        Arc::clone(&self.wakeup)
+    }
+
+    fn bump_mutation(&self) {
+        self.mutation_seq.fetch_add(1, Ordering::Release);
+        self.wakeup.notify_one();
     }
 
     pub fn insert_routine(&self, rec: &BackgroundRoutineRecord) -> Result<(), AutomationError> {
@@ -88,6 +108,7 @@ impl AutomationStore {
             ],
         )?;
         tx.commit()?;
+        self.bump_mutation();
         Ok(())
     }
 
@@ -138,6 +159,7 @@ impl AutomationStore {
             return Err(AutomationError::NotFound(rec.routine_id.clone()));
         }
         tx.commit()?;
+        self.bump_mutation();
         Ok(())
     }
 
@@ -173,6 +195,9 @@ impl AutomationStore {
             "DELETE FROM routines WHERE routine_id = ?1",
             params![routine_id],
         )?;
+        if count > 0 {
+            self.bump_mutation();
+        }
         Ok(count > 0)
     }
 
@@ -711,7 +736,9 @@ impl AutomationStore {
     }
 
     pub fn set_global_paused(&self, paused: bool) -> Result<(), AutomationError> {
-        self.set_setting("global_paused", &json!(paused))
+        self.set_setting("global_paused", &json!(paused))?;
+        self.bump_mutation();
+        Ok(())
     }
 
     pub fn get_notification_preferences(&self) -> Result<NotificationPreferences, AutomationError> {

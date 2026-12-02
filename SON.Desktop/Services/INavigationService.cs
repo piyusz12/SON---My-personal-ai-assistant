@@ -17,6 +17,7 @@ namespace SON.Desktop.Services
         Tasks,
         Workflows,
         Security,
+        SystemHealth,
         Settings,
     }
 

@@ -103,7 +103,13 @@
                                 </StackPanel>
                             </Border>
                             <TextBlock Text="Models execute locally on your NVIDIA GeForce RTX 4060 GPU with VRAM telemetry."
-                                       FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
+                                       FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
+                            <TextBlock Text="Adaptive Runtime Mode (CPU/RAM/VRAM/Battery):" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
+                            <ComboBox ItemsSource="{Binding AvailableRuntimeModes}"
+                                      SelectedItem="{Binding SelectedRuntimeMode}"
+                                      Margin="0,0,0,8" />
+                            <TextBlock Text="{Binding RuntimeGovernorSummary}"
+                                       FontSize="11" Foreground="{StaticResource AccentCyanBrush}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
 

@@ -55,6 +55,10 @@ namespace SON.Desktop.ViewModels
         public ObservableCollection<CommandPaletteItem> AllCommands { get; } = new();
         public ObservableCollection<CommandPaletteItem> FilteredCommands { get; } = new();
 
+        private const int MaxAutoRestartAttempts = 3;
+        private int _unexpectedExitCount;
+        private DateTime _lastUnexpectedExitUtc = DateTime.MinValue;
+
         public MainWindowViewModel(
             INavigationService navigationService,
             IIpcClient ipcClient,
@@ -91,9 +95,37 @@ namespace SON.Desktop.ViewModels
 
         private async Task HandleUnexpectedBackendExitAsync(int exitCode)
         {
-            ConnectionStatus = $"Backend exited ({exitCode}) — recovering...";
-            StatusMessage = $"SON Rust backend exited unexpectedly ({exitCode}); attempting automatic restart...";
-            await Task.Delay(750);
+            if (DateTime.UtcNow - _lastUnexpectedExitUtc > TimeSpan.FromMinutes(2))
+            {
+                _unexpectedExitCount = 0;
+            }
+            _lastUnexpectedExitUtc = DateTime.UtcNow;
+            _unexpectedExitCount++;
+
+            if (exitCode == 2)
+            {
+                ConnectionStatus = "Configuration Error — Stopped";
+                StatusMessage = "SON backend exited with configuration error (code 2). Please fix configuration before reconnecting.";
+                return;
+            }
+
+            if (_unexpectedExitCount > MaxAutoRestartAttempts)
+            {
+                ConnectionStatus = "Restart Limit Reached";
+                StatusMessage = $"SON backend exited repeatedly ({MaxAutoRestartAttempts} attempts exhausted). Inspect System Health diagnostics before restarting manually.";
+                return;
+            }
+
+            int delayMs = _unexpectedExitCount switch
+            {
+                1 => 750,
+                2 => 2000,
+                _ => 4000
+            };
+
+            ConnectionStatus = $"Backend exited ({exitCode}) — recovering ({_unexpectedExitCount}/{MaxAutoRestartAttempts})...";
+            StatusMessage = $"SON Rust backend exited unexpectedly ({exitCode}); bounded recovery attempt {_unexpectedExitCount}/{MaxAutoRestartAttempts} in {delayMs}ms...";
+            await Task.Delay(delayMs);
             bool recovered = await _backendProcessManager.EnsureBackendRunningAsync();
             IsConnected = recovered;
             ConnectionStatus = recovered ? "Backend Online (Recovered)" : "Backend Offline";
@@ -118,6 +150,7 @@ namespace SON.Desktop.ViewModels
             AllCommands.Add(new CommandPaletteItem { Title = "Task & Agent Execution", Subtitle = "Multi-step workflow monitor", Category = "Workspaces", Shortcut = "Ctrl+9", IconKey = "GeometryTasks", ExecuteAction = () => Navigate(NavigationPage.Tasks) });
             AllCommands.Add(new CommandPaletteItem { Title = "Workflow Engine (V4)", Subtitle = "Durable autonomous plans, approvals & recovery", Category = "Workspaces", Shortcut = "", IconKey = "GeometryWorkflows", ExecuteAction = () => Navigate(NavigationPage.Workflows) });
             AllCommands.Add(new CommandPaletteItem { Title = "Security & Approvals Gateway", Subtitle = "Human authorization inbox", Category = "Workspaces", Shortcut = "Ctrl+0", IconKey = "GeometrySecurity", ExecuteAction = () => Navigate(NavigationPage.Security) });
+            AllCommands.Add(new CommandPaletteItem { Title = "System Health & Diagnostics", Subtitle = "Subsystem readiness, circuit breakers & support bundle", Category = "Workspaces", Shortcut = "", IconKey = "GeometryCpu", ExecuteAction = () => Navigate(NavigationPage.SystemHealth) });
             AllCommands.Add(new CommandPaletteItem { Title = "System Settings", Subtitle = "Configure runtime & themes", Category = "Workspaces", Shortcut = "Ctrl+,", IconKey = "GeometrySettings", ExecuteAction = () => Navigate(NavigationPage.Settings) });
 
             // Quick Actions

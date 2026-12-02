@@ -3,6 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use son_core::{IpcMessageEnvelope, IpcResponseEnvelope};
 use son_runtime::EventBus;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -12,6 +13,18 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_CONCURRENT_WS_CLIENTS: usize = 32;
 const MAX_WS_PAYLOAD_BYTES: usize = 10 * 1024 * 1024;
+static ACTIVE_WS_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn active_ws_connections() -> usize {
+    ACTIVE_WS_CONNECTIONS.load(Ordering::Relaxed)
+}
+
+struct WsConnGuard;
+impl Drop for WsConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_WS_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Local WebSocket gateway (`ws://127.0.0.1:8765`) streaming `EventBus` updates
 /// and serving JSON envelopes to companion / future mobile clients.
@@ -44,6 +57,8 @@ pub async fn serve_websocket(
                     .unwrap_or(false);
                 tokio::spawn(async move {
                     let _permit = permit;
+                    ACTIVE_WS_CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+                    let _conn_guard = WsConnGuard;
                     let Ok(ws_stream) = accept_async(stream).await else {
                         return;
                     };

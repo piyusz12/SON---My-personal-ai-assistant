@@ -185,6 +185,21 @@ namespace SON.Desktop.Models
         [JsonPropertyName("model_name")]
         public string ModelName { get; set; } = string.Empty;
 
+        [JsonPropertyName("configured_mode")]
+        public string ConfiguredMode { get; set; } = "auto";
+
+        [JsonPropertyName("effective_mode")]
+        public string EffectiveMode { get; set; } = "balanced";
+
+        [JsonPropertyName("pressure_state")]
+        public string PressureState { get; set; } = "normal";
+
+        [JsonPropertyName("telemetry_interval_ms")]
+        public int TelemetryIntervalMs { get; set; } = 4000;
+
+        [JsonPropertyName("background_polling_interval_ms")]
+        public int BackgroundPollingIntervalMs { get; set; } = 5000;
+
         public double RamUsedGb => RamUsedBytes / (1024.0 * 1024.0 * 1024.0);
         public double RamTotalGb => RamTotalBytes / (1024.0 * 1024.0 * 1024.0);
         public double VramUsedGb => VramUsedBytes / (1024.0 * 1024.0 * 1024.0);
@@ -264,6 +279,54 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("created_at")]
         public string CreatedAt { get; set; } = string.Empty;
+    }
+
+    public class RuntimeLimitsDto
+    {
+        [JsonPropertyName("configured_mode")]
+        public string ConfiguredMode { get; set; } = "auto";
+
+        [JsonPropertyName("effective_mode")]
+        public string EffectiveMode { get; set; } = "balanced";
+
+        [JsonPropertyName("pressure_state")]
+        public string PressureState { get; set; } = "normal";
+
+        [JsonPropertyName("cpu_percent")]
+        public double CpuPercent { get; set; }
+
+        [JsonPropertyName("ram_used_percent")]
+        public double RamUsedPercent { get; set; }
+
+        [JsonPropertyName("vram_used_percent")]
+        public double VramUsedPercent { get; set; }
+
+        [JsonPropertyName("on_ac_power")]
+        public bool OnAcPower { get; set; } = true;
+
+        [JsonPropertyName("max_concurrent_workflows")]
+        public int MaxConcurrentWorkflows { get; set; } = 2;
+
+        [JsonPropertyName("max_concurrent_inference")]
+        public int MaxConcurrentInference { get; set; } = 1;
+
+        [JsonPropertyName("telemetry_interval_ms")]
+        public int TelemetryIntervalMs { get; set; } = 4000;
+
+        [JsonPropertyName("background_polling_interval_ms")]
+        public int BackgroundPollingIntervalMs { get; set; } = 5000;
+
+        [JsonPropertyName("reason")]
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    public class RuntimeStatusDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("limits")]
+        public RuntimeLimitsDto Limits { get; set; } = new();
     }
 }
 

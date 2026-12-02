@@ -2,7 +2,10 @@ use nvml_wrapper::Nvml;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use thiserror::Error;
+
+static SHARED_NVML: LazyLock<Mutex<Option<Nvml>>> = LazyLock::new(|| Mutex::new(Nvml::init().ok()));
 
 pub const MAX_VRAM_PERCENT: f64 = 95.0;
 pub const MAX_COMPUTE_PERCENT: f64 = 95.0;
@@ -31,7 +34,6 @@ pub struct GpuMetricsSnapshot {
 
 /// Hardware-aware RTX 4060 (8 GB VRAM) NVML telemetry & 95% budget guard.
 pub struct GpuManager {
-    nvml: Option<Nvml>,
     reservations: Mutex<HashMap<String, u64>>,
     fallback_total_mb: u64,
 }
@@ -39,7 +41,7 @@ pub struct GpuManager {
 impl std::fmt::Debug for GpuManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuManager")
-            .field("nvml_available", &self.nvml.is_some())
+            .field("nvml_available", &SHARED_NVML.lock().is_some())
             .finish()
     }
 }
@@ -52,9 +54,8 @@ impl Default for GpuManager {
 
 impl GpuManager {
     pub fn new() -> Self {
-        let nvml = Nvml::init().ok();
+        let _ = &*SHARED_NVML;
         Self {
-            nvml,
             reservations: Mutex::new(HashMap::new()),
             fallback_total_mb: 8188,
         }
@@ -62,7 +63,8 @@ impl GpuManager {
 
     pub fn snapshot(&self) -> GpuMetricsSnapshot {
         let reserved_mb: u64 = self.reservations.lock().values().copied().sum();
-        if let Some(ref nvml) = self.nvml {
+        let guard = SHARED_NVML.lock();
+        if let Some(ref nvml) = *guard {
             if let Ok(dev) = nvml.device_by_index(0) {
                 let name = dev
                     .name()

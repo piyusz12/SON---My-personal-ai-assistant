@@ -1,0 +1,80 @@
+# SON — Documentation Index
+
+All project documentation is organized below by milestone and subsystem.
+
+## Core Architecture & Security
+- [RUST_ARCHITECTURE.md](file:///C:/AI/SON/docs/RUST_ARCHITECTURE.md) — Native Rust backend & workspace crate topology
+- [CURRENT_ARCHITECTURE.md](file:///C:/AI/SON/docs/CURRENT_ARCHITECTURE.md) — Historical system architecture reference
+- [TARGET_ARCHITECTURE.md](file:///C:/AI/SON/docs/TARGET_ARCHITECTURE.md) — Target architecture specification
+- [SECURITY_MODEL.md](file:///C:/AI/SON/docs/SECURITY_MODEL.md) — Zero-trust risk tiers & policy boundaries
+- [SECURITY_HARDENING_REPORT.md](file:///C:/AI/SON/docs/SECURITY_HARDENING_REPORT.md) — Adversarial security verification
+- [FEATURE_PARITY_MATRIX.md](file:///C:/AI/SON/docs/FEATURE_PARITY_MATRIX.md) — Feature verification matrix (`V3` through `V4.5`)
+- [FINAL_PRODUCTION_READINESS_REPORT.md](file:///C:/AI/SON/docs/FINAL_PRODUCTION_READINESS_REPORT.md) — Release & production readiness summary
+
+## V4 — Durable Workflow Engine
+- [SON_V4_AGENT_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_AGENT_ARCHITECTURE.md)
+- [WORKFLOW_ENGINE.md](file:///C:/AI/SON/docs/WORKFLOW_ENGINE.md)
+- [WORKFLOW_STATE_MACHINE.md](file:///C:/AI/SON/docs/WORKFLOW_STATE_MACHINE.md)
+- [WORKFLOW_IPC_PROTOCOL.md](file:///C:/AI/SON/docs/WORKFLOW_IPC_PROTOCOL.md)
+- [WORKFLOW_SECURITY_MODEL.md](file:///C:/AI/SON/docs/WORKFLOW_SECURITY_MODEL.md)
+- [WORKFLOW_RECOVERY.md](file:///C:/AI/SON/docs/WORKFLOW_RECOVERY.md)
+- [WORKFLOW_TEST_REPORT.md](file:///C:/AI/SON/docs/WORKFLOW_TEST_REPORT.md)
+- [SON_V4_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/SON_V4_KNOWN_LIMITATIONS.md)
+
+## V4.1 — Browser & Windows Computer Use
+- [SON_V4_1_COMPUTER_USE_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_1_COMPUTER_USE_ARCHITECTURE.md)
+- [BROWSER_AUTOMATION.md](file:///C:/AI/SON/docs/BROWSER_AUTOMATION.md)
+- [BROWSER_SECURITY_MODEL.md](file:///C:/AI/SON/docs/BROWSER_SECURITY_MODEL.md)
+- [PROMPT_INJECTION_DEFENSE.md](file:///C:/AI/SON/docs/PROMPT_INJECTION_DEFENSE.md)
+- [WINDOWS_COMPUTER_USE.md](file:///C:/AI/SON/docs/WINDOWS_COMPUTER_USE.md)
+- [COMPUTER_USE_WORKFLOW_INTEGRATION.md](file:///C:/AI/SON/docs/COMPUTER_USE_WORKFLOW_INTEGRATION.md)
+- [COMPUTER_USE_TEST_REPORT.md](file:///C:/AI/SON/docs/COMPUTER_USE_TEST_REPORT.md)
+- [SON_V4_1_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/SON_V4_1_KNOWN_LIMITATIONS.md)
+
+## V4.2 — Persistent Background Scheduler & Triggers
+- [SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md)
+- [AUTOMATION_SCHEDULER.md](file:///C:/AI/SON/docs/AUTOMATION_SCHEDULER.md)
+- [EVENT_TRIGGER_ENGINE.md](file:///C:/AI/SON/docs/EVENT_TRIGGER_ENGINE.md)
+- [ROUTINE_DEFINITION_SCHEMA.md](file:///C:/AI/SON/docs/ROUTINE_DEFINITION_SCHEMA.md)
+- [AUTONOMY_PROFILES.md](file:///C:/AI/SON/docs/AUTONOMY_PROFILES.md)
+- [BACKGROUND_RUNTIME.md](file:///C:/AI/SON/docs/BACKGROUND_RUNTIME.md)
+- [AUTOMATION_IPC_PROTOCOL.md](file:///C:/AI/SON/docs/AUTOMATION_IPC_PROTOCOL.md)
+- [AUTOMATION_SECURITY_MODEL.md](file:///C:/AI/SON/docs/AUTOMATION_SECURITY_MODEL.md)
+- [AUTOMATION_RECOVERY.md](file:///C:/AI/SON/docs/AUTOMATION_RECOVERY.md)
+- [AUTOMATION_TEST_REPORT.md](file:///C:/AI/SON/docs/AUTOMATION_TEST_REPORT.md)
+- [SON_V4_2_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/SON_V4_2_KNOWN_LIMITATIONS.md)
+
+## V4.3 & V4.4 — Performance Engineering & Adaptive Resource Governor
+- [PERFORMANCE_BASELINE.md](file:///C:/AI/SON/docs/PERFORMANCE_BASELINE.md)
+- [PERFORMANCE_BENCHMARKS.md](file:///C:/AI/SON/docs/PERFORMANCE_BENCHMARKS.md)
+- [V4_4_RUNTIME_PERFORMANCE_BASELINE.md](file:///C:/AI/SON/docs/V4_4_RUNTIME_PERFORMANCE_BASELINE.md)
+- [V4_4_ADAPTIVE_RESOURCE_GOVERNOR.md](file:///C:/AI/SON/docs/V4_4_ADAPTIVE_RESOURCE_GOVERNOR.md)
+- [V4_4_MODEL_RESOURCE_MANAGEMENT.md](file:///C:/AI/SON/docs/V4_4_MODEL_RESOURCE_MANAGEMENT.md)
+- [V4_4_DATABASE_OPTIMIZATION.md](file:///C:/AI/SON/docs/V4_4_DATABASE_OPTIMIZATION.md)
+- [V4_4_BACKGROUND_EFFICIENCY.md](file:///C:/AI/SON/docs/V4_4_BACKGROUND_EFFICIENCY.md)
+- [V4_4_BENCHMARK_RESULTS.md](file:///C:/AI/SON/docs/V4_4_BENCHMARK_RESULTS.md)
+- [V4_4_PERFORMANCE_TEST_REPORT.md](file:///C:/AI/SON/docs/V4_4_PERFORMANCE_TEST_REPORT.md)
+- [V4_4_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/V4_4_KNOWN_LIMITATIONS.md)
+
+## V4.5 — Self-Healing Runtime, Reliability & Observability
+- [V4_5_RELIABILITY_BASELINE.md](file:///C:/AI/SON/docs/V4_5_RELIABILITY_BASELINE.md)
+- [V4_5_RELIABILITY_ARCHITECTURE.md](file:///C:/AI/SON/docs/V4_5_RELIABILITY_ARCHITECTURE.md)
+- [V4_5_HEALTH_MODEL.md](file:///C:/AI/SON/docs/V4_5_HEALTH_MODEL.md)
+- [V4_5_BACKGROUND_SUPERVISION.md](file:///C:/AI/SON/docs/V4_5_BACKGROUND_SUPERVISION.md)
+- [V4_5_RECOVERY_POLICIES.md](file:///C:/AI/SON/docs/V4_5_RECOVERY_POLICIES.md)
+- [V4_5_CIRCUIT_BREAKERS.md](file:///C:/AI/SON/docs/V4_5_CIRCUIT_BREAKERS.md)
+- [V4_5_OBSERVABILITY.md](file:///C:/AI/SON/docs/V4_5_OBSERVABILITY.md)
+- [V4_5_DIAGNOSTIC_EXPORT.md](file:///C:/AI/SON/docs/V4_5_DIAGNOSTIC_EXPORT.md)
+- [V4_5_FAILURE_INJECTION_TESTS.md](file:///C:/AI/SON/docs/V4_5_FAILURE_INJECTION_TESTS.md)
+- [V4_5_SOAK_TEST_REPORT.md](file:///C:/AI/SON/docs/V4_5_SOAK_TEST_REPORT.md)
+- [V4_5_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/V4_5_KNOWN_LIMITATIONS.md)
+
+## Setup, Packaging & Migration
+- [WINDOWS_INSTALLATION_GUIDE.md](file:///C:/AI/SON/docs/WINDOWS_INSTALLATION_GUIDE.md)
+- [WINDOWS_TROUBLESHOOTING.md](file:///C:/AI/SON/docs/WINDOWS_TROUBLESHOOTING.md)
+- [VOICE_SETUP.md](file:///C:/AI/SON/docs/VOICE_SETUP.md)
+- [VISION_SETUP.md](file:///C:/AI/SON/docs/VISION_SETUP.md)
+- [MCP_SETUP.md](file:///C:/AI/SON/docs/MCP_SETUP.md)
+- [SANDBOX_SETUP.md](file:///C:/AI/SON/docs/SANDBOX_SETUP.md)
+- [PYTHON_RETIREMENT_REPORT.md](file:///C:/AI/SON/docs/PYTHON_RETIREMENT_REPORT.md)
+- [docs/archive/](file:///C:/AI/SON/docs/archive) — Historical V1–V2 design notes archived cleanly from repo root

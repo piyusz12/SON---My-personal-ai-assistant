@@ -765,6 +765,46 @@
                                 </Button.Template>
                             </Button>
 
+                            <!-- 10b. System Health & Self-Healing Diagnostics -->
+                            <Button Command="{Binding NavigateCommand}"
+                                    CommandParameter="{x:Static services:NavigationPage.SystemHealth}"
+                                    ToolTip="System Health — Subsystem readiness, circuit breakers &amp; support bundle"
+                                    Margin="0,2">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border x:Name="navBorder"
+                                                Background="{Binding DataContext.ActivePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource PageToNavBg}, ConverterParameter=SystemHealth}"
+                                                CornerRadius="10"
+                                                Padding="10,9"
+                                                BorderThickness="1"
+                                                BorderBrush="Transparent"
+                                                Cursor="Hand">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="3" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="24" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="{StaticResource AccentCyanBrush}" CornerRadius="1.5" Height="16" VerticalAlignment="Center"
+                                                        Visibility="{Binding DataContext.ActivePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource PageToIndicator}, ConverterParameter=SystemHealth}" />
+                                                <Path Grid.Column="2" Data="{StaticResource GeometryCpu}" Width="15" Height="15" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Fill="{Binding DataContext.ActivePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource PageToNavFg}, ConverterParameter=SystemHealth}" />
+                                                <TextBlock Grid.Column="3" Text="Health" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" Margin="6,0,0,0"
+                                                           Foreground="{Binding DataContext.ActivePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource PageToNavFg}, ConverterParameter=SystemHealth}"
+                                                           Visibility="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBoolToVisibility}}" />
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="Background" TargetName="navBorder" Value="#1C283F80" />
+                                                <Setter Property="BorderBrush" TargetName="navBorder" Value="{StaticResource GlassBorderBrush}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+
                             <!-- 11. Settings -->
                             <Button Command="{Binding NavigateCommand}"
                                     CommandParameter="{x:Static services:NavigationPage.Settings}"

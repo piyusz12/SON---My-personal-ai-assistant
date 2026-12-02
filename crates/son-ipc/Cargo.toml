@@ -11,18 +11,23 @@ workspace = true
 axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 son-automation = { path = "../son-automation" }
 son-browser = { path = "../son-browser" }
+son-config = { path = "../son-config" }
 son-core = { path = "../son-core" }
 son-execution = { path = "../son-execution" }
 son-memory = { path = "../son-memory" }
+son-models = { path = "../son-models" }
 son-runtime = { path = "../son-runtime" }
 son-security = { path = "../son-security" }
+son-telemetry = { path = "../son-telemetry" }
 son-vision = { path = "../son-vision" }
 son-voice = { path = "../son-voice" }
 son-windows = { path = "../son-windows" }
 son-workflow = { path = "../son-workflow" }
+sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -30,10 +35,13 @@ tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true
 rusqlite.workspace = true
-son-config = { path = "../son-config" }
+son-models = { path = "../son-models" }
 son-telemetry = { path = "../son-telemetry" }
+son-tools = { path = "../son-tools" }
+sysinfo.workspace = true
 tempfile = "3.15"

@@ -140,6 +140,7 @@ namespace SON.Desktop
             services.AddSingleton<WorkflowViewModel>();
             services.AddSingleton<SettingsViewModel>();
             services.AddSingleton<SecurityViewModel>();
+            services.AddSingleton<SystemHealthViewModel>();
             services.AddSingleton<MiniCompanionViewModel>();
 
             // Navigation Service with ViewModel factory
@@ -158,6 +159,7 @@ namespace SON.Desktop
                     NavigationPage.Tasks => sp.GetRequiredService<TasksViewModel>(),
                     NavigationPage.Workflows => sp.GetRequiredService<WorkflowViewModel>(),
                     NavigationPage.Security => sp.GetRequiredService<SecurityViewModel>(),
+                    NavigationPage.SystemHealth => sp.GetRequiredService<SystemHealthViewModel>(),
                     NavigationPage.Settings => sp.GetRequiredService<SettingsViewModel>(),
                     _ => sp.GetRequiredService<HomeViewModel>(),
                 });

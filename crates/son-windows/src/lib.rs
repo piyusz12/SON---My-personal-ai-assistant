@@ -30,5 +30,5 @@ pub use monitoring::{BatteryInfo, DisplayMetrics, SystemMonitor, SystemSnapshot}
 pub use ocr::{NativeOcr, OcrError};
 pub use process::{ExecutableEntry, NativeProcessManager, ProcessInfo};
 pub use shell::{ControlledShellRunner, ShellOutput};
-pub use ui_automation::{BoundingBox, UIElement, UiaClient, UiaError};
+pub use ui_automation::{BoundingBox, UIElement, UiaClient, UiaError, UiaHealthReport};
 pub use window::{WindowInfo, WindowManager};

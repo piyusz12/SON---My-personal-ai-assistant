@@ -30,7 +30,10 @@ use notify::{
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use son_runtime::{EventBus, EventType, HealthMonitor, ServiceStatus, SonEvent};
+use son_runtime::{
+    AdaptiveResourceGovernor, EventBus, EventType, HealthMonitor, RuntimeMode, ServiceStatus,
+    SonEvent,
+};
 use son_security::audit::AuditEventInput;
 use son_security::{IdentityManager, SecurityAuditLogger, SecurityPolicyEngine, SessionManager};
 use son_telemetry::PerformanceMetrics;
@@ -103,6 +106,8 @@ pub struct AutomationEngine {
     run_tokens: DashMap<String, CancellationToken>,
     model_call_timestamps: Mutex<Vec<DateTime<Utc>>>,
     crashed_browser_sessions: AtomicUsize,
+    governor: Mutex<Option<Arc<AdaptiveResourceGovernor>>>,
+    bg_tick_count: AtomicU64,
 }
 
 impl std::fmt::Debug for AutomationEngine {
@@ -164,7 +169,18 @@ impl AutomationEngine {
             run_tokens: DashMap::new(),
             model_call_timestamps: Mutex::new(Vec::new()),
             crashed_browser_sessions: AtomicUsize::new(0),
+            governor: Mutex::new(None),
+            bg_tick_count: AtomicU64::new(0),
         }))
+    }
+
+    pub fn set_governor(&self, governor: Arc<AdaptiveResourceGovernor>) {
+        *self.governor.lock() = Some(governor);
+        self.store.wakeup_handle().notify_one();
+    }
+
+    pub fn background_tick_count(&self) -> u64 {
+        self.bg_tick_count.load(Ordering::Relaxed)
     }
 
     pub fn set_crashed_browser_count(&self, count: usize) {
@@ -1923,87 +1939,95 @@ impl AutomationEngine {
         Ok(fired)
     }
 
-    /// Background OS runtime loop: runs live `notify` directory watchers (with overflow `Rescan`
-    /// fallback), `EventBus` subscriber, and periodic schedule/process/condition ticks cleanly until shutdown.
+    /// Background OS runtime loop: runs live `notify` directory watchers (only reconciled when
+    /// routines mutate), `EventBus` subscriber, and adaptive schedule/process/condition ticks
+    /// governed by `AdaptiveResourceGovernor` to keep idle CPU & SQLite churn near zero.
     pub async fn run_background_loop(self: Arc<Self>, cancel: CancellationToken) {
         let (fs_tx, mut fs_rx) =
             tokio::sync::mpsc::channel::<(String, Result<notify::Event, notify::Error>)>(256);
         let mut active_watchers: HashMap<String, (PathBuf, RecommendedWatcher)> = HashMap::new();
         let mut bus_rx = self.events.subscribe();
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
+        let wakeup = self.store.wakeup_handle();
+        let mut last_reconciled_seq = u64::MAX;
 
         loop {
-            // Reconcile OS folder watchers to match currently enabled Filesystem routines cleanly.
-            if let Ok(routines) = self.store.list_routines() {
-                let mut desired_fs: HashMap<String, PathBuf> = HashMap::new();
-                for r in &routines {
-                    if r.enabled
-                        && !matches!(r.state, RoutineState::Paused | RoutineState::Disabled)
-                    {
-                        if let TriggerDefinition::Filesystem { root_dir, .. } = &r.trigger {
-                            desired_fs.insert(r.routine_id.clone(), PathBuf::from(root_dir));
+            let cur_seq = self.store.mutation_seq();
+            if cur_seq != last_reconciled_seq {
+                last_reconciled_seq = cur_seq;
+                if let Ok(routines) = self.store.list_routines() {
+                    let mut desired_fs: HashMap<String, PathBuf> = HashMap::new();
+                    for r in &routines {
+                        if r.enabled
+                            && !matches!(r.state, RoutineState::Paused | RoutineState::Disabled)
+                        {
+                            if let TriggerDefinition::Filesystem { root_dir, .. } = &r.trigger {
+                                desired_fs.insert(r.routine_id.clone(), PathBuf::from(root_dir));
+                            }
                         }
                     }
-                }
-                active_watchers.retain(|id, (p, _)| desired_fs.get(id) == Some(p));
-                for (id, root_path) in desired_fs {
-                    if active_watchers.contains_key(&id) {
-                        continue;
-                    }
-                    let tx_clone = fs_tx.clone();
-                    let rid_clone = id.clone();
-                    let watcher_res = RecommendedWatcher::new(
-                        move |res| {
-                            let _ = tx_clone.try_send((rid_clone.clone(), res));
-                        },
-                        NotifyConfig::default(),
-                    );
-                    match watcher_res {
-                        Ok(mut w) => match w.watch(&root_path, RecursiveMode::NonRecursive) {
-                            Ok(()) => {
-                                active_watchers.insert(id.clone(), (root_path.clone(), w));
+                    active_watchers.retain(|id, (p, _)| desired_fs.get(id) == Some(p));
+                    for (id, root_path) in desired_fs {
+                        if active_watchers.contains_key(&id) {
+                            continue;
+                        }
+                        let tx_clone = fs_tx.clone();
+                        let rid_clone = id.clone();
+                        let watcher_res = RecommendedWatcher::new(
+                            move |res| {
+                                let _ = tx_clone.try_send((rid_clone.clone(), res));
+                            },
+                            NotifyConfig::default(),
+                        );
+                        match watcher_res {
+                            Ok(mut w) => match w.watch(&root_path, RecursiveMode::NonRecursive) {
+                                Ok(()) => {
+                                    active_watchers.insert(id.clone(), (root_path.clone(), w));
+                                    let _ = self.store.upsert_source_health(&EventSourceHealth {
+                                        source_id: format!("fs_{id}"),
+                                        routine_id: Some(id),
+                                        source_kind: "filesystem".to_string(),
+                                        healthy: true,
+                                        status: "Watching".to_string(),
+                                        detail: format!(
+                                            "OS watcher active on '{}'",
+                                            root_path.display()
+                                        ),
+                                        updated_at: now_utc_rfc3339(),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = self.store.upsert_source_health(&EventSourceHealth {
+                                        source_id: format!("fs_{id}"),
+                                        routine_id: Some(id.clone()),
+                                        source_kind: "filesystem".to_string(),
+                                        healthy: false,
+                                        status: "WatchError".to_string(),
+                                        detail: e.to_string(),
+                                        updated_at: now_utc_rfc3339(),
+                                    });
+                                }
+                            },
+                            Err(e) => {
                                 let _ = self.store.upsert_source_health(&EventSourceHealth {
                                     source_id: format!("fs_{id}"),
                                     routine_id: Some(id),
                                     source_kind: "filesystem".to_string(),
-                                    healthy: true,
-                                    status: "Watching".to_string(),
-                                    detail: format!(
-                                        "OS watcher active on '{}'",
-                                        root_path.display()
-                                    ),
-                                    updated_at: now_utc_rfc3339(),
-                                });
-                            }
-                            Err(e) => {
-                                let _ = self.store.upsert_source_health(&EventSourceHealth {
-                                    source_id: format!("fs_{id}"),
-                                    routine_id: Some(id.clone()),
-                                    source_kind: "filesystem".to_string(),
                                     healthy: false,
-                                    status: "WatchError".to_string(),
+                                    status: "WatchInitError".to_string(),
                                     detail: e.to_string(),
                                     updated_at: now_utc_rfc3339(),
                                 });
                             }
-                        },
-                        Err(e) => {
-                            let _ = self.store.upsert_source_health(&EventSourceHealth {
-                                source_id: format!("fs_{id}"),
-                                routine_id: Some(id),
-                                source_kind: "filesystem".to_string(),
-                                healthy: false,
-                                status: "WatchInitError".to_string(),
-                                detail: e.to_string(),
-                                updated_at: now_utc_rfc3339(),
-                            });
                         }
                     }
                 }
             }
 
+            let sleep_dur = self.compute_adaptive_idle_delay();
+
             tokio::select! {
                 _ = cancel.cancelled() => break,
+                _ = wakeup.notified() => {}
                 Some((rid, res)) = fs_rx.recv() => {
                     match res {
                         Ok(ev) => {
@@ -2033,10 +2057,83 @@ impl AutomationEngine {
                 Ok(son_ev) = bus_rx.recv() => {
                     let _ = self.process_internal_event(&son_ev, false).await;
                 }
-                _ = interval.tick() => {
+                _ = tokio::time::sleep(sleep_dur) => {
+                    self.bg_tick_count.fetch_add(1, Ordering::Relaxed);
                     let _ = self.tick_once(false).await;
                 }
             }
+        }
+    }
+
+    fn compute_adaptive_idle_delay(&self) -> Duration {
+        let (max_poll_ms, battery_saver) = match self.governor.lock().as_ref() {
+            Some(gov) => {
+                let lim = gov.evaluate_current();
+                (
+                    lim.background_polling_interval_ms.clamp(1_000, 60_000),
+                    lim.effective_mode == RuntimeMode::BatterySaver,
+                )
+            }
+            None => (10_000, false),
+        };
+
+        if self.store.is_global_paused().unwrap_or(false) {
+            return Duration::from_millis(max_poll_ms.max(15_000));
+        }
+
+        if let Ok(queued) = self.store.list_queued_triggers() {
+            if !queued.is_empty() {
+                return Duration::from_millis(500);
+            }
+        }
+
+        let routines = match self.store.list_routines() {
+            Ok(r) => r,
+            Err(_) => return Duration::from_millis(max_poll_ms),
+        };
+
+        let mut any_needs_fast_poll = false;
+        let mut earliest_ms: Option<u64> = None;
+        let now = self.clock.now_utc();
+
+        for r in routines {
+            if !r.enabled
+                || matches!(
+                    r.state,
+                    RoutineState::Paused | RoutineState::Disabled | RoutineState::RecoveryRequired
+                )
+            {
+                continue;
+            }
+            match &r.trigger {
+                TriggerDefinition::Process { .. }
+                | TriggerDefinition::Condition { .. }
+                | TriggerDefinition::Filesystem { .. } => {
+                    any_needs_fast_poll = true;
+                }
+                TriggerDefinition::OneTime { .. }
+                | TriggerDefinition::Interval { .. }
+                | TriggerDefinition::Calendar { .. } => {
+                    if let Some(ref next_s) = r.next_run_at {
+                        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(next_s) {
+                            let ms =
+                                (dt.with_timezone(&Utc) - now).num_milliseconds().max(250) as u64;
+                            earliest_ms = Some(earliest_ms.map_or(ms, |cur| cur.min(ms)));
+                        }
+                    }
+                }
+                TriggerDefinition::Manual | TriggerDefinition::InternalEvent { .. } => {}
+            }
+        }
+
+        if any_needs_fast_poll {
+            return Duration::from_millis(if battery_saver { 2_000 } else { 750 });
+        }
+
+        match earliest_ms {
+            Some(due_in_ms) => Duration::from_millis(due_in_ms.clamp(500, max_poll_ms)),
+            // Zero active periodic/process routines: sleep quietly until awakened by mutation/event.
+            None => Duration::from_millis(max_poll_ms.max(15_000)),
         }
     }
 
@@ -2244,6 +2341,8 @@ impl Clone for AutomationEngine {
             crashed_browser_sessions: AtomicUsize::new(
                 self.crashed_browser_sessions.load(Ordering::Relaxed),
             ),
+            governor: Mutex::new(self.governor.lock().clone()),
+            bg_tick_count: AtomicU64::new(self.bg_tick_count.load(Ordering::Relaxed)),
         }
     }
 }

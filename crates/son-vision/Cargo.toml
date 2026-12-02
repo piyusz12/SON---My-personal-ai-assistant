@@ -10,9 +10,11 @@ workspace = true
 [dependencies]
 base64.workspace = true
 image.workspace = true
+lru.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 son-models = { path = "../son-models" }
 son-security = { path = "../son-security" }
 son-windows = { path = "../son-windows" }

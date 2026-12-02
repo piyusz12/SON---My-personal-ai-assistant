@@ -19,6 +19,9 @@ namespace SON.Desktop.ViewModels
         private readonly INavigationService? _navigationService;
         private readonly TrayService? _trayService;
         private CancellationTokenSource? _pollCts;
+        private string _lastRoutinesFingerprint = string.Empty;
+        private string _lastApprovalsFingerprint = string.Empty;
+        private string _lastNotificationsFingerprint = string.Empty;
 
         [ObservableProperty] private BackgroundRoutineDto? selectedRoutine;
         [ObservableProperty] private bool isBusy = false;
@@ -219,8 +222,13 @@ namespace SON.Desktop.ViewModels
                     SourceHealthItems.Clear();
                     foreach (var sh in st.SourceHealth) SourceHealthItems.Add(sh);
 
-                    Notifications.Clear();
-                    foreach (var n in statusResp.Notifications) Notifications.Add(n);
+                    var notifFingerprint = string.Join("|", statusResp.Notifications.Select(n => $"{n.NotificationId}:{n.CreatedAt}"));
+                    if (!string.Equals(notifFingerprint, _lastNotificationsFingerprint, StringComparison.Ordinal))
+                    {
+                        _lastNotificationsFingerprint = notifFingerprint;
+                        Notifications.Clear();
+                        foreach (var n in statusResp.Notifications) Notifications.Add(n);
+                    }
 
                     var p = statusResp.NotificationPreferences;
                     NotifyApprovals = p.NotifyApprovals;
@@ -233,11 +241,22 @@ namespace SON.Desktop.ViewModels
                 }
 
                 string? prevId = SelectedRoutine?.RoutineId;
-                Routines.Clear();
-                foreach (var r in routines) Routines.Add(r);
+                var routinesFingerprint = string.Join("|", routines.Select(r => $"{r.RoutineId}:{r.UpdatedAt}:{r.State}:{r.Enabled}:{r.TotalRuns}"));
+                if (!string.Equals(routinesFingerprint, _lastRoutinesFingerprint, StringComparison.Ordinal))
+                {
+                    _lastRoutinesFingerprint = routinesFingerprint;
+                    Routines.Clear();
+                    foreach (var r in routines) Routines.Add(r);
+                }
 
-                PendingApprovals.Clear();
-                foreach (var run in allRuns.Where(x => x.IsAwaitingApproval)) PendingApprovals.Add(run);
+                var approvalRuns = allRuns.Where(x => x.IsAwaitingApproval).ToList();
+                var approvalsFingerprint = string.Join("|", approvalRuns.Select(r => $"{r.RunId}:{r.State}:{r.ApprovalId}"));
+                if (!string.Equals(approvalsFingerprint, _lastApprovalsFingerprint, StringComparison.Ordinal))
+                {
+                    _lastApprovalsFingerprint = approvalsFingerprint;
+                    PendingApprovals.Clear();
+                    foreach (var run in approvalRuns) PendingApprovals.Add(run);
+                }
 
                 SelectedRoutine = !string.IsNullOrEmpty(prevId)
                     ? Routines.FirstOrDefault(r => r.RoutineId == prevId) ?? Routines.FirstOrDefault()

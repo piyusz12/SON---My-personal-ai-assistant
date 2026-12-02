@@ -686,6 +686,88 @@ namespace SON.Desktop.Services
             return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
         }
 
+        public async Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("runtime.get_status", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<RuntimeStatusDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("runtime.set_mode", new { mode }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<RuntimeStatusDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("system.health", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<SystemHealthResponseDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<DiagnosticsSnapshotDto?> GetSystemDiagnosticsAsync(int limit = 100, string? category = null, string? component = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("system.diagnostics", new { limit, category, component }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("diagnostics", out var diagEl))
+            {
+                try { return diagEl.Deserialize<DiagnosticsSnapshotDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<bool> ClearDiagnosticsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("system.diagnostics.clear", new { }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("cleared", out var c) && c.GetBoolean();
+        }
+
+        public async Task<(bool Success, string Message)> RecoverSubsystemAsync(string component, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("system.recovery_action", new { component, confirmed }, cancellationToken);
+            if (resp == null) return (false, "Backend IPC unavailable.");
+            if (!string.IsNullOrEmpty(resp.Error)) return (false, resp.Error);
+            if (resp.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS")
+            {
+                return (true, $"Safe recovery action completed for '{component}'.");
+            }
+            return (false, ExtractCommandOutcome(resp).Output);
+        }
+
+        public async Task<DiagnosticBundlePreviewDto?> PreviewSupportBundleAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("diagnostics.preview_bundle", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("preview", out var p))
+            {
+                try { return p.Deserialize<DiagnosticBundlePreviewDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<(bool Success, string Message, string? Path, string? Sha256)> ExportSupportBundleAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("diagnostics.export_bundle", new { path, confirmed }, cancellationToken);
+            if (resp == null) return (false, "Backend IPC unavailable.", null, null);
+            if (!string.IsNullOrEmpty(resp.Error)) return (false, resp.Error, null, null);
+            if (resp.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS")
+            {
+                string? saved = resp.Payload.TryGetProperty("path", out var pEl) ? pEl.GetString() : path;
+                string? sha = resp.Payload.TryGetProperty("manifest_sha256", out var sEl) ? sEl.GetString() : null;
+                return (true, "Diagnostic bundle exported with SHA-256 checksums.", saved, sha);
+            }
+            return (false, ExtractCommandOutcome(resp).Output, null, null);
+        }
+
         private static BackgroundRoutineDto? ParseRoutine(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routine", out var r))

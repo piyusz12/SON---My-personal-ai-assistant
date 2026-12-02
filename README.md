@@ -1,21 +1,29 @@
-# SON V3 — Native Rust & WPF Personal AI Computer Assistant
+# SON — Local-First Autonomous Windows AI Companion
 
-SON V3 is a local-first Windows 11 AI assistant built on a **100% Rust native backend** (`16` workspace crates + `son-backend.exe`) paired with a **C# .NET 8 WPF desktop application** (`SON.Desktop`).
+SON is a local-first Windows 11 AI assistant built on a **100% native Rust backend** (`18` workspace members delivering `son-backend.exe`) paired with a **C# .NET 8 WPF desktop application** (`SON.Desktop`).
+
+## Project Structure
+- `apps/son-backend/` — Authoritative Rust runtime binary (`son-backend.exe`), ordered startup/shutdown, supervised background workers
+- `crates/` — Modular Rust workspace crates (`son-config`, `son-telemetry`, `son-runtime`, `son-security`, `son-windows`, `son-browser`, `son-tools`, `son-execution`, `son-memory`, `son-models`, `son-mcp`, `son-voice`, `son-vision`, `son-automation`, `son-workflow`, `son-core`, `son-ipc`)
+- `SON.Desktop/` & `SON.Desktop.Tests/` — C# .NET 8 WPF desktop application and xUnit suite (`13` workspaces including Workflows, Automation Center, Settings, Security, and System Health)
+- `tests/` — Workspace integration tests (security, memory, voice, vision, GUI, MCP, migration, recovery)
+- `config/`, `skills/`, `data/`, `memory/` — Local user configuration templates, skill manifests, settings, and persistent SQLite WAL stores
+- `installer/` & `scripts/` — Windows Inno Setup definition (`SON.iss`) and release packaging/backup PowerShell tooling
+- `docs/` — Architecture, performance, reliability, and setup documentation ([docs/INDEX.md](file:///C:/AI/SON/docs/INDEX.md))
 
 ## Key Capabilities
-- **Unified HostAgent Orchestration (`crates/son-core`)**: Single control plane serving Desktop WPF, interactive CLI (`--cli`, `--prompt`), WebSocket companions, Voice, and WhatsApp Drafts.
-- **Native Windows 11 OS Spine (`crates/son-windows`)**: Direct Win32 window management, allowlisted process launching/closing, controlled zero-shell CLI runner, Windows UI Automation (COM `IUIAutomation`), GDI screen capture, and native pure-Rust OpenXML generators (`.docx`, `.xlsx`, `.pptx`).
-- **Four-Tier Hybrid Execution Router (`crates/son-execution`)**: Deterministic Tier 1 Native -> Tier 2 Controlled Shell -> Tier 3 UIA -> Tier 4 Visual fallback (`route_hybrid` falling back strictly on non-mutating `ElementNotFound`) plus fail-closed `E2BSandboxClient` (`allow_host_fallback=false`).
-- **Zero-Trust Security (`crates/son-security`)**: `#![forbid(unsafe_code)]` outside `son-windows`, HMAC-SHA256 single-use approval tickets, constant-time `SON_IPC_TOKEN` Named Pipe handshake, SSRF blocking, and tamper-evident `logs/security_audit.jsonl`.
-- **Three-Layer Memory & Local Models (`crates/son-memory`, `crates/son-models`)**: L1 RAM working memory, L2 `rusqlite` WAL persistence (`memory/son_structured.db`), L3 cosine vector store + read-only `chroma.sqlite3` compatibility, async Ollama client, and direct RTX 4060 NVML telemetry (`<= 95%` cap).
-- **MCP Integration (`crates/son-mcp`)**: `rmcp` v3.12 stdio (sanitized environment), Streamable HTTP, and SSE client bridging external tools through `DefensiveToolRegistry`.
+- **Autonomous Durable Workflows (`son-workflow`)**: Multi-step DAG planning, validation, HMAC single-use approvals, idempotent retries, and crash recovery.
+- **Browser & Multi-App Computer Use (`son-browser`, `son-windows`, `son-execution`)**: Native Chromium CDP isolation, SSRF protection, prompt-injection fencing, COM STA UI Automation, and hybrid tiered execution.
+- **Persistent Background Scheduler (`son-automation`)**: DST-aware calendar/interval triggers, `notify` filesystem watchers, process monitors, and event-driven idle backoff.
+- **Adaptive Resource Governor (`son-runtime`, `son-models`)**: `Auto`/`Balanced`/`Performance`/`BatterySaver` policy modes, RTX 4060 8 GB VRAM coordination, singleflight model loading, and idle WAL maintenance.
+- **Self-Healing Runtime & Observability (`son-telemetry`, `SON.Desktop`)**: 19-component liveness/readiness/capability health model, circuit breakers (`Closed`/`Open`/`HalfOpen`), bounded supervised restarts, redacted diagnostics ring buffer, and user-approved ZIP support bundles.
 
 ## Quick Start
 ```powershell
 # Build Rust release backend (produces target\release\son-backend.exe)
 cargo build --workspace --release
 
-# Build & run WPF Desktop UI (automatically launches son-backend.exe via Named Pipe IPC)
+# Start WPF Desktop UI (automatically manages son-backend.exe via Named Pipe IPC)
 .\SON.bat
 # Or run interactive CLI directly:
 .\target\release\son-backend.exe --cli
@@ -25,8 +33,8 @@ cargo build --workspace --release
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-dotnet test SON.sln -c Release
+cargo test --workspace -j 2 -- --test-threads=1
+dotnet test SON.sln -c Release --nologo
 ```
 
-For full migration details, see [docs/RUSTIFICATION_REPORT.md](docs/RUSTIFICATION_REPORT.md) and [docs/RUST_ARCHITECTURE.md](docs/RUST_ARCHITECTURE.md).
+For full documentation navigation, see [docs/INDEX.md](file:///C:/AI/SON/docs/INDEX.md).

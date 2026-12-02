@@ -638,6 +638,80 @@ namespace SON.Desktop.Tests
             return Task.FromResult(true);
         }
 
+        public Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto { Status = "SUCCESS" });
+        }
+
+        public Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto
+            {
+                Status = "SUCCESS",
+                Limits = new RuntimeLimitsDto { ConfiguredMode = mode, EffectiveMode = mode }
+            });
+        }
+
+        public Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = new SystemHealthResponseDto
+            {
+                OverallStatus = "healthy",
+                ActiveWorkflows = 1,
+                IpcConnections = 1,
+                HealthSnapshot = new HealthSnapshotInnerDto
+                {
+                    Status = "healthy",
+                    Components = new Dictionary<string, ComponentHealthDto>
+                    {
+                        ["rust_backend"] = new() { ComponentId = "rust_backend", DisplayName = "Rust Backend", State = "healthy", Liveness = true, Readiness = true, Details = "online" },
+                        ["gpu_telemetry"] = new() { ComponentId = "gpu_telemetry", DisplayName = "GPU Telemetry", State = "unavailable", Liveness = false, Readiness = false, Details = "unavailable in test" },
+                    }
+                }
+            };
+            return Task.FromResult<SystemHealthResponseDto?>(resp);
+        }
+
+        public Task<DiagnosticsSnapshotDto?> GetSystemDiagnosticsAsync(int limit = 100, string? category = null, string? component = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticsSnapshotDto?>(new DiagnosticsSnapshotDto
+            {
+                TotalRecorded = 2,
+                ErrorsTotal = 1,
+                Records = new List<DiagnosticRecordDto>
+                {
+                    new() { Seq = 1, Category = "error", Component = "ollama", Message = "transient timeout", Severity = "warn" }
+                }
+            });
+        }
+
+        public Task<bool> ClearDiagnosticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<(bool Success, string Message)> RecoverSubsystemAsync(string component, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (component == "sqlite_backup" && !confirmed)
+                return Task.FromResult((false, "Explicit confirmation required."));
+            return Task.FromResult((true, $"Recovered {component}"));
+        }
+
+        public Task<DiagnosticBundlePreviewDto?> PreviewSupportBundleAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticBundlePreviewDto?>(new DiagnosticBundlePreviewDto
+            {
+                RequiresUserInspection = true,
+                ExcludedSensitiveCategories = new List<string> { "user_memory", "passwords", "api_keys" },
+                Entries = new List<BundleFileChecksumDto> { new() { File = "health_snapshot.json", Bytes = 512, Sha256 = "abc" } },
+                TotalUncompressedBytes = 512,
+                WarningNote = "Sanitized preview"
+            });
+        }
+
+        public Task<(bool Success, string Message, string? Path, string? Sha256)> ExportSupportBundleAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (!confirmed) return Task.FromResult<(bool, string, string?, string?)>((false, "Confirmation required", null, null));
+            return Task.FromResult<(bool, string, string?, string?)>((true, "Exported", path, "deadbeef"));
+        }
+
         public void Dispose() { }
     }
 
@@ -941,6 +1015,80 @@ namespace SON.Desktop.Tests
             return Task.FromResult(true);
         }
 
+        public Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto { Status = "SUCCESS" });
+        }
+
+        public Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto
+            {
+                Status = "SUCCESS",
+                Limits = new RuntimeLimitsDto { ConfiguredMode = mode, EffectiveMode = mode }
+            });
+        }
+
+        public Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = new SystemHealthResponseDto
+            {
+                OverallStatus = "healthy",
+                ActiveWorkflows = 1,
+                IpcConnections = 1,
+                HealthSnapshot = new HealthSnapshotInnerDto
+                {
+                    Status = "healthy",
+                    Components = new Dictionary<string, ComponentHealthDto>
+                    {
+                        ["rust_backend"] = new() { ComponentId = "rust_backend", DisplayName = "Rust Backend", State = "healthy", Liveness = true, Readiness = true, Details = "online" },
+                        ["gpu_telemetry"] = new() { ComponentId = "gpu_telemetry", DisplayName = "GPU Telemetry", State = "unavailable", Liveness = false, Readiness = false, Details = "unavailable in test" },
+                    }
+                }
+            };
+            return Task.FromResult<SystemHealthResponseDto?>(resp);
+        }
+
+        public Task<DiagnosticsSnapshotDto?> GetSystemDiagnosticsAsync(int limit = 100, string? category = null, string? component = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticsSnapshotDto?>(new DiagnosticsSnapshotDto
+            {
+                TotalRecorded = 2,
+                ErrorsTotal = 1,
+                Records = new List<DiagnosticRecordDto>
+                {
+                    new() { Seq = 1, Category = "error", Component = "ollama", Message = "transient timeout", Severity = "warn" }
+                }
+            });
+        }
+
+        public Task<bool> ClearDiagnosticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<(bool Success, string Message)> RecoverSubsystemAsync(string component, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (component == "sqlite_backup" && !confirmed)
+                return Task.FromResult((false, "Explicit confirmation required."));
+            return Task.FromResult((true, $"Recovered {component}"));
+        }
+
+        public Task<DiagnosticBundlePreviewDto?> PreviewSupportBundleAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticBundlePreviewDto?>(new DiagnosticBundlePreviewDto
+            {
+                RequiresUserInspection = true,
+                ExcludedSensitiveCategories = new List<string> { "user_memory", "passwords", "api_keys" },
+                Entries = new List<BundleFileChecksumDto> { new() { File = "health_snapshot.json", Bytes = 512, Sha256 = "abc" } },
+                TotalUncompressedBytes = 512,
+                WarningNote = "Sanitized preview"
+            });
+        }
+
+        public Task<(bool Success, string Message, string? Path, string? Sha256)> ExportSupportBundleAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (!confirmed) return Task.FromResult<(bool, string, string?, string?)>((false, "Confirmation required", null, null));
+            return Task.FromResult<(bool, string, string?, string?)>((true, "Exported", path, "deadbeef"));
+        }
+
         public void Dispose() { }
     }
 
@@ -1090,6 +1238,7 @@ namespace SON.Desktop.Tests
             services.AddSingleton<MemoryViewModel>();
             services.AddSingleton<SettingsViewModel>();
             services.AddSingleton<SecurityViewModel>();
+            services.AddSingleton<SystemHealthViewModel>();
 
             services.AddSingleton<INavigationService>(sp =>
             {
@@ -1101,6 +1250,7 @@ namespace SON.Desktop.Tests
                     NavigationPage.Memory => sp.GetRequiredService<MemoryViewModel>(),
                     NavigationPage.Settings => sp.GetRequiredService<SettingsViewModel>(),
                     NavigationPage.Security => sp.GetRequiredService<SecurityViewModel>(),
+                    NavigationPage.SystemHealth => sp.GetRequiredService<SystemHealthViewModel>(),
                     _ => sp.GetRequiredService<HomeViewModel>(),
                 });
             });
@@ -1114,6 +1264,7 @@ namespace SON.Desktop.Tests
             Assert.NotNull(provider.GetRequiredService<MemoryViewModel>());
             Assert.NotNull(provider.GetRequiredService<SettingsViewModel>());
             Assert.NotNull(provider.GetRequiredService<SecurityViewModel>());
+            Assert.NotNull(provider.GetRequiredService<SystemHealthViewModel>());
             Assert.NotNull(provider.GetRequiredService<INavigationService>());
         }
 
@@ -1486,6 +1637,52 @@ namespace SON.Desktop.Tests
             await vm.RefreshCenterAsync();
             Assert.False(vm.BackendOnline);
             Assert.Equal("Backend Unavailable", vm.SchedulerStateText);
+        }
+
+        [Fact]
+        public async Task Settings_And_Automation_V4_4_Runtime_Mode_And_Dedup_Work()
+        {
+            var mockIpc = new MockIpcClient();
+            var settingsVm = new SettingsViewModel(mockIpc);
+            settingsVm.OnNavigatedTo();
+            Assert.Contains("Auto", settingsVm.AvailableRuntimeModes);
+            Assert.Contains("BatterySaver", settingsVm.AvailableRuntimeModes);
+
+            settingsVm.SelectedRuntimeMode = "BatterySaver";
+            await Task.Delay(50);
+            Assert.Equal("BatterySaver", settingsVm.SelectedRuntimeMode);
+
+            var autoVm = new AutomationViewModel(mockIpc);
+            await autoVm.RefreshCenterAsync();
+            await autoVm.RefreshCenterAsync();
+            autoVm.OnNavigatedFrom();
+            Assert.False(autoVm.IsBusy);
+        }
+
+        [Fact]
+        public async Task SystemHealth_V4_5_Observability_Bundle_And_Recovery_Gates()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new SystemHealthViewModel(mockIpc, new MockBackendProcessManager());
+            await vm.RefreshHealthAsync();
+
+            Assert.Equal("HEALTHY", vm.OverallStatus);
+            Assert.Equal("Unavailable", vm.GpuVramText);
+            Assert.Equal(2, vm.Components.Count);
+            Assert.Single(vm.DiagnosticRecords);
+
+            // State-sensitive sqlite_backup requires explicit confirmation
+            vm.SelectedRecoveryTarget = "sqlite_backup";
+            vm.ConfirmSensitiveRecovery = false;
+            await vm.RestartSafeSubsystemAsync();
+            Assert.Contains("Confirm", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
+
+            // Support bundle preview requires user confirmation before export
+            await vm.PreviewSupportBundleAsync();
+            Assert.True(vm.IsBundlePreviewOpen);
+            Assert.False(vm.ConfirmBundleExport);
+            await vm.ExportSupportBundleAsync();
+            Assert.Contains("inspect", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

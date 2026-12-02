@@ -2,6 +2,7 @@ use crate::dispatcher::ProtocolDispatcher;
 use serde_json::json;
 use son_core::{IpcMessageEnvelope, IpcResponseEnvelope};
 use std::env;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,6 +11,18 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 const MAX_CONCURRENT_PIPE_CLIENTS: usize = 32;
+static ACTIVE_PIPE_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn active_pipe_connections() -> usize {
+    ACTIVE_PIPE_CONNECTIONS.load(Ordering::Relaxed)
+}
+
+struct PipeConnGuard;
+impl Drop for PipeConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_PIPE_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum NamedPipeError {
@@ -51,6 +64,8 @@ pub async fn serve_named_pipe(
                 let token = shutdown.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    ACTIVE_PIPE_CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+                    let _conn_guard = PipeConnGuard;
                     handle_pipe_client(server, max_message_bytes, disp, token).await;
                 });
             }

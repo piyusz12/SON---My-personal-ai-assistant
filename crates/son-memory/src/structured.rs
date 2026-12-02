@@ -44,6 +44,24 @@ pub struct WhatsAppContactRecord {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SqlitePragmaReport {
+    pub journal_mode: String,
+    pub synchronous: i64,
+    pub busy_timeout_ms: i64,
+    pub cache_size: i64,
+    pub temp_store: i64,
+    pub mmap_size: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SqliteHealthReport {
+    pub integrity_ok: bool,
+    pub integrity_detail: String,
+    pub wal_size_bytes: u64,
+    pub db_size_bytes: u64,
+}
+
 /// L2 SQLite structured persistence compatible with existing `memory/son_structured.db`.
 #[derive(Debug)]
 pub struct StructuredMemory {
@@ -65,6 +83,7 @@ impl StructuredMemory {
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = 10000;
              PRAGMA busy_timeout = 5000;
+             PRAGMA wal_autocheckpoint = 1000;
              PRAGMA mmap_size = 67108864;",
         )?;
         let instance = Self {
@@ -161,6 +180,81 @@ impl StructuredMemory {
             "INSERT OR REPLACE INTO facts (fact, category, confidence, created_at) VALUES (?1, ?2, ?3, ?4)",
         )?;
         stmt.execute(params![fact.trim(), category, confidence, now])?;
+        Ok(())
+    }
+
+    pub fn store_facts_batch(&self, items: &[(&str, &str, f64)]) -> Result<usize, MemoryError> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock();
+        let now = Local::now().to_rfc3339();
+        let tx = conn.transaction()?;
+        let mut count = 0usize;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO facts (fact, category, confidence, created_at) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for &(fact, category, confidence) in items {
+                stmt.execute(params![fact.trim(), category, confidence, now])?;
+                count += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(count)
+    }
+
+    pub fn runtime_pragmas(&self) -> Result<SqlitePragmaReport, MemoryError> {
+        let conn = self.conn.lock();
+        Ok(SqlitePragmaReport {
+            journal_mode: conn.query_row("PRAGMA journal_mode;", [], |r| r.get(0))?,
+            synchronous: conn.query_row("PRAGMA synchronous;", [], |r| r.get(0))?,
+            busy_timeout_ms: conn.query_row("PRAGMA busy_timeout;", [], |r| r.get(0))?,
+            cache_size: conn.query_row("PRAGMA cache_size;", [], |r| r.get(0))?,
+            temp_store: conn.query_row("PRAGMA temp_store;", [], |r| r.get(0))?,
+            mmap_size: conn.query_row("PRAGMA mmap_size;", [], |r| r.get(0))?,
+        })
+    }
+
+    pub fn checkpoint_wal(&self) -> Result<(i64, i64), MemoryError> {
+        let conn = self.conn.lock();
+        let (log_frames, checkpointed): (i64, i64) =
+            conn.query_row("PRAGMA wal_checkpoint(PASSIVE);", [], |r| {
+                Ok((r.get(1)?, r.get(2)?))
+            })?;
+        Ok((log_frames, checkpointed))
+    }
+
+    pub fn wal_size_bytes(&self) -> u64 {
+        let mut p = self.db_path.as_os_str().to_os_string();
+        p.push("-wal");
+        fs::metadata(PathBuf::from(p)).map_or(0, |m| m.len())
+    }
+
+    /// Bounded integrity verification (`PRAGMA quick_check(1)`) without modifying data.
+    pub fn check_health(&self) -> Result<SqliteHealthReport, MemoryError> {
+        let detail: String = {
+            let conn = self.conn.lock();
+            conn.query_row("PRAGMA quick_check(1);", [], |r| r.get(0))?
+        };
+        let integrity_ok = detail.eq_ignore_ascii_case("ok");
+        Ok(SqliteHealthReport {
+            integrity_ok,
+            integrity_detail: detail,
+            wal_size_bytes: self.wal_size_bytes(),
+            db_size_bytes: fs::metadata(&self.db_path).map_or(0, |m| m.len()),
+        })
+    }
+
+    /// Create a consistent offline backup snapshot (`VACUUM INTO`) without mutating or deleting the live database.
+    pub fn create_safe_backup(&self, backup_path: impl AsRef<Path>) -> Result<(), MemoryError> {
+        let dest = backup_path.as_ref();
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let dest_str = dest.to_string_lossy().to_string();
+        let conn = self.conn.lock();
+        conn.execute("VACUUM INTO ?1", params![dest_str])?;
         Ok(())
     }
 

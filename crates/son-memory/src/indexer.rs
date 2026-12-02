@@ -31,10 +31,17 @@ pub struct CodeChunk {
     pub content: String,
 }
 
-/// Fast native Rust codebase chunker & LRU cache replacing Python `codebase.py`.
+#[derive(Debug, Clone)]
+struct CachedCodeChunks {
+    mtime_nanos: u128,
+    file_len: u64,
+    chunks: Vec<CodeChunk>,
+}
+
+/// Fast native Rust codebase chunker & mtime-validated LRU cache replacing Python `codebase.py`.
 #[derive(Debug)]
 pub struct CodebaseIndexer {
-    cache: ByteBoundedLruCache<Vec<CodeChunk>>,
+    cache: ByteBoundedLruCache<CachedCodeChunks>,
 }
 
 impl Default for CodebaseIndexer {
@@ -94,9 +101,10 @@ impl CodebaseIndexer {
             .map_or(0, |d| d.as_nanos());
 
         let path_str = path.display().to_string();
-        let cache_key = format!("{path_str}|{mtime_nanos}|{file_len}");
-        if let Some(cached) = self.cache.get(&cache_key) {
-            return cached;
+        if let Some(cached) = self.cache.get(&path_str) {
+            if cached.mtime_nanos == mtime_nanos && cached.file_len == file_len {
+                return cached.chunks;
+            }
         }
         let Ok(raw) = fs::read_to_string(path) else {
             return Vec::new();
@@ -135,7 +143,15 @@ impl CodebaseIndexer {
             start = end.saturating_sub(overlap);
         }
 
-        self.cache.put(cache_key, chunks.clone(), raw.len());
+        self.cache.put(
+            path_str,
+            CachedCodeChunks {
+                mtime_nanos,
+                file_len,
+                chunks: chunks.clone(),
+            },
+            raw.len(),
+        );
         chunks
     }
 }

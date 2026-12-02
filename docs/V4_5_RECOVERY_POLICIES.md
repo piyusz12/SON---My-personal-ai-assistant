@@ -1,0 +1,12 @@
+# SON V4.5 — Subsystem Recovery Policies & Safety Guarantees
+
+Every automatic and operator-triggered recovery path is conservative, audit-logged (`SELF_HEALING_RECOVERY_ACTION`), and preserves data & approval security.
+
+| Subsystem | Faults Handled | Safe Recovery Behavior | Explicitly Forbidden |
+|---|---|---|---|
+| **Ollama & Models** ([`son-models`](file:///C:/AI/SON/crates/son-models/src/resource_manager.rs)) | Host unreachable, timeout, missing model, 503/OOM, malformed reply | Classifies error (`classify_ollama_error`), trips `"ollama"` circuit breaker, separates reachability from configured-model readiness, keeps deterministic tools operational | Silent cloud fallback; infinite cold model loading under Critical VRAM pressure |
+| **SQLite Memory** ([`son-memory`](file:///C:/AI/SON/crates/son-memory/src/structured.rs)) | Busy lock, failed transaction, WAL growth, corruption detected | Bounded `busy_timeout`, passive WAL checkpoints, `PRAGMA quick_check(1)` via `check_health()`, atomic offline backup snapshots (`VACUUM INTO`) requiring confirmation | Deleting/truncating user DBs automatically; retrying corrupted transactional writes |
+| **Browser** ([`son-browser`](file:///C:/AI/SON/crates/son-browser/src/manager.rs)) | Child exit, CDP disconnect, stale tabs | `reconcile_sessions()` detects exited Chromium PIDs; `recover_session()` relaunches isolated session ONLY when `in_flight_non_idempotent == false` | Automatically re-submitting forms/uploads/downloads after crash |
+| **Windows UIA** ([`son-windows`](file:///C:/AI/SON/crates/son-windows/src/ui_automation.rs)) | Hung COM call, STA exit, timeout | Single-mutex `UiaWorkerHandle`, `WM_QUIT` + `join()` termination of prior thread before respawning 1 replacement STA worker (`reset_worker`) | Dual concurrent STA threads sharing worker state |
+| **Voice** ([`son-voice`](file:///C:/AI/SON/crates/son-voice/src/audio.rs)) | Unplugged mic/speaker, sample-rate/cache stale, playback stop | `recover_audio_devices()` clears WASAPI TTL cache and re-enumerates endpoints cleanly without backend restart | Restarting `son-backend.exe` for audio hot-plug events |
+| **Vision** ([`son-vision`](file:///C:/AI/SON/crates/son-vision/src/manager.rs)) | Missing vision model, OCR/capture errors, headless desktop (`0x80070006`) | Reports OCR readiness separately from Ollama vision model readiness; fails closed on locked GDI desktop | Auto-enabling webcam or overriding [`WebcamPrivacyController`](file:///C:/AI/SON/crates/son-vision/src/privacy.rs) during recovery |

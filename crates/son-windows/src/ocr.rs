@@ -19,6 +19,10 @@ pub enum OcrError {
 pub struct NativeOcr;
 
 impl NativeOcr {
+    pub fn is_available() -> bool {
+        OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+    }
+
     pub fn extract_text_from_image_bytes(image_bytes: &[u8]) -> Result<String, OcrError> {
         let rgba = load_from_memory(image_bytes)?.into_rgba8();
         let width = rgba.width() as i32;

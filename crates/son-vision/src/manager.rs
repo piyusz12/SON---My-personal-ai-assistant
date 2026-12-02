@@ -5,19 +5,26 @@ use crate::verifier::compute_image_delta;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use image::{ImageFormat, Rgb, RgbImage};
+use lru::LruCache;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use son_models::{ChatMessage, ChatRequest, OllamaClient, OllamaError};
 use son_security::{wrap_untrusted_content, SecurityAuditLogger};
 use son_windows::{NativeOcr, SafeFilesystem, ScreenInputController};
 use std::fs;
 use std::io::Cursor;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 const MAX_VISION_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_VISION_DIMENSION: u32 = 1600;
 const VISION_NUM_CTX: usize = 2048;
+const OCR_CACHE_CAPACITY: usize = 16;
+const VISION_PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionCapabilityReport {
@@ -62,13 +69,27 @@ pub struct GroundedTarget {
 }
 
 /// Rust-native screen/image/camera capture, Windows 11 OCR, visual grounding, and Ollama Vision analyzer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VisionManager {
     ollama: Arc<OllamaClient>,
     vision_model: Arc<Mutex<String>>,
     audit: Arc<SecurityAuditLogger>,
     pub privacy: Arc<WebcamPrivacyController>,
     pub camera: Arc<CameraManager>,
+    ocr_cache: Arc<Mutex<LruCache<[u8; 32], String>>>,
+    ocr_hits: Arc<AtomicU64>,
+    ocr_misses: Arc<AtomicU64>,
+    probe_cache: Arc<Mutex<Option<(Instant, VisionCapabilityReport)>>>,
+}
+
+impl std::fmt::Debug for VisionManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisionManager")
+            .field("vision_model", &*self.vision_model.lock())
+            .field("ocr_hits", &self.ocr_hits.load(Ordering::Relaxed))
+            .field("ocr_misses", &self.ocr_misses.load(Ordering::Relaxed))
+            .finish()
+    }
 }
 
 impl VisionManager {
@@ -79,13 +100,26 @@ impl VisionManager {
     ) -> Self {
         let privacy = Arc::new(WebcamPrivacyController::default());
         let camera = Arc::new(CameraManager::new(Arc::clone(&privacy)));
+        let cap = NonZeroUsize::new(OCR_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Self {
             ollama,
             vision_model: Arc::new(Mutex::new(vision_model.into())),
             audit,
             privacy,
             camera,
+            ocr_cache: Arc::new(Mutex::new(LruCache::new(cap))),
+            ocr_hits: Arc::new(AtomicU64::new(0)),
+            ocr_misses: Arc::new(AtomicU64::new(0)),
+            probe_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn ocr_cache_stats(&self) -> (u64, u64, usize) {
+        (
+            self.ocr_hits.load(Ordering::Relaxed),
+            self.ocr_misses.load(Ordering::Relaxed),
+            self.ocr_cache.lock().len(),
+        )
     }
 
     pub fn active_vision_model(&self) -> String {
@@ -104,15 +138,23 @@ impl VisionManager {
     }
 
     pub fn ocr_bytes(&self, image_bytes: &[u8]) -> Result<String, VisionError> {
+        let hash: [u8; 32] = Sha256::digest(image_bytes).into();
+        if let Some(cached) = self.ocr_cache.lock().get(&hash).cloned() {
+            self.ocr_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(cached);
+        }
+        self.ocr_misses.fetch_add(1, Ordering::Relaxed);
         let text = NativeOcr::extract_text_from_image_bytes(image_bytes)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
-        Ok(wrap_untrusted_content(
+        let wrapped = wrap_untrusted_content(
             &text,
             "native_winrt_ocr",
             "ocr_text",
             "vision",
             Some(&self.audit),
-        ))
+        );
+        self.ocr_cache.lock().put(hash, wrapped.clone());
+        Ok(wrapped)
     }
 
     pub fn ocr_screen(&self) -> Result<String, VisionError> {
@@ -155,11 +197,18 @@ impl VisionManager {
             .await
     }
 
-    /// Verify local Ollama vision capability and WinRT OCR availability independently.
+    /// Verify local Ollama vision capability and WinRT OCR availability independently (60s cached for passive probes).
     pub async fn check_capability(
         &self,
         run_live_inference: bool,
     ) -> Result<VisionCapabilityReport, VisionError> {
+        if !run_live_inference {
+            if let Some((ts, ref cached)) = *self.probe_cache.lock() {
+                if ts.elapsed() < VISION_PROBE_CACHE_TTL {
+                    return Ok(cached.clone());
+                }
+            }
+        }
         let preferred = self.active_vision_model();
         let probe = self
             .ollama
@@ -195,7 +244,7 @@ impl VisionManager {
             && NativeOcr::extract_text_from_image_bytes(&png_bytes).is_ok();
 
         if !run_live_inference {
-            return Ok(VisionCapabilityReport {
+            let report = VisionCapabilityReport {
                 vision_model: selected,
                 model_loaded_and_verified: false,
                 live_response_preview: None,
@@ -203,7 +252,9 @@ impl VisionManager {
                 available_vision_models: available,
                 rejected_models: rejected,
                 diagnostic: None,
-            });
+            };
+            *self.probe_cache.lock() = Some((Instant::now(), report.clone()));
+            return Ok(report);
         }
 
         let Some(ref model) = selected else {
@@ -487,5 +538,28 @@ mod tests {
         let report = compute_image_delta(&b1, &b2, 5.0).unwrap();
         assert!(report.changed);
         assert!(report.mean_abs_diff > 100.0);
+    }
+
+    #[test]
+    fn caches_identical_ocr_bytes_across_repeated_calls() {
+        let audit_path =
+            std::env::temp_dir().join(format!("son_vision_ocr_cache_{}.jsonl", std::process::id()));
+        let mgr = VisionManager::new(
+            Arc::new(OllamaClient::new("http://127.0.0.1:11434")),
+            "qwen2.5vl:3b",
+            Arc::new(SecurityAuditLogger::new(&audit_path)),
+        );
+        let img = RgbImage::from_pixel(64, 32, Rgb([255, 255, 255]));
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+
+        let _ = mgr.ocr_bytes(&png).unwrap();
+        let _ = mgr.ocr_bytes(&png).unwrap();
+        let (hits, misses, entries) = mgr.ocr_cache_stats();
+        assert_eq!(misses, 1);
+        assert_eq!(hits, 1);
+        assert_eq!(entries, 1);
+        let _ = std::fs::remove_file(&audit_path);
     }
 }

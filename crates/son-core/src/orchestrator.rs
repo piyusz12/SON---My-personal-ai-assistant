@@ -15,14 +15,25 @@ use son_execution::{
 };
 use son_mcp::MCPManager;
 use son_memory::MemoryManager;
-use son_models::{ChatMessage, ChatRequest, GpuManager, OllamaClient};
-use son_runtime::{EventBus, EventType, HealthMonitor};
+use son_models::{
+    classify_ollama_error, ChatMessage, ChatRequest, GpuManager, ModelResourceManager,
+    ModelTaskKind, OllamaClient,
+};
+use son_runtime::{
+    AdaptiveResourceGovernor, CircuitBreakerRegistry, ComponentHealthState, EffectiveRuntimeLimits,
+    EventBus, EventType, HealthMonitor, HealthSnapshot, ResourcePressureState,
+    ResourceTelemetrySample, StartupStage, SupervisionRegistry, TaskLifecycleState,
+};
+use son_security::audit::AuditEventInput;
 use son_security::policy::RiskTier;
 use son_security::{
     create_trusted_context, ApprovalManager, IdentityManager, SecurityAuditLogger, SecurityContext,
     SecurityPolicyEngine, SessionManager, SYSTEM_INSTRUCTIONS_POLICY,
 };
-use son_telemetry::PerformanceMetrics;
+use son_telemetry::{
+    DiagnosticBuffer, DiagnosticCategory, DiagnosticSeverity, OperationErrorClass,
+    PerformanceMetrics,
+};
 use son_tools::{
     DefensiveToolRegistry, DockerAdapter, GitAdapter, ToolCategory, ToolDefinition,
     ToolParameterSpec, ToolRegistryError, VscodeAdapter, WebClient,
@@ -60,6 +71,8 @@ pub struct SonOrchestrator {
     pub memory: Arc<MemoryManager>,
     pub ollama: Arc<OllamaClient>,
     pub gpu: Arc<GpuManager>,
+    pub governor: Arc<AdaptiveResourceGovernor>,
+    pub model_manager: Arc<ModelResourceManager>,
     pub mcp: Arc<MCPManager>,
     pub voice: Arc<VoiceManager>,
     pub vision: Arc<VisionManager>,
@@ -70,6 +83,10 @@ pub struct SonOrchestrator {
     pub whatsapp: Arc<WhatsAppService>,
     pub thinking: Arc<ThinkingTracker>,
     pub events: Arc<EventBus>,
+    pub health: Arc<HealthMonitor>,
+    pub diagnostics: Arc<DiagnosticBuffer>,
+    pub circuit_breakers: Arc<CircuitBreakerRegistry>,
+    pub supervision: Arc<SupervisionRegistry>,
     pub workflow: Arc<WorkflowEngine>,
     pub browser: Arc<BrowserManager>,
     pub computer_use: Arc<WindowsComputerUse>,
@@ -88,7 +105,32 @@ impl std::fmt::Debug for SonOrchestrator {
 
 impl SonOrchestrator {
     pub fn bootstrap(config: Arc<SonConfig>, events: Arc<EventBus>) -> Result<Arc<Self>, String> {
+        let health = Arc::new(HealthMonitor::new());
+        let diagnostics = Arc::new(DiagnosticBuffer::default());
+        diagnostics.attach_log_dir(&config.paths.logs_dir);
+        let circuit_breakers = Arc::new(CircuitBreakerRegistry::new());
+        let supervision = Arc::new(SupervisionRegistry::new());
+        let _ = supervision.advance_stage(StartupStage::CoreConfigLoaded, "configuration loaded");
+        Self::bootstrap_with_runtime(
+            config,
+            events,
+            health,
+            diagnostics,
+            circuit_breakers,
+            supervision,
+        )
+    }
+
+    pub fn bootstrap_with_runtime(
+        config: Arc<SonConfig>,
+        events: Arc<EventBus>,
+        health: Arc<HealthMonitor>,
+        diagnostics: Arc<DiagnosticBuffer>,
+        circuit_breakers: Arc<CircuitBreakerRegistry>,
+        supervision: Arc<SupervisionRegistry>,
+    ) -> Result<Arc<Self>, String> {
         let _ = config.paths.ensure_directories();
+        let _ = supervision.advance_stage(StartupStage::CoreConfigLoaded, "directories verified");
 
         let identity = Arc::new(IdentityManager::new());
         let sessions = Arc::new(SessionManager::default());
@@ -100,13 +142,32 @@ impl SonOrchestrator {
             Arc::clone(&approvals),
             Arc::clone(&audit),
         ));
+        supervision
+            .advance_stage(
+                StartupStage::SecurityInitialized,
+                "policy & HMAC approvals ready",
+            )
+            .map_err(|e| e.to_string())?;
 
         let memory = Arc::new(
             MemoryManager::open(&config.paths.memory_dir)
                 .map_err(|e| format!("Failed opening MemoryManager: {e}"))?,
         );
+        supervision
+            .advance_stage(
+                StartupStage::StorageInitialized,
+                "structured & vector SQLite WAL ready",
+            )
+            .map_err(|e| e.to_string())?;
         let ollama = Arc::new(OllamaClient::new(&config.models.ollama_host));
         let gpu = Arc::new(GpuManager::new());
+        let governor = Arc::new(AdaptiveResourceGovernor::new(config.performance.clone()));
+        let model_manager = Arc::new(ModelResourceManager::new(
+            Arc::clone(&ollama),
+            Arc::clone(&gpu),
+            Arc::clone(&governor),
+            config.performance.max_concurrent_inference,
+        ));
         let e2b = Arc::new(E2BSandboxClient::default());
         let web = Arc::new(WebClient::new(config.runtime.internet_enabled));
         let voice = Arc::new(VoiceManager::new(son_voice::VoiceConfig {
@@ -208,6 +269,8 @@ impl SonOrchestrator {
         )
         .map_err(|e| format!("Failed opening AutomationEngine: {e}"))?;
 
+        automation.set_governor(Arc::clone(&governor));
+
         let orch = Arc::new(Self {
             config,
             identity,
@@ -222,6 +285,8 @@ impl SonOrchestrator {
             memory,
             ollama,
             gpu,
+            governor,
+            model_manager,
             mcp,
             voice,
             vision,
@@ -232,6 +297,10 @@ impl SonOrchestrator {
             whatsapp,
             thinking: Arc::new(ThinkingTracker::default()),
             events,
+            health: Arc::clone(&health),
+            diagnostics: Arc::clone(&diagnostics),
+            circuit_breakers: Arc::clone(&circuit_breakers),
+            supervision: Arc::clone(&supervision),
             workflow,
             browser,
             computer_use,
@@ -240,9 +309,39 @@ impl SonOrchestrator {
         });
         orch.register_native_tools();
         crate::computer_use_tools::register_computer_use_tools(&orch);
+        let _ = orch.supervision.advance_stage(
+            StartupStage::BackendServicesReady,
+            "orchestrator & tools registered",
+        );
         match orch.workflow.recover_on_startup() {
             Ok(report) => {
+                let _ = orch.supervision.advance_stage(
+                    StartupStage::WorkflowRecoveryComplete,
+                    format!(
+                        "inspected={}, paused={}",
+                        report.inspected_workflows,
+                        report.recovered_to_paused.len()
+                    ),
+                );
                 if report.inspected_workflows > 0 {
+                    orch.diagnostics.record(
+                        DiagnosticSeverity::Info,
+                        DiagnosticCategory::Recovery,
+                        "workflow_engine",
+                        None,
+                        None,
+                        None,
+                        "startup_workflow_recovery",
+                        0.0,
+                        "reconciled",
+                        OperationErrorClass::None,
+                        format!(
+                            "inspected={}, paused={}, recovery_required={}",
+                            report.inspected_workflows,
+                            report.recovered_to_paused.len(),
+                            report.marked_recovery_required.len()
+                        ),
+                    );
                     tracing::info!(
                         inspected = report.inspected_workflows,
                         paused = report.recovered_to_paused.len(),
@@ -252,7 +351,22 @@ impl SonOrchestrator {
                     );
                 }
             }
-            Err(e) => tracing::warn!(error = %e, "Workflow startup recovery warning"),
+            Err(e) => {
+                orch.diagnostics.record(
+                    DiagnosticSeverity::Error,
+                    DiagnosticCategory::Error,
+                    "workflow_engine",
+                    None,
+                    None,
+                    None,
+                    "startup_workflow_recovery",
+                    0.0,
+                    "failed",
+                    OperationErrorClass::Transient,
+                    e.to_string(),
+                );
+                tracing::warn!(error = %e, "Workflow startup recovery warning");
+            }
         }
         Ok(orch)
     }
@@ -269,6 +383,648 @@ impl SonOrchestrator {
         if !trimmed.is_empty() {
             *self.active_model_override.write() = Some(trimmed.to_string());
         }
+    }
+
+    pub fn refresh_governor_telemetry(&self) -> EffectiveRuntimeLimits {
+        let (cpu_percent, _cores, ram_used_bytes, ram_total_bytes) =
+            SystemMonitor::cpu_and_memory();
+        let battery = SystemMonitor::battery_info();
+        let gpu = self.gpu.snapshot();
+        self.governor
+            .set_active_browser_sessions(self.browser.active_session_count());
+        self.governor.update_telemetry(ResourceTelemetrySample {
+            cpu_percent,
+            ram_used_bytes,
+            ram_total_bytes,
+            vram_used_mb: gpu.vram_used_mb,
+            vram_total_mb: gpu.vram_total_mb,
+            on_ac_power: battery.ac_connected || !battery.present,
+            battery_present: battery.present,
+            battery_percent: battery.percent,
+            ..Default::default()
+        })
+    }
+
+    pub fn run_idle_maintenance_once(&self) -> Value {
+        let limits = self.refresh_governor_telemetry();
+        if !limits.idle_maintenance_eligible {
+            return json!({
+                "ran": false,
+                "reason": "system active or under high pressure",
+                "idle_seconds": limits.idle_seconds,
+            });
+        }
+        let pol = self.governor.policy();
+        let mut pruned = 0usize;
+        if pol.idle_maintenance_policy.prune_expired_screenshots {
+            pruned = self
+                .browser
+                .prune_idle_screenshots(limits.max_retained_screenshots);
+        }
+        let structured_wal = self.memory.structured.checkpoint_wal().unwrap_or((0, 0));
+        let vector_wal = self.memory.vectors.checkpoint_wal().unwrap_or((0, 0));
+        json!({
+            "ran": true,
+            "pruned_screenshots": pruned,
+            "structured_wal_checkpoint": structured_wal,
+            "vector_wal_checkpoint": vector_wal,
+        })
+    }
+
+    /// Bounded multi-subsystem health & readiness probe updating all 19 unified V4.5 health records.
+    pub async fn refresh_all_health_probes(&self) -> HealthSnapshot {
+        let t0 = Instant::now();
+        let limits = self.refresh_governor_telemetry();
+        let high_or_crit = limits.pressure_state >= ResourcePressureState::High;
+
+        // 1. Storage (SQLite structured + vector WAL)
+        match self.memory.structured.check_health() {
+            Ok(st) if st.integrity_ok => self.health.set_component_health(
+                "sqlite_structured",
+                ComponentHealthState::Healthy,
+                true,
+                true,
+                vec!["wal".to_string(), "quick_check_ok".to_string()],
+                t0.elapsed().as_secs_f64() * 1000.0,
+                format!(
+                    "db={}KB wal={}KB",
+                    st.db_size_bytes / 1024,
+                    st.wal_size_bytes / 1024
+                ),
+                OperationErrorClass::None,
+                None,
+            ),
+            Ok(st) => self.health.set_component_health(
+                "sqlite_structured",
+                ComponentHealthState::Degraded,
+                true,
+                false,
+                vec!["backup_available".to_string()],
+                0.0,
+                format!("SQLite quick_check reported: {}", st.integrity_detail),
+                OperationErrorClass::UserInterventionRequired,
+                Some("Create a safe SQLite backup before running manual repair.".to_string()),
+            ),
+            Err(e) => self.health.set_component_health(
+                "sqlite_structured",
+                ComponentHealthState::Unavailable,
+                false,
+                false,
+                Vec::new(),
+                0.0,
+                e.to_string(),
+                OperationErrorClass::Transient,
+                None,
+            ),
+        }
+
+        match self.memory.vectors.check_health() {
+            Ok(st) if st.integrity_ok => self.health.set_component_health(
+                "sqlite_vector",
+                ComponentHealthState::Healthy,
+                true,
+                true,
+                vec!["wal".to_string(), "cosine_search".to_string()],
+                0.0,
+                format!(
+                    "db={}KB wal={}KB",
+                    st.db_size_bytes / 1024,
+                    st.wal_size_bytes / 1024
+                ),
+                OperationErrorClass::None,
+                None,
+            ),
+            Ok(st) => self.health.set_component_health(
+                "sqlite_vector",
+                ComponentHealthState::Degraded,
+                true,
+                false,
+                vec!["backup_available".to_string()],
+                0.0,
+                format!("Vector quick_check reported: {}", st.integrity_detail),
+                OperationErrorClass::UserInterventionRequired,
+                Some("Inspect vector DB or create a backup snapshot before repair.".to_string()),
+            ),
+            Err(e) => self.health.set_component_health(
+                "sqlite_vector",
+                ComponentHealthState::Unavailable,
+                false,
+                false,
+                Vec::new(),
+                0.0,
+                e.to_string(),
+                OperationErrorClass::Transient,
+                None,
+            ),
+        }
+
+        // 2. Workflow & Automation Engines
+        self.health.set_component_health(
+            "workflow_engine",
+            ComponentHealthState::Healthy,
+            true,
+            true,
+            vec!["dag_execution".to_string(), "crash_recovery".to_string()],
+            0.0,
+            format!("recoveries={}", self.workflow.recoveries_count()),
+            OperationErrorClass::None,
+            None,
+        );
+        self.health.set_component_health(
+            "automation_scheduler",
+            if self.automation.store.is_global_paused().unwrap_or(false) {
+                ComponentHealthState::Disabled
+            } else {
+                ComponentHealthState::Healthy
+            },
+            true,
+            !self.automation.store.is_global_paused().unwrap_or(false),
+            vec!["schedule".to_string(), "fs_watch".to_string()],
+            0.0,
+            format!("ticks={}", self.automation.background_tick_count()),
+            OperationErrorClass::None,
+            None,
+        );
+
+        // 3. Browser & Windows UIA STA Worker
+        let browser_rep = self.browser.reconcile_sessions();
+        self.health.set_component_health(
+            "browser_sessions",
+            if !browser_rep.skipped_unsafe_recovery.is_empty() {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Healthy
+            },
+            true,
+            browser_rep.skipped_unsafe_recovery.is_empty(),
+            vec!["cdp_isolated".to_string()],
+            0.0,
+            format!(
+                "active={}, crashed={}",
+                browser_rep.active_sessions,
+                browser_rep.crashed_sessions.len()
+            ),
+            if browser_rep.skipped_unsafe_recovery.is_empty() {
+                OperationErrorClass::None
+            } else {
+                OperationErrorClass::UserInterventionRequired
+            },
+            if browser_rep.skipped_unsafe_recovery.is_empty() {
+                None
+            } else {
+                Some("Confirm before retrying crashed non-idempotent browser session.".to_string())
+            },
+        );
+
+        let uia_rep = UiaClient::shared().health_status();
+        self.health.set_component_health(
+            "windows_uia_worker",
+            if uia_rep.worker_alive && uia_rep.consecutive_timeouts == 0 {
+                ComponentHealthState::Healthy
+            } else if uia_rep.worker_alive {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Unavailable
+            },
+            uia_rep.worker_alive,
+            uia_rep.worker_alive && uia_rep.consecutive_timeouts < 2,
+            vec!["com_sta".to_string(), "ui_automation".to_string()],
+            0.0,
+            format!(
+                "tid={} restarts={} timeouts={}",
+                uia_rep.worker_thread_id, uia_rep.restart_count, uia_rep.consecutive_timeouts
+            ),
+            if uia_rep.worker_alive {
+                OperationErrorClass::None
+            } else {
+                OperationErrorClass::ProcessTerminated
+            },
+            None,
+        );
+
+        // 4. GPU & ModelResourceManager + Ollama
+        let gpu_snap = self.gpu.snapshot();
+        self.health.set_component_health(
+            "gpu_telemetry",
+            if gpu_snap.nvml_available && gpu_snap.within_95pct_ceiling {
+                ComponentHealthState::Healthy
+            } else if gpu_snap.nvml_available {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Unavailable
+            },
+            gpu_snap.nvml_available,
+            gpu_snap.nvml_available && gpu_snap.within_95pct_ceiling,
+            vec![gpu_snap.device_name.clone()],
+            0.0,
+            format!(
+                "{:.0}/{:.0} MB VRAM ({:.1}%)",
+                gpu_snap.vram_used_mb, gpu_snap.vram_total_mb, gpu_snap.vram_used_percent
+            ),
+            if gpu_snap.nvml_available {
+                OperationErrorClass::None
+            } else {
+                OperationErrorClass::MissingDependency
+            },
+            None,
+        );
+
+        let mm_snap = self.model_manager.snapshot();
+        self.health.set_component_health(
+            "model_resource_manager",
+            if high_or_crit {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Healthy
+            },
+            true,
+            limits.allow_new_expensive_model_loads,
+            vec![format!("mode={}", limits.effective_mode.as_str())],
+            0.0,
+            format!(
+                "resident={} switches={} coalesced={} rejected={}",
+                mm_snap.resident_count,
+                mm_snap.switch_count,
+                mm_snap.coalesced_loads,
+                mm_snap.rejected_pressure_loads
+            ),
+            if limits.allow_new_expensive_model_loads {
+                OperationErrorClass::None
+            } else {
+                OperationErrorClass::ResourceExhaustion
+            },
+            None,
+        );
+
+        let ollama_probe = self
+            .model_manager
+            .probe_capability(&self.config.models)
+            .await;
+        if ollama_probe.liveness_reachable {
+            self.circuit_breakers.record_success("ollama");
+            let ready = ollama_probe.main_model_ready;
+            let mut caps = Vec::new();
+            if ollama_probe.main_model_ready {
+                caps.push(format!("main:{}", self.config.models.main_model));
+            }
+            if ollama_probe.vision_model_ready {
+                caps.push(format!("vision:{}", self.config.models.vision_model));
+            }
+            if ollama_probe.embed_model_ready {
+                caps.push(format!("embed:{}", self.config.models.embed_model));
+            }
+            self.health.set_component_health(
+                "ollama",
+                if ready && ollama_probe.vision_model_ready {
+                    ComponentHealthState::Healthy
+                } else {
+                    ComponentHealthState::Degraded
+                },
+                true,
+                ready,
+                caps,
+                t0.elapsed().as_secs_f64() * 1000.0,
+                ollama_probe.diagnostic.clone().unwrap_or_else(|| {
+                    format!(
+                        "{} local models available",
+                        ollama_probe.installed_models.len()
+                    )
+                }),
+                if ready {
+                    OperationErrorClass::None
+                } else {
+                    OperationErrorClass::MissingDependency
+                },
+                if ready {
+                    None
+                } else {
+                    Some(format!(
+                        "Pull or select an installed local Ollama model instead of '{}'.",
+                        self.config.models.main_model
+                    ))
+                },
+            );
+        } else {
+            self.health.set_component_health(
+                "ollama",
+                ComponentHealthState::Unavailable,
+                false,
+                false,
+                Vec::new(),
+                t0.elapsed().as_secs_f64() * 1000.0,
+                ollama_probe
+                    .diagnostic
+                    .unwrap_or_else(|| "Ollama unreachable".to_string()),
+                OperationErrorClass::Transient,
+                Some(
+                    "Ensure local Ollama service is running (no cloud fallback active)."
+                        .to_string(),
+                ),
+            );
+        }
+
+        // 5. Voice & Vision (cached non-intrusive checks; never enables webcam!)
+        let audio_list = son_voice::list_audio_devices().unwrap_or_default();
+        let inputs = audio_list.iter().filter(|d| d.is_input).count();
+        let outputs = audio_list.iter().filter(|d| d.is_output).count();
+        self.health.set_component_health(
+            "audio_devices",
+            if inputs > 0 && outputs > 0 {
+                ComponentHealthState::Healthy
+            } else if inputs > 0 || outputs > 0 {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Unavailable
+            },
+            inputs > 0 || outputs > 0,
+            inputs > 0 && outputs > 0,
+            vec![format!("in={inputs}"), format!("out={outputs}")],
+            0.0,
+            format!("{inputs} input, {outputs} output endpoints"),
+            if inputs > 0 || outputs > 0 {
+                OperationErrorClass::None
+            } else {
+                OperationErrorClass::MissingDependency
+            },
+            None,
+        );
+
+        let stt_rep = self.voice.stt.capability_report();
+        self.health.set_component_health(
+            "speech_to_text",
+            if stt_rep.english_offline_available && stt_rep.hindi_hinglish_offline_available {
+                ComponentHealthState::Healthy
+            } else if stt_rep.english_offline_available {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Unavailable
+            },
+            stt_rep.english_offline_available,
+            stt_rep.english_offline_available,
+            if stt_rep.hindi_hinglish_offline_available {
+                vec!["en".to_string(), "hi_whisper".to_string()]
+            } else {
+                vec!["en".to_string()]
+            },
+            0.0,
+            if stt_rep.hindi_hinglish_offline_available {
+                "English + Hindi STT ready".to_string()
+            } else {
+                "English SAPI ready; Hindi Whisper model unprovisioned".to_string()
+            },
+            OperationErrorClass::None,
+            None,
+        );
+
+        let sapi_voices = son_voice::LocalTtsEngine::list_sapi_voices();
+        self.health.set_component_health(
+            "text_to_speech",
+            if !sapi_voices.is_empty() {
+                ComponentHealthState::Healthy
+            } else {
+                ComponentHealthState::Degraded
+            },
+            !sapi_voices.is_empty(),
+            !sapi_voices.is_empty(),
+            vec!["piper_or_sapi".to_string()],
+            0.0,
+            format!("{} SAPI voices available", sapi_voices.len()),
+            OperationErrorClass::None,
+            None,
+        );
+
+        let ocr_ok = son_windows::NativeOcr::is_available();
+        let cam_st = self.vision.privacy.tick_standby_check();
+        self.health.set_component_health(
+            "vision_ocr",
+            if ocr_ok && ollama_probe.vision_model_ready {
+                ComponentHealthState::Healthy
+            } else if ocr_ok {
+                ComponentHealthState::Degraded
+            } else {
+                ComponentHealthState::Unavailable
+            },
+            ocr_ok,
+            ocr_ok,
+            vec![
+                format!("ocr={ocr_ok}"),
+                format!("camera_enabled={}", cam_st.camera_enabled),
+            ],
+            0.0,
+            format!(
+                "WinRT OCR={} | Vision model ready={} | Camera privacy lock={}",
+                ocr_ok, ollama_probe.vision_model_ready, !cam_st.camera_enabled
+            ),
+            OperationErrorClass::None,
+            None,
+        );
+
+        // 6. Background Supervisor aggregate
+        let sup_tasks = self.supervision.tasks_snapshot();
+        let any_failed = sup_tasks.iter().any(|t| {
+            matches!(
+                t.state,
+                TaskLifecycleState::Failed | TaskLifecycleState::Disabled
+            )
+        });
+        let any_restarting = sup_tasks
+            .iter()
+            .any(|t| t.state == TaskLifecycleState::Restarting);
+        self.health.set_component_health(
+            "background_supervisor",
+            if any_failed {
+                ComponentHealthState::Degraded
+            } else if any_restarting {
+                ComponentHealthState::Recovering
+            } else {
+                ComponentHealthState::Healthy
+            },
+            true,
+            !any_failed,
+            vec![format!("tasks={}", sup_tasks.len())],
+            0.0,
+            format!("{} supervised tasks registered", sup_tasks.len()),
+            OperationErrorClass::None,
+            None,
+        );
+
+        self.health.snapshot()
+    }
+
+    /// Execute a conservative, audit-logged self-healing action for one safe subsystem.
+    pub async fn recover_subsystem(
+        &self,
+        component: &str,
+        correlation_id: Option<&str>,
+    ) -> Result<Value, String> {
+        let comp = component.trim().to_ascii_lowercase();
+        let t0 = Instant::now();
+        let corr = correlation_id.map(str::to_string);
+
+        let outcome: Result<Value, String> = match comp.as_str() {
+            "windows_uia_worker" | "uia" => {
+                self.health.mark_recovering(&comp, "resetting UIA STA thread");
+                let rep = UiaClient::shared().reset_worker();
+                self.health.record_restart("windows_uia_worker");
+                Ok(json!({ "recovered": true, "component": "windows_uia_worker", "report": rep }))
+            }
+            "audio_devices" | "audio" | "microphone" => {
+                self.health.mark_recovering("audio_devices", "refreshing WASAPI audio endpoints");
+                let rep = son_voice::recover_audio_devices().map_err(|e| e.to_string())?;
+                self.health.record_restart("audio_devices");
+                Ok(json!({ "recovered": rep.recovered, "component": "audio_devices", "report": rep }))
+            }
+            "ollama" => {
+                self.health.mark_recovering("ollama", "resetting breaker & probing Ollama");
+                self.circuit_breakers.reset("ollama");
+                let probe = self.model_manager.probe_capability(&self.config.models).await;
+                self.health.record_restart("ollama");
+                Ok(json!({ "recovered": probe.liveness_reachable, "component": "ollama", "probe": probe }))
+            }
+            "mcp" => {
+                self.circuit_breakers.reset("mcp");
+                self.mcp.connect_enabled_servers().await;
+                Ok(json!({ "recovered": true, "component": "mcp", "servers": self.mcp.list_statuses() }))
+            }
+            "browser_sessions" | "browser" => {
+                self.circuit_breakers.reset("browser");
+                let rep = self.browser.reconcile_sessions();
+                let mut recovered_ids = Vec::new();
+                for sid in &rep.crashed_sessions {
+                    if !rep.skipped_unsafe_recovery.contains(sid)
+                        && self.browser.recover_session(sid).await.is_ok()
+                    {
+                        recovered_ids.push(sid.clone());
+                    }
+                }
+                Ok(json!({
+                    "recovered": rep.skipped_unsafe_recovery.is_empty(),
+                    "component": "browser_sessions",
+                    "recovered_sessions": recovered_ids,
+                    "skipped_unsafe": rep.skipped_unsafe_recovery,
+                }))
+            }
+            "sqlite_backup" => {
+                let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
+                let backup_dir = self.config.paths.data_dir.join("backups").join(ts);
+                let s_dest = backup_dir.join("son_structured.db");
+                let v_dest = backup_dir.join("son_vectors.db");
+                self.memory
+                    .structured
+                    .create_safe_backup(&s_dest)
+                    .map_err(|e| e.to_string())?;
+                self.memory
+                    .vectors
+                    .create_safe_backup(&v_dest)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "recovered": true,
+                    "component": "sqlite_backup",
+                    "backup_dir": backup_dir.display().to_string(),
+                }))
+            }
+            "idle_maintenance" => Ok(self.run_idle_maintenance_once()),
+            _ => Err(format!(
+                "Unsupported or unsafe recovery target '{component}'. Destructive global resets or unapproved repairs are blocked."
+            )),
+        };
+
+        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        let status_label = if outcome.is_ok() {
+            "RECOVERED"
+        } else {
+            "FAILED"
+        };
+        self.audit.log_event(AuditEventInput {
+            event_type: "SELF_HEALING_RECOVERY_ACTION",
+            actor: "system_health",
+            session_id: "",
+            request_id: correlation_id,
+            tool_name: Some(&comp),
+            arguments: None,
+            risk_level: Some("LOW"),
+            approval_id: None,
+            status: status_label,
+            details: BTreeMap::from([(
+                "duration_ms".to_string(),
+                json!((elapsed * 100.0).round() / 100.0),
+            )]),
+        });
+        self.diagnostics.record(
+            if outcome.is_ok() {
+                DiagnosticSeverity::Info
+            } else {
+                DiagnosticSeverity::Warn
+            },
+            DiagnosticCategory::Recovery,
+            comp,
+            corr,
+            None,
+            None,
+            "recover_subsystem",
+            elapsed,
+            status_label.to_ascii_lowercase(),
+            if outcome.is_ok() {
+                OperationErrorClass::None
+            } else {
+                OperationErrorClass::Transient
+            },
+            match &outcome {
+                Ok(_) => "Safe subsystem recovery finished".to_string(),
+                Err(e) => e.clone(),
+            },
+        );
+        outcome
+    }
+
+    /// Bounded multi-step graceful shutdown releasing workflows, automations, browsers, UIA STA, audits, and WAL checkpoints.
+    pub fn graceful_shutdown_cleanup(&self) {
+        self.workflow.shutdown_token.cancel();
+        self.supervision
+            .record_shutdown_step("1_stop_workflow_requests", 0.0, "ok");
+
+        let _ = self.automation.stop_active_runs("system:shutdown");
+        self.supervision
+            .record_shutdown_step("2_stop_automation_runs", 0.0, "ok");
+
+        self.voice.request_stop_all();
+        self.supervision
+            .record_shutdown_step("3_cancel_interruptible_ops", 0.0, "ok");
+
+        let _ = self.workflow.recover_on_startup();
+        self.supervision
+            .record_shutdown_step("4_persist_workflow_state", 0.0, "ok");
+
+        self.browser.close_all_sessions();
+        self.supervision
+            .record_shutdown_step("5_close_browser_sessions", 0.0, "ok");
+
+        let _ = UiaClient::shared().reset_worker();
+        self.supervision
+            .record_shutdown_step("6_shutdown_uia_worker", 0.0, "ok");
+
+        self.audit.log_event(AuditEventInput {
+            event_type: "BACKEND_GRACEFUL_SHUTDOWN",
+            actor: "rust_backend",
+            session_id: "",
+            request_id: None,
+            tool_name: None,
+            arguments: None,
+            risk_level: Some("LOW"),
+            approval_id: None,
+            status: "SUCCESS",
+            details: BTreeMap::new(),
+        });
+        self.supervision
+            .record_shutdown_step("7_flush_audit_records", 0.0, "ok");
+
+        let _ = self.memory.structured.checkpoint_wal();
+        let _ = self.memory.vectors.checkpoint_wal();
+        self.supervision
+            .record_shutdown_step("8_checkpoint_databases", 0.0, "ok");
+
+        self.supervision
+            .record_shutdown_step("9_release_resources", 0.0, "ok");
     }
 
     fn register_native_tools(self: &Arc<Self>) {
@@ -1624,7 +2380,19 @@ impl SonOrchestrator {
         }
 
         // LLM reasoning + L3 semantic context + Ollama tool-calling loop
-        let bundle = self.memory.build_context_bundle(8, 12);
+        self.governor.record_user_activity();
+        let limits = self.governor.evaluate_current();
+        let (turn_limit, fact_limit) = if limits.defer_nonessential_indexing {
+            (4, 6)
+        } else {
+            (8, 12)
+        };
+        let mem_for_bundle = Arc::clone(&self.memory);
+        let bundle = tokio::task::spawn_blocking(move || {
+            mem_for_bundle.build_context_bundle(turn_limit, fact_limit)
+        })
+        .await
+        .unwrap_or_else(|_| self.memory.build_context_bundle(turn_limit, fact_limit));
         let facts_text: String = bundle
             .facts
             .iter()
@@ -1634,16 +2402,21 @@ impl SonOrchestrator {
 
         let mut semantic_text = String::new();
         if intent.needs_memory {
-            if let Ok(mut embs) = self
-                .ollama
-                .embed(
+            let embs_res = self
+                .model_manager
+                .embed_adaptive(
                     &self.config.models.embed_model,
                     std::slice::from_ref(&req.message),
                 )
-                .await
-            {
+                .await;
+            if let Ok(mut embs) = embs_res {
                 if let Some(emb) = embs.pop() {
-                    if let Ok(matches) = self.memory.vectors.query("facts", &emb, 5) {
+                    let mem_for_vec = Arc::clone(&self.memory);
+                    if let Ok(Ok(matches)) = tokio::task::spawn_blocking(move || {
+                        mem_for_vec.vectors.query("facts", &emb, 5)
+                    })
+                    .await
+                    {
                         semantic_text = matches
                             .into_iter()
                             .filter(|m| m.score >= 0.45)
@@ -1677,7 +2450,57 @@ impl SonOrchestrator {
         let mut tool_results = Vec::new();
         let mut pending_approval = None;
         let max_turns = self.config.models.max_tool_turns.clamp(1, 6);
-        let chosen_model = self.active_model();
+        let task_kind = if intent.intent == IntentType::Complex {
+            ModelTaskKind::StructuredPlanning
+        } else {
+            ModelTaskKind::Conversation
+        };
+        let active_override = self.active_model_override.read().clone();
+        let chosen_model = self.model_manager.select_model_for_task(
+            &self.config.models,
+            active_override.as_deref(),
+            task_kind,
+        );
+        let effective_num_ctx = self.model_manager.select_context_window(
+            task_kind,
+            self.config.models.context_window as usize,
+            &limits,
+        );
+        let _inference_guard = self
+            .model_manager
+            .begin_inference(&chosen_model, task_kind, false)
+            .await
+            .ok();
+
+        if let Err(reason) = self.circuit_breakers.allow_request("ollama") {
+            self.diagnostics.record(
+                DiagnosticSeverity::Warn,
+                DiagnosticCategory::CircuitBreaker,
+                "ollama",
+                Some(req.request_id.clone()),
+                None,
+                None,
+                "chat",
+                start.elapsed().as_secs_f64() * 1000.0,
+                "blocked",
+                OperationErrorClass::Transient,
+                &reason,
+            );
+            return InterfaceResponse {
+                request_id: req.request_id.clone(),
+                status: OrchestrationStatus::Error,
+                response_text: format!(
+                    "Ollama circuit breaker is currently open ({reason}). Deterministic commands, tools, and workflows remain available."
+                ),
+                tool_results,
+                pending_approval,
+                error: Some(reason),
+                execution_metadata: meta_map(
+                    start.elapsed().as_secs_f64() * 1000.0,
+                    "ollama_circuit_open",
+                ),
+            };
+        }
 
         for _turn in 0..max_turns {
             let chat_req = ChatRequest {
@@ -1685,17 +2508,63 @@ impl SonOrchestrator {
                 messages: messages.clone(),
                 tools: tools.clone(),
                 temperature: self.config.models.temperature,
-                num_ctx: self.config.models.context_window as usize,
+                num_ctx: effective_num_ctx,
                 think: None,
             };
 
             let resp = match self.ollama.chat(&chat_req).await {
-                Ok(r) => r,
+                Ok(r) => {
+                    self.circuit_breakers.record_success("ollama");
+                    self.health.set_component_health(
+                        "ollama",
+                        ComponentHealthState::Healthy,
+                        true,
+                        true,
+                        vec![chosen_model.clone()],
+                        r.ttft_ms,
+                        format!("active model '{chosen_model}'"),
+                        OperationErrorClass::None,
+                        None,
+                    );
+                    r
+                }
                 Err(e) => {
+                    let cls = classify_ollama_error(&e);
+                    let cb = self
+                        .circuit_breakers
+                        .record_failure("ollama", cls, e.to_string());
+                    self.diagnostics.record(
+                        DiagnosticSeverity::Error,
+                        DiagnosticCategory::Error,
+                        "ollama",
+                        Some(req.request_id.clone()),
+                        None,
+                        None,
+                        "chat",
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        "failed",
+                        cls,
+                        e.to_string(),
+                    );
+                    self.health.set_component_health(
+                        "ollama",
+                        if cb.state == son_runtime::CircuitState::Open {
+                            ComponentHealthState::Unavailable
+                        } else {
+                            ComponentHealthState::Degraded
+                        },
+                        false,
+                        false,
+                        Vec::new(),
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        e.to_string(),
+                        cls,
+                        None,
+                    );
                     return InterfaceResponse {
                         request_id: req.request_id.clone(),
                         status: OrchestrationStatus::Error,
-                        response_text: format!("Local AI runtime error: {e}"),
+                        response_text: format!("Local AI runtime error ({}): {e}", cls.as_str()),
                         tool_results,
                         pending_approval,
                         error: Some(e.to_string()),

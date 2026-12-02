@@ -48,6 +48,137 @@ pub enum SecurityLevel {
     Critical,
 }
 
+/// Adaptive runtime operating profile balancing responsiveness, battery, and resource headroom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    #[default]
+    Auto,
+    Balanced,
+    Performance,
+    BatterySaver,
+}
+
+impl RuntimeMode {
+    pub fn from_str_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "auto" => Some(Self::Auto),
+            "balanced" => Some(Self::Balanced),
+            "performance" => Some(Self::Performance),
+            "battery_saver" | "batterysaver" | "battery" => Some(Self::BatterySaver),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+            Self::BatterySaver => "battery_saver",
+        }
+    }
+}
+
+/// CPU / RAM / VRAM utilization thresholds triggering progressive resource pressure throttling.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ResourcePressureThresholds {
+    pub elevated_cpu_percent: f32,
+    pub high_cpu_percent: f32,
+    pub critical_cpu_percent: f32,
+    pub elevated_ram_percent: f64,
+    pub high_ram_percent: f64,
+    pub critical_ram_percent: f64,
+    pub elevated_vram_percent: f64,
+    pub high_vram_percent: f64,
+    pub critical_vram_percent: f64,
+}
+
+impl Default for ResourcePressureThresholds {
+    fn default() -> Self {
+        Self {
+            elevated_cpu_percent: 70.0,
+            high_cpu_percent: 85.0,
+            critical_cpu_percent: 95.0,
+            elevated_ram_percent: 75.0,
+            high_ram_percent: 85.0,
+            critical_ram_percent: 92.0,
+            elevated_vram_percent: 75.0,
+            high_vram_percent: 85.0,
+            critical_vram_percent: 93.0,
+        }
+    }
+}
+
+/// Model residency preference on local GPU VRAM (bounded by hardware 95% ceiling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelResidencyPolicy {
+    UnloadAfterUse,
+    #[default]
+    SingleResidentPreferred,
+    KeepWarm,
+}
+
+/// Idle maintenance controls triggered only after configured foreground inactivity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct IdleMaintenancePolicy {
+    pub checkpoint_wal_on_idle: bool,
+    pub idle_threshold_secs: u64,
+    pub prune_expired_screenshots: bool,
+}
+
+impl Default for IdleMaintenancePolicy {
+    fn default() -> Self {
+        Self {
+            checkpoint_wal_on_idle: true,
+            idle_threshold_secs: 120,
+            prune_expired_screenshots: true,
+        }
+    }
+}
+
+/// Central adaptive efficiency configuration tailored for Ryzen 7 7840HS + RTX 4060 8GB + 16GB RAM.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PerformancePolicyConfig {
+    pub runtime_mode: RuntimeMode,
+    pub max_concurrent_workflows: usize,
+    pub max_concurrent_inference: usize,
+    pub max_concurrent_browser_sessions: usize,
+    pub max_background_tasks: usize,
+    pub max_embedding_batch_size: usize,
+    pub max_memory_cache_bytes: usize,
+    pub max_retained_screenshots: usize,
+    pub background_polling_interval_ms: u64,
+    pub resource_pressure_thresholds: ResourcePressureThresholds,
+    pub model_residency_policy: ModelResidencyPolicy,
+    pub battery_aware_execution: bool,
+    pub idle_maintenance_policy: IdleMaintenancePolicy,
+}
+
+impl Default for PerformancePolicyConfig {
+    fn default() -> Self {
+        Self {
+            runtime_mode: RuntimeMode::Auto,
+            max_concurrent_workflows: 2,
+            max_concurrent_inference: 1,
+            max_concurrent_browser_sessions: 2,
+            max_background_tasks: 4,
+            max_embedding_batch_size: 16,
+            max_memory_cache_bytes: 64 * 1024 * 1024,
+            max_retained_screenshots: 8,
+            background_polling_interval_ms: 5_000,
+            resource_pressure_thresholds: ResourcePressureThresholds::default(),
+            model_residency_policy: ModelResidencyPolicy::SingleResidentPreferred,
+            battery_aware_execution: true,
+            idle_maintenance_policy: IdleMaintenancePolicy::default(),
+        }
+    }
+}
+
 /// Authoritative backend engine selector for staged cutover & rollback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -308,6 +439,7 @@ struct TomlFileSchema {
     pub voice: VoiceConfig,
     pub vision: VisionConfig,
     pub runtime: RuntimeSettings,
+    pub performance: PerformancePolicyConfig,
     pub migration: MigrationFlags,
     pub secret_refs: BTreeMap<String, String>,
 }
@@ -319,6 +451,8 @@ struct AppSettingsJson {
     default_model: Option<String>,
     #[serde(rename = "OllamaHost")]
     ollama_host: Option<String>,
+    #[serde(rename = "RuntimeMode")]
+    runtime_mode: Option<String>,
 }
 
 /// Master strongly typed application configuration for SON V3.
@@ -330,6 +464,7 @@ pub struct SonConfig {
     pub voice: VoiceConfig,
     pub vision: VisionConfig,
     pub runtime: RuntimeSettings,
+    pub performance: PerformancePolicyConfig,
     pub migration: MigrationFlags,
     pub secret_refs: BTreeMap<String, SecretRef>,
 }
@@ -380,6 +515,13 @@ impl SonConfig {
                     if let Some(host) = app_settings.ollama_host.filter(|s| !s.trim().is_empty()) {
                         schema.models.ollama_host = host;
                     }
+                    if let Some(mode_raw) = app_settings
+                        .runtime_mode
+                        .as_deref()
+                        .and_then(RuntimeMode::from_str_lossy)
+                    {
+                        schema.performance.runtime_mode = mode_raw;
+                    }
                 }
             }
         }
@@ -401,6 +543,7 @@ impl SonConfig {
             voice: schema.voice,
             vision: schema.vision,
             runtime: schema.runtime,
+            performance: schema.performance,
             migration: schema.migration,
             secret_refs,
         };
@@ -460,6 +603,69 @@ impl SonConfig {
             return Err(ConfigError::Validation {
                 field: "runtime.max_ipc_message_bytes",
                 message: "must be between 1 byte and 32 MiB".to_string(),
+            });
+        }
+        if !(1..=8).contains(&self.performance.max_concurrent_workflows) {
+            return Err(ConfigError::Validation {
+                field: "performance.max_concurrent_workflows",
+                message: "must be in 1..=8".to_string(),
+            });
+        }
+        if !(1..=4).contains(&self.performance.max_concurrent_inference) {
+            return Err(ConfigError::Validation {
+                field: "performance.max_concurrent_inference",
+                message: "must be in 1..=4".to_string(),
+            });
+        }
+        if !(1..=4).contains(&self.performance.max_concurrent_browser_sessions) {
+            return Err(ConfigError::Validation {
+                field: "performance.max_concurrent_browser_sessions",
+                message: "must be in 1..=4".to_string(),
+            });
+        }
+        if !(1..=16).contains(&self.performance.max_background_tasks) {
+            return Err(ConfigError::Validation {
+                field: "performance.max_background_tasks",
+                message: "must be in 1..=16".to_string(),
+            });
+        }
+        if !(1..=64).contains(&self.performance.max_embedding_batch_size) {
+            return Err(ConfigError::Validation {
+                field: "performance.max_embedding_batch_size",
+                message: "must be in 1..=64".to_string(),
+            });
+        }
+        if !(4 * 1024 * 1024..=1024 * 1024 * 1024)
+            .contains(&self.performance.max_memory_cache_bytes)
+        {
+            return Err(ConfigError::Validation {
+                field: "performance.max_memory_cache_bytes",
+                message: "must be between 4 MiB and 1024 MiB".to_string(),
+            });
+        }
+        if !(1..=32).contains(&self.performance.max_retained_screenshots) {
+            return Err(ConfigError::Validation {
+                field: "performance.max_retained_screenshots",
+                message: "must be in 1..=32".to_string(),
+            });
+        }
+        if !(500..=120_000).contains(&self.performance.background_polling_interval_ms) {
+            return Err(ConfigError::Validation {
+                field: "performance.background_polling_interval_ms",
+                message: "must be in 500..=120000 ms".to_string(),
+            });
+        }
+        let t = &self.performance.resource_pressure_thresholds;
+        if !(t.elevated_ram_percent < t.high_ram_percent
+            && t.high_ram_percent < t.critical_ram_percent
+            && t.elevated_vram_percent < t.high_vram_percent
+            && t.high_vram_percent < t.critical_vram_percent
+            && t.elevated_cpu_percent < t.high_cpu_percent
+            && t.high_cpu_percent < t.critical_cpu_percent)
+        {
+            return Err(ConfigError::Validation {
+                field: "performance.resource_pressure_thresholds",
+                message: "thresholds must satisfy elevated < high < critical".to_string(),
             });
         }
         Ok(())
@@ -531,6 +737,11 @@ fn apply_env_overrides(schema: &mut TomlFileSchema) {
             "python" => schema.runtime.backend_engine = BackendEngine::Python,
             "rust" => schema.runtime.backend_engine = BackendEngine::Rust,
             _ => {}
+        }
+    }
+    if let Ok(v) = env::var("SON_RUNTIME_MODE") {
+        if let Some(mode) = RuntimeMode::from_str_lossy(&v) {
+            schema.performance.runtime_mode = mode;
         }
     }
 }

@@ -17,6 +17,8 @@ namespace SON.Desktop.ViewModels
     {
         private readonly IIpcClient _ipcClient;
         private CancellationTokenSource? _pollCts;
+        private string? _lastEventWorkflowId;
+        private long _lastEventSeq;
 
         [ObservableProperty]
         private string objectiveInput = string.Empty;
@@ -264,14 +266,15 @@ namespace SON.Desktop.ViewModels
             var id = SelectedDetail?.Workflow.WorkflowId;
             if (string.IsNullOrEmpty(id)) return;
             var detail = await _ipcClient.GetWorkflowAsync(id, ct);
-            var events = await _ipcClient.GetWorkflowEventsAsync(id, 0, ct);
+            long sinceSeq = string.Equals(_lastEventWorkflowId, id, StringComparison.Ordinal) ? _lastEventSeq : 0;
+            var events = await _ipcClient.GetWorkflowEventsAsync(id, sinceSeq, ct);
             if (detail != null)
             {
-                ApplyDetailOnUi(detail, events);
+                ApplyDetailOnUi(detail, events, appendEvents: sinceSeq > 0);
             }
         }
 
-        private void ApplyDetailOnUi(WorkflowDetailDto detail, List<WorkflowEventDto>? events)
+        private void ApplyDetailOnUi(WorkflowDetailDto detail, List<WorkflowEventDto>? events, bool appendEvents = false)
         {
             RunOnUi(() =>
             {
@@ -294,11 +297,19 @@ namespace SON.Desktop.ViewModels
 
                 if (events != null)
                 {
-                    SelectedEvents.Clear();
+                    if (!appendEvents || !string.Equals(_lastEventWorkflowId, detail.Workflow.WorkflowId, StringComparison.Ordinal))
+                    {
+                        SelectedEvents.Clear();
+                    }
                     foreach (var ev in events)
                     {
                         SelectedEvents.Add(ev);
+                        if (ev.Seq > _lastEventSeq)
+                        {
+                            _lastEventSeq = ev.Seq;
+                        }
                     }
+                    _lastEventWorkflowId = detail.Workflow.WorkflowId;
                 }
 
                 InspectedStep = !string.IsNullOrEmpty(inspectedId)

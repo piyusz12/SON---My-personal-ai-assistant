@@ -181,9 +181,11 @@ See [WINDOWS_INSTALLATION_GUIDE.md](file:///C:/AI/SON/docs/WINDOWS_INSTALLATION_
 
 ---
 
-## 19. SON V4.1 & V4.2 Evolution Addendum
+## 19. SON V4.1, V4.2, V4.4 & V4.5 Evolution Addendum
 
 - **SON V4.1 Browser & Computer Use:** See [SON_V4_1_COMPUTER_USE_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_1_COMPUTER_USE_ARCHITECTURE.md) and [COMPUTER_USE_TEST_REPORT.md](file:///C:/AI/SON/docs/COMPUTER_USE_TEST_REPORT.md).
-- **SON V4.2 Background Agent & Scheduler:** See [SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md) and [AUTOMATION_TEST_REPORT.md](file:///C:/AI/SON/docs/AUTOMATION_TEST_REPORT.md) (`96/96` Rust workspace tests and `23/23` .NET 8 tests passing cleanly).
+- **SON V4.2 Background Agent & Scheduler:** See [SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md) and [AUTOMATION_TEST_REPORT.md](file:///C:/AI/SON/docs/AUTOMATION_TEST_REPORT.md).
+- **SON V4.4 Adaptive Runtime & Resource Management:** See [V4_4_ADAPTIVE_RESOURCE_GOVERNOR.md](file:///C:/AI/SON/docs/V4_4_ADAPTIVE_RESOURCE_GOVERNOR.md), [V4_4_MODEL_RESOURCE_MANAGEMENT.md](file:///C:/AI/SON/docs/V4_4_MODEL_RESOURCE_MANAGEMENT.md), and [V4_4_BENCHMARK_RESULTS.md](file:///C:/AI/SON/docs/V4_4_BENCHMARK_RESULTS.md).
+- **SON V4.5 Self-Healing Runtime & Observability:** See [V4_5_RELIABILITY_ARCHITECTURE.md](file:///C:/AI/SON/docs/V4_5_RELIABILITY_ARCHITECTURE.md), [V4_5_FAILURE_INJECTION_TESTS.md](file:///C:/AI/SON/docs/V4_5_FAILURE_INJECTION_TESTS.md), [V4_5_SOAK_TEST_REPORT.md](file:///C:/AI/SON/docs/V4_5_SOAK_TEST_REPORT.md), and [V4_5_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/V4_5_KNOWN_LIMITATIONS.md) (`109/109` Rust workspace tests and `26/26` .NET 8 Release tests passing cleanly with zero warnings).
 
 

@@ -5,9 +5,10 @@ pub mod tts;
 pub mod vad;
 
 pub use audio::{
-    encode_wav_pcm16_mono, list_audio_devices, play_pcm_i16_interruptible,
-    play_pcm_i16_interruptible_on_device, record_utterance_pcm_i16,
-    record_utterance_pcm_i16_on_device, AudioDeviceSummary, AudioError,
+    encode_wav_pcm16_mono, invalidate_audio_device_cache, list_audio_devices,
+    play_pcm_i16_interruptible, play_pcm_i16_interruptible_on_device, record_utterance_pcm_i16,
+    record_utterance_pcm_i16_on_device, recover_audio_devices, AudioDeviceSummary, AudioError,
+    AudioRecoveryReport,
 };
 pub use manager::{VoiceConfig, VoiceManager, VoiceState, VoiceTurnResult};
 pub use stt::{

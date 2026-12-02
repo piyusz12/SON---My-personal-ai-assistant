@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -14,6 +15,8 @@ use tokio::sync::mpsc;
 const RETRY_DELAYS_MS: &[u64] = &[500, 1000, 2000];
 const HEALTH_CACHE_TTL_SECS: f64 = 30.0;
 const EMBED_CACHE_CAPACITY: usize = 1024;
+const MAX_CACHED_EMBED_TEXT_BYTES: usize = 256 * 1024;
+const EMBED_API_VERSION: &str = "api/embed/v1";
 
 #[derive(Debug, Error)]
 pub enum OllamaError {
@@ -132,16 +135,42 @@ pub struct VisionProbeResult {
     pub rejected_models: Vec<RejectedModel>,
 }
 
-type EmbedCacheKey = (String, [u8; 32]);
-type EmbedCache = Mutex<LruCache<EmbedCacheKey, Vec<f32>>>;
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EmbedCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub inflight_coalesced: u64,
+    pub invalidations: u64,
+    pub entries: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EmbedCacheKey {
+    model: String,
+    revision: String,
+    api_version: &'static str,
+    normalize: bool,
+    text_hash: [u8; 32],
+}
+
+type InflightSender = tokio::sync::watch::Sender<Option<Result<Vec<f32>, String>>>;
+type InflightReceiver = tokio::sync::watch::Receiver<Option<Result<Vec<f32>, String>>>;
+
+struct EmbedCacheState {
+    lru: LruCache<EmbedCacheKey, Vec<f32>>,
+    stats: EmbedCacheStats,
+}
 
 /// Resilient async Ollama REST client with exponential backoff, TTFT measurement,
-/// tool-calling, NDJSON streaming, vision inputs, and cached embedding generation.
+/// tool-calling, NDJSON streaming, vision inputs, and stampede-safe cached embeddings.
 pub struct OllamaClient {
     base_url: String,
     http: Client,
     health_cache: Mutex<Option<(Instant, bool)>>,
-    embed_cache: EmbedCache,
+    model_revisions: Mutex<HashMap<String, String>>,
+    embed_cache: Mutex<EmbedCacheState>,
+    inflight_embeds: Mutex<HashMap<EmbedCacheKey, Arc<InflightSender>>>,
 }
 
 impl std::fmt::Debug for OllamaClient {
@@ -156,6 +185,7 @@ impl OllamaClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let clean = base_url.into().trim_end_matches('/').to_string();
         let http = Client::builder()
+            .connect_timeout(Duration::from_millis(600))
             .timeout(Duration::from_secs(120))
             .tcp_nodelay(true)
             .pool_max_idle_per_host(8)
@@ -167,8 +197,33 @@ impl OllamaClient {
             base_url: clean,
             http,
             health_cache: Mutex::new(None),
-            embed_cache: Mutex::new(LruCache::new(cap)),
+            model_revisions: Mutex::new(HashMap::new()),
+            embed_cache: Mutex::new(EmbedCacheState {
+                lru: LruCache::new(cap),
+                stats: EmbedCacheStats::default(),
+            }),
+            inflight_embeds: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_model_revision(&self, model: &str, revision: impl Into<String>) {
+        self.model_revisions
+            .lock()
+            .insert(model.to_string(), revision.into());
+    }
+
+    pub fn invalidate_embed_cache(&self) {
+        let mut guard = self.embed_cache.lock();
+        guard.lru.clear();
+        guard.stats.entries = 0;
+        guard.stats.invalidations += 1;
+    }
+
+    pub fn embed_cache_stats(&self) -> EmbedCacheStats {
+        let guard = self.embed_cache.lock();
+        let mut stats = guard.stats.clone();
+        stats.entries = guard.lru.len();
+        stats
     }
 
     pub async fn is_healthy(&self) -> bool {
@@ -183,7 +238,7 @@ impl OllamaClient {
         let ok = self
             .http
             .get(format!("{}/api/tags", self.base_url))
-            .timeout(Duration::from_secs(3))
+            .timeout(Duration::from_millis(900))
             .send()
             .await
             .is_ok_and(|r| r.status().is_success());
@@ -331,73 +386,182 @@ impl OllamaClient {
             return Ok(Vec::new());
         }
 
+        let revision = self
+            .model_revisions
+            .lock()
+            .get(model)
+            .cloned()
+            .unwrap_or_default();
+
         let mut results: Vec<Option<Vec<f32>>> = vec![None; inputs.len()];
-        let mut unique_misses: HashMap<[u8; 32], usize> = HashMap::new();
-        let mut missed_texts: Vec<String> = Vec::new();
-        let mut missed_hashes: Vec<[u8; 32]> = Vec::new();
-        let mut miss_target_slots: Vec<Vec<usize>> = Vec::new();
+        let mut unique_misses: HashMap<EmbedCacheKey, usize> = HashMap::new();
+        let mut leader_keys: Vec<EmbedCacheKey> = Vec::new();
+        let mut leader_texts: Vec<String> = Vec::new();
+        let mut leader_slots: Vec<Vec<usize>> = Vec::new();
+        let mut leader_senders: Vec<Arc<InflightSender>> = Vec::new();
+        let mut follower_waits: Vec<(Vec<usize>, InflightReceiver)> = Vec::new();
 
         {
-            let mut cache = self.embed_cache.lock();
+            let mut cache_state = self.embed_cache.lock();
+            let mut inflight = self.inflight_embeds.lock();
             for (idx, text) in inputs.iter().enumerate() {
-                let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-                // Lookup using temporary key? `lru` expects `&K`, avoid allocating `model` on hit if possible:
-                // Fast check for non-empty model string using tuple lookup.
-                let key = (model.to_string(), hash);
-                if let Some(cached) = cache.get(&key) {
-                    results[idx] = Some(cached.clone());
-                } else if let Some(&miss_idx) = unique_misses.get(&hash) {
-                    miss_target_slots[miss_idx].push(idx);
+                let text_hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+                let key = EmbedCacheKey {
+                    model: model.to_string(),
+                    revision: revision.clone(),
+                    api_version: EMBED_API_VERSION,
+                    normalize: false,
+                    text_hash,
+                };
+                if let Some(cached) = cache_state.lru.get(&key) {
+                    let vec_clone = cached.clone();
+                    cache_state.stats.hits += 1;
+                    results[idx] = Some(vec_clone);
+                } else if let Some(&leader_idx) = unique_misses.get(&key) {
+                    leader_slots[leader_idx].push(idx);
+                } else if let Some(tx) = inflight.get(&key) {
+                    cache_state.stats.inflight_coalesced += 1;
+                    follower_waits.push((vec![idx], tx.subscribe()));
                 } else {
-                    let miss_idx = missed_texts.len();
-                    unique_misses.insert(hash, miss_idx);
-                    missed_texts.push(text.clone());
-                    missed_hashes.push(hash);
-                    miss_target_slots.push(vec![idx]);
+                    cache_state.stats.misses += 1;
+                    let (tx, _rx) = tokio::sync::watch::channel(None);
+                    let tx_arc = Arc::new(tx);
+                    inflight.insert(key.clone(), Arc::clone(&tx_arc));
+                    let miss_idx = leader_texts.len();
+                    unique_misses.insert(key.clone(), miss_idx);
+                    leader_keys.push(key);
+                    leader_texts.push(text.clone());
+                    leader_slots.push(vec![idx]);
+                    leader_senders.push(tx_arc);
                 }
             }
         }
 
-        if missed_texts.is_empty() {
-            return Ok(results.into_iter().map(Option::unwrap_or_default).collect());
+        // Guard ensures inflight entries are cleaned up and followers notified on any early error/drop.
+        struct InflightCleanup<'a> {
+            client: &'a OllamaClient,
+            keys: Vec<EmbedCacheKey>,
+            senders: Vec<Arc<InflightSender>>,
+            finished: bool,
         }
-
-        let payload = json!({
-            "model": model,
-            "input": missed_texts,
-        });
-        let body = self.post_json_with_retry("/api/embed", &payload).await?;
-        let arr = body
-            .get("embeddings")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| OllamaError::ApiError(500, "Missing embeddings array".to_string()))?;
-
-        let mut fetched = Vec::with_capacity(arr.len());
-        for vec_val in arr {
-            let floats: Vec<f32> = vec_val
-                .as_array()
-                .map(|elems| {
-                    elems
-                        .iter()
-                        .filter_map(|n| n.as_f64().map(|f| f as f32))
-                        .collect()
-                })
-                .unwrap_or_default();
-            fetched.push(floats);
-        }
-
-        {
-            let mut cache = self.embed_cache.lock();
-            for ((hash, slots), vec) in missed_hashes
-                .into_iter()
-                .zip(miss_target_slots)
-                .zip(fetched)
-            {
-                if !vec.is_empty() {
-                    cache.put((model.to_string(), hash), vec.clone());
+        impl Drop for InflightCleanup<'_> {
+            fn drop(&mut self) {
+                if !self.finished {
+                    let mut inflight = self.client.inflight_embeds.lock();
+                    for k in &self.keys {
+                        inflight.remove(k);
+                    }
+                    drop(inflight);
+                    for s in &self.senders {
+                        let _ = s.send(Some(Err("Embedding leader interrupted".to_string())));
+                    }
                 }
-                for slot in slots {
-                    results[slot] = Some(vec.clone());
+            }
+        }
+
+        if !leader_texts.is_empty() {
+            let mut guard = InflightCleanup {
+                client: self,
+                keys: leader_keys.clone(),
+                senders: leader_senders.clone(),
+                finished: false,
+            };
+
+            let payload = json!({
+                "model": model,
+                "input": leader_texts,
+            });
+            let resp_res = self.post_json_with_retry("/api/embed", &payload).await;
+            let body = match resp_res {
+                Ok(v) => v,
+                Err(e) => {
+                    let msg = e.to_string();
+                    self.inflight_embeds
+                        .lock()
+                        .retain(|k, _| !guard.keys.contains(k));
+                    for s in &guard.senders {
+                        let _ = s.send(Some(Err(msg.clone())));
+                    }
+                    guard.finished = true;
+                    return Err(e);
+                }
+            };
+
+            let arr = body
+                .get("embeddings")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| {
+                    OllamaError::ApiError(500, "Missing embeddings array".to_string())
+                })?;
+
+            let mut fetched = Vec::with_capacity(arr.len());
+            for vec_val in arr {
+                let floats: Vec<f32> = vec_val
+                    .as_array()
+                    .map(|elems| {
+                        elems
+                            .iter()
+                            .filter_map(|n| n.as_f64().map(|f| f as f32))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !floats.iter().all(|x| x.is_finite()) {
+                    let msg = "Malformed non-finite embedding value returned by Ollama";
+                    self.inflight_embeds
+                        .lock()
+                        .retain(|k, _| !guard.keys.contains(k));
+                    for s in &guard.senders {
+                        let _ = s.send(Some(Err(msg.to_string())));
+                    }
+                    guard.finished = true;
+                    return Err(OllamaError::ApiError(502, msg.to_string()));
+                }
+                fetched.push(floats);
+            }
+
+            {
+                let mut cache_state = self.embed_cache.lock();
+                let mut inflight = self.inflight_embeds.lock();
+                for (((key, text), slots), (tx, vec)) in guard
+                    .keys
+                    .iter()
+                    .zip(leader_texts.iter())
+                    .zip(leader_slots)
+                    .zip(guard.senders.iter().zip(fetched))
+                {
+                    inflight.remove(key);
+                    if !vec.is_empty() && text.len() <= MAX_CACHED_EMBED_TEXT_BYTES {
+                        if cache_state.lru.len() >= EMBED_CACHE_CAPACITY
+                            && !cache_state.lru.contains(key)
+                        {
+                            cache_state.stats.evictions += 1;
+                        }
+                        cache_state.lru.put(key.clone(), vec.clone());
+                        cache_state.stats.entries = cache_state.lru.len();
+                    }
+                    let _ = tx.send(Some(Ok(vec.clone())));
+                    for slot in slots {
+                        results[slot] = Some(vec.clone());
+                    }
+                }
+            }
+            guard.finished = true;
+        }
+
+        // Await any coalesced concurrent misses led by another task
+        for (slots, mut rx) in follower_waits {
+            loop {
+                if let Some(outcome) = rx.borrow().clone() {
+                    let vec = outcome.map_err(|msg| OllamaError::ApiError(502, msg))?;
+                    for slot in slots {
+                        results[slot] = Some(vec.clone());
+                    }
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    return Err(OllamaError::Unreachable(
+                        "Inflight embedding leader dropped".to_string(),
+                    ));
                 }
             }
         }
@@ -576,7 +740,15 @@ impl OllamaClient {
                     }
                 }
                 Err(e) => {
+                    let is_connect = e.is_connect();
                     last_err = OllamaError::Unreachable(e.to_string());
+                    // Connection refused on local loopback will not heal via millisecond retry backoff.
+                    if is_connect
+                        && (self.base_url.contains("127.0.0.1")
+                            || self.base_url.contains("localhost"))
+                    {
+                        return Err(last_err);
+                    }
                 }
             }
         }
@@ -606,12 +778,24 @@ mod tests {
 
         let text = "cached embedding test".to_string();
         let hash: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-        client
-            .embed_cache
-            .lock()
-            .put(("nomic".to_string(), hash), vec![0.25, 0.75]);
+        let key = EmbedCacheKey {
+            model: "nomic".to_string(),
+            revision: String::new(),
+            api_version: EMBED_API_VERSION,
+            normalize: false,
+            text_hash: hash,
+        };
+        client.embed_cache.lock().lru.put(key, vec![0.25, 0.75]);
 
         let out = client.embed("nomic", &[text.clone(), text]).await.unwrap();
         assert_eq!(out, vec![vec![0.25, 0.75], vec![0.25, 0.75]]);
+        assert_eq!(client.embed_cache_stats().hits, 2);
+
+        // Model revision switch invalidates reuse cleanly without returning stale vector.
+        client.set_model_revision("nomic", "sha256:new_rev");
+        assert!(client
+            .embed("nomic", &["uncached".to_string()])
+            .await
+            .is_err());
     }
 }

@@ -21,6 +21,7 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -128,6 +129,14 @@ struct SessionRuntime {
     options: LaunchSessionOptions,
     child: Mutex<Option<Child>>,
     screenshots: Mutex<Vec<PathBuf>>,
+    in_flight_non_idempotent: AtomicBool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BrowserRecoveryReport {
+    pub active_sessions: usize,
+    pub crashed_sessions: Vec<String>,
+    pub skipped_unsafe_recovery: Vec<String>,
 }
 
 /// Manages isolated Chromium CDP browser sessions, tabs, SSRF/network guardrails,
@@ -278,6 +287,7 @@ impl BrowserManager {
             options,
             child: Mutex::new(Some(child)),
             screenshots: Mutex::new(Vec::new()),
+            in_flight_non_idempotent: AtomicBool::new(false),
         });
 
         self.sessions.insert(session_id.clone(), runtime);
@@ -1190,20 +1200,71 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Recover cleanly if a browser process crashed by closing remnants and relaunching in an isolated session.
+    /// Recover cleanly if a browser process crashed ONLY when no non-idempotent form/transfer action is in flight.
     pub async fn recover_session(
         &self,
         session_id: &str,
     ) -> Result<BrowserSessionInfo, BrowserError> {
-        let opts = {
+        let (opts, unsafe_in_flight) = {
             let rt = self
                 .sessions
                 .get(session_id)
                 .ok_or_else(|| BrowserError::SessionNotFound(session_id.to_string()))?;
-            rt.options.clone()
+            (
+                rt.options.clone(),
+                rt.in_flight_non_idempotent.load(Ordering::Acquire),
+            )
         };
+        if unsafe_in_flight {
+            self.log_browser_audit(
+                "BROWSER_RECOVERY_BLOCKED_UNSAFE",
+                session_id,
+                None,
+                "HIGH",
+                "BLOCKED",
+                json!({ "reason": "non-idempotent action was in flight before crash" }),
+            );
+            return Err(BrowserError::ProcessCrashed(format!(
+                "Session '{session_id}' crashed during a non-idempotent action; manual confirmation required before retry"
+            )));
+        }
         let _ = self.close_session(session_id, false);
         self.launch_session(opts).await
+    }
+
+    pub fn set_non_idempotent_in_flight(&self, session_id: &str, active: bool) {
+        if let Some(rt) = self.sessions.get(session_id) {
+            rt.in_flight_non_idempotent.store(active, Ordering::Release);
+        }
+    }
+
+    pub fn reconcile_sessions(&self) -> BrowserRecoveryReport {
+        self.refresh_all_process_states();
+        let mut active_sessions = 0usize;
+        let mut crashed_sessions = Vec::new();
+        let mut skipped_unsafe_recovery = Vec::new();
+        for entry in self.sessions.iter() {
+            let info = entry.value().info.read().clone();
+            match info.state {
+                SessionState::Active => active_sessions += 1,
+                SessionState::Crashed => {
+                    crashed_sessions.push(info.session_id.clone());
+                    if entry
+                        .value()
+                        .in_flight_non_idempotent
+                        .load(Ordering::Acquire)
+                    {
+                        skipped_unsafe_recovery.push(info.session_id);
+                    }
+                }
+                SessionState::Closed => {}
+            }
+        }
+        BrowserRecoveryReport {
+            active_sessions,
+            crashed_sessions,
+            skipped_unsafe_recovery,
+        }
     }
 
     pub fn close_all_sessions(&self) {
@@ -1211,6 +1272,49 @@ impl BrowserManager {
         for id in ids {
             let _ = self.close_session(&id, true);
         }
+    }
+
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Prune stale PNG screenshots in `screenshots_dir` beyond `max_retained` to bound disk usage.
+    pub fn prune_idle_screenshots(&self, max_retained: usize) -> usize {
+        let cap = max_retained.max(1);
+        let Ok(entries) = fs::read_dir(&self.screenshots_dir) else {
+            return 0;
+        };
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                let is_png = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+                if !is_png || !path.is_file() {
+                    return None;
+                }
+                let modified = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((modified, path))
+            })
+            .collect();
+        if files.len() <= cap {
+            return 0;
+        }
+        files.sort_by_key(|a| a.0);
+        let to_remove = files.len().saturating_sub(cap);
+        let mut removed = 0usize;
+        for (_, path) in files.into_iter().take(to_remove) {
+            if fs::remove_file(path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn refresh_all_process_states(&self) {
