@@ -16,15 +16,23 @@ build/
 dist/
 *.egg-info/
 
+# Rust Build artifacts (keep Cargo.lock committed)
+target/
+**/*.rs.bk
+
 # Databases & Runtime Storage
 memory/*.db
 memory/*.sqlite3
 memory/*/*.bin
 memory/son_structured.db
 memory/*.jsonl
+memory/backups/
 chroma.sqlite3
 *.db
 *.sqlite3
+data/browser_profiles/
+data/downloads/
+data/captures/
 
 # .NET Build artifacts
 bin/

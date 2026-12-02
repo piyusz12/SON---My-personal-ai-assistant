@@ -16,10 +16,10 @@ namespace SON.Desktop.ViewModels
         private readonly IIpcClient _ipcClient;
 
         [ObservableProperty]
-        private string activeFilePath = @"C:\AI\SON\core\orchestrator.py";
+        private string activeFilePath = @"C:\AI\SON\crates\son-core\src\orchestrator.rs";
 
         [ObservableProperty]
-        private string activeFileName = "orchestrator.py";
+        private string activeFileName = "orchestrator.rs";
 
         [ObservableProperty]
         private string codeSnippet = string.Empty;
@@ -31,7 +31,7 @@ namespace SON.Desktop.ViewModels
         private bool isProcessingAi = false;
 
         [ObservableProperty]
-        private string terminalInput = "python -m pytest tests/test_v3_remediation_waves.py -q";
+        private string terminalInput = "git status --short";
 
         [ObservableProperty]
         private bool isRunningTerminal = false;
@@ -127,10 +127,10 @@ namespace SON.Desktop.ViewModels
                 }
 
                 // Explicit offline notice — zero fake simulation
-                AiSuggestion = $"Backend Offline: Could not reach Python orchestrator.\n" +
+                AiSuggestion = $"Backend Offline: Could not reach SON Rust orchestrator.\n" +
                               $"• File: {ActiveFilePath}\n" +
                               $"• Action: {action}\n" +
-                              $"• Connect the SON backend service to enable local LLM code assistance.";
+                              $"• Connect the SON Rust backend service to enable local LLM code assistance.";
                 StatusMessage = "Backend disconnected.";
             }
             catch (Exception ex)
@@ -150,58 +150,27 @@ namespace SON.Desktop.ViewModels
 
             string cmd = TerminalInput.Trim();
             IsRunningTerminal = true;
-            StatusMessage = $"Executing: {cmd}...";
+            StatusMessage = $"Executing via Rust IPC: {cmd}...";
             TerminalLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] > {cmd}");
 
             var sw = Stopwatch.StartNew();
 
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    WorkingDirectory = @"C:\AI\SON",
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                psi.ArgumentList.Add("-NoProfile");
-                psi.ArgumentList.Add("-NonInteractive");
-                psi.ArgumentList.Add("-ExecutionPolicy");
-                psi.ArgumentList.Add("RemoteSigned");
-                psi.ArgumentList.Add("-Command");
-                psi.ArgumentList.Add(cmd);
-
-                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(45));
-                using var proc = new Process { StartInfo = psi };
-                proc.Start();
-
-                var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-                var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-                await proc.WaitForExitAsync(cts.Token);
-
-                string stdout = await stdoutTask;
-                string stderr = await stderrTask;
-
+                var outcome = await _ipcClient.ExecuteTaskCommandAsync(cmd);
                 sw.Stop();
 
-                if (!string.IsNullOrWhiteSpace(stdout))
+                if (!string.IsNullOrWhiteSpace(outcome.Output))
                 {
-                    var lines = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    var lines = outcome.Output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                     foreach (var line in lines)
                     {
                         TerminalLogs.Insert(0, $"  {line}");
                     }
                 }
 
-                if (!string.IsNullOrWhiteSpace(stderr))
-                {
-                    TerminalLogs.Insert(0, $"[STDERR] {stderr.Trim()}");
-                }
-
-                TerminalLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] Command exited with code {proc.ExitCode} in {sw.ElapsedMilliseconds}ms");
-                StatusMessage = $"Command finished (code {proc.ExitCode}) in {sw.ElapsedMilliseconds}ms.";
+                TerminalLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] Command {(outcome.Success ? "succeeded" : "blocked/failed")} in {sw.ElapsedMilliseconds}ms");
+                StatusMessage = $"Command {(outcome.Success ? "finished" : "rejected")} in {sw.ElapsedMilliseconds}ms.";
             }
             catch (Exception ex)
             {

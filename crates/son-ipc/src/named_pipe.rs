@@ -1,0 +1,188 @@
+use crate::dispatcher::ProtocolDispatcher;
+use serde_json::json;
+use son_core::{IpcMessageEnvelope, IpcResponseEnvelope};
+use std::env;
+use std::sync::Arc;
+use thiserror::Error;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::windows::named_pipe::ServerOptions;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+
+const MAX_CONCURRENT_PIPE_CLIENTS: usize = 32;
+
+#[derive(Debug, Error)]
+pub enum NamedPipeError {
+    #[error("Named Pipe I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Serve `\\.\pipe\son_desktop_ipc` with 4-byte BE length-prefixed UTF-8 JSON framing,
+/// bounded concurrent connections (max 32), and strict per-connection handshake enforcement when `SON_IPC_TOKEN` is set.
+pub async fn serve_named_pipe(
+    pipe_name: String,
+    max_message_bytes: usize,
+    dispatcher: Arc<ProtocolDispatcher>,
+    shutdown: CancellationToken,
+) -> Result<(), NamedPipeError> {
+    let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_PIPE_CLIENTS));
+    let mut is_first = true;
+    loop {
+        let mut opts = ServerOptions::new();
+        if is_first {
+            opts.first_pipe_instance(true);
+            is_first = false;
+        }
+        let server = opts.create(&pipe_name)?;
+
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                tracing::info!(pipe = %pipe_name, "Named pipe server shutting down");
+                break;
+            }
+            conn_res = server.connect() => {
+                conn_res?;
+                let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
+                    tracing::warn!("Named pipe client rejected: concurrency ceiling reached");
+                    drop(server);
+                    continue;
+                };
+                let disp = Arc::clone(&dispatcher);
+                let token = shutdown.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    handle_pipe_client(server, max_message_bytes, disp, token).await;
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn handle_pipe_client(
+    mut stream: tokio::net::windows::named_pipe::NamedPipeServer,
+    max_message_bytes: usize,
+    dispatcher: Arc<ProtocolDispatcher>,
+    shutdown: CancellationToken,
+) {
+    let token_required = env::var("SON_IPC_TOKEN")
+        .map(|t| !t.is_empty())
+        .unwrap_or(false);
+    let mut authenticated = !token_required;
+
+    loop {
+        let mut len_buf = [0u8; 4];
+        let read_res = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            r = stream.read_exact(&mut len_buf) => r,
+        };
+        if read_res.is_err() {
+            break;
+        }
+
+        let frame_len = u32::from_be_bytes(len_buf) as usize;
+        if frame_len == 0 || frame_len > max_message_bytes {
+            tracing::warn!(frame_len, "Invalid IPC frame length rejected");
+            break;
+        }
+
+        let mut payload = vec![0u8; frame_len];
+        if stream.read_exact(&mut payload).await.is_err() {
+            break;
+        }
+
+        let resp_bytes = match serde_json::from_slice::<IpcMessageEnvelope>(&payload) {
+            Ok(env) => {
+                if !authenticated && env.action != "handshake" && env.action != "ping" {
+                    let mut err_resp = IpcResponseEnvelope::ok(
+                        &env.action,
+                        &env.request_id,
+                        json!({ "status": "UNAUTHORIZED", "message": "Named Pipe connection requires valid handshake." }),
+                    );
+                    err_resp.error = Some("Unauthorized: handshake required".to_string());
+                    serde_json::to_vec(&err_resp).unwrap_or_default()
+                } else {
+                    let resp = dispatcher.dispatch_envelope(env.clone()).await;
+                    if env.action == "handshake"
+                        && resp.payload.get("status").and_then(|v| v.as_str())
+                            == Some("AUTHENTICATED")
+                    {
+                        authenticated = true;
+                    }
+                    serde_json::to_vec(&resp).unwrap_or_default()
+                }
+            }
+            Err(e) => {
+                let mut err_resp =
+                    IpcResponseEnvelope::ok("error", "unknown", json!({ "status": "ERROR" }));
+                err_resp.error = Some(format!("Malformed IPC JSON: {e}"));
+                serde_json::to_vec(&err_resp).unwrap_or_default()
+            }
+        };
+
+        let resp_len = (resp_bytes.len() as u32).to_be_bytes();
+        if stream.write_all(&resp_len).await.is_err() {
+            break;
+        }
+        if stream.write_all(&resp_bytes).await.is_err() {
+            break;
+        }
+        if stream.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use son_config::SonConfig;
+    use son_core::{HostAgent, SonOrchestrator};
+    use son_runtime::EventBus;
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    #[tokio::test]
+    async fn roundtrips_length_prefixed_ping_over_windows_named_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(SonConfig::load_from_root(dir.path()).unwrap());
+        let events = Arc::new(EventBus::new(32));
+        let orch = SonOrchestrator::bootstrap(cfg, events).unwrap();
+        let disp = Arc::new(ProtocolDispatcher::new(Arc::new(HostAgent::new(orch))));
+
+        let test_pipe = format!(r"\\.\pipe\son_test_ipc_{}", std::process::id());
+        let token = CancellationToken::new();
+        let srv_token = token.clone();
+        let srv_pipe = test_pipe.clone();
+
+        let handle = tokio::spawn(async move {
+            let _ = serve_named_pipe(srv_pipe, 1024 * 1024, disp, srv_token).await;
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let mut client = ClientOptions::new().open(&test_pipe).unwrap();
+        let req = serde_json::to_vec(&json!({
+            "action": "ping",
+            "request_id": "req_ping_1",
+            "payload": {}
+        }))
+        .unwrap();
+        client
+            .write_all(&(req.len() as u32).to_be_bytes())
+            .await
+            .unwrap();
+        client.write_all(&req).await.unwrap();
+
+        let mut hdr = [0u8; 4];
+        client.read_exact(&mut hdr).await.unwrap();
+        let rlen = u32::from_be_bytes(hdr) as usize;
+        let mut rbuf = vec![0u8; rlen];
+        client.read_exact(&mut rbuf).await.unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&rbuf).unwrap();
+        assert_eq!(parsed["payload"]["status"], "PONG");
+        assert_eq!(parsed["payload"]["engine"], "rust");
+
+        token.cancel();
+        let _ = handle.await;
+    }
+}

@@ -1,0 +1,14 @@
+# SON V3 — Final Release Checklist
+
+- [x] **Code Hygiene & Safety:** `cargo fmt --all -- --check`, `cargo check --workspace`, and `cargo clippy --workspace --all-targets -- -D warnings` pass with `0` warnings; `#![forbid(unsafe_code)]` active outside `crates/son-windows`.
+- [x] **Zero First-Party Python Runtime:** `0` first-party `.py` files inside `crates/`, `apps/`, `tests/`, or `SON.Desktop/`.
+- [x] **Automated Regression Tests:** `68/68` Rust workspace tests (`16` crates + `11` suites in `tests/`) and `19/19` `.NET 8 Release` tests pass.
+- [x] **Self-Contained Release Staging Verified:** `dist\SON-V3-Release\` staged via [package-release.ps1](file:///C:/AI/SON/scripts/package-release.ps1) (`SON.Desktop.exe` = `284,160` bytes, `son-backend.exe` = `22,665,728` bytes, `0` `.pdb`/`.db`/`.env` leaks).
+- [x] **Inno Setup 6 Installer Compiled:** [SON.iss](file:///C:/AI/SON/installer/SON.iss) + [create-installer.ps1](file:///C:/AI/SON/scripts/create-installer.ps1) compiled `dist\SON-V3-Setup-x64.exe` (`57,061,956` bytes, SHA-256 `A6B75F1C314CE9886571483A5B7124D1549BD3A199085AB196EAAF85500007F1`, `ProductVersion 3.0.0`, `FileVersion 3.0.0.0`) with Inno Setup `6.7.3`.
+- [x] **Portable Distribution Verified Live:** `dist\SON-V3-Portable-x64.zip` (`82,326,632` bytes, SHA-256 `9A91B008D5CB1A95DBB0FDA59EA41488D8B68A440A0252FE4C7BDC9D6E0C4731`) extracted cleanly to temp, launched via `Launch-SON.ps1` and restarted via `Launch-SON.bat`, initialized `%LOCALAPPDATA%\SON-Portable`, left `%LOCALAPPDATA%\SON` untouched, enforced HTTP `401 UNAUTHORIZED` without token.
+- [x] **Backup, Restoration & Local Update Rollback Verified:** All 17 synthetic test cases passed (`backup-user-data.ps1`, `restore-user-data.ps1`, `apply-local-update.ps1`).
+- [x] **Manifest, Checksums, SBOM & Verification Passed:** `dist\release-manifest.json`, `dist\SHA256SUMS.txt` (`491` entries), `dist\THIRD_PARTY_NOTICES.txt`, `dist\sbom\` (`485` release inventory files + `Cargo.lock`) passed `scripts\verify-release.ps1 -RequireInstaller`.
+- [ ] **Clean-Machine Installer Lifecycle (Fresh Install / Upgrade / Repair / Uninstall):** **`NOT RUN`** — no Windows Sandbox, Hyper-V VM, or dedicated interactive test VM available on host (`IS_ADMIN=False`, `WindowsSandbox.exe=NOT_FOUND`, `HyperV_vmms=NOT_INSTALLED`). Must run manually on disposable VM before broad public release.
+- [ ] **Authenticode Code Signing:** Artifacts are currently **`NotSigned`** (no trusted code-signing certificate configured).
+- [ ] **Optional Local Assets (User Provisioned):** Hindi/Hinglish Whisper weights ([VOICE_SETUP.md](file:///C:/AI/SON/docs/VOICE_SETUP.md)), E2B cloud key ([SANDBOX_SETUP.md](file:///C:/AI/SON/docs/SANDBOX_SETUP.md)), external MCP servers ([MCP_SETUP.md](file:///C:/AI/SON/docs/MCP_SETUP.md)), and local Ollama models.
+- [ ] **GitHub Push / Release:** Held back intentionally until explicit user authorization.

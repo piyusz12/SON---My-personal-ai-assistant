@@ -321,6 +321,305 @@ namespace SON.Desktop.Services
             return null;
         }
 
+        public async Task<(bool Success, string Output)> ExecuteTaskCommandAsync(string command, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("task_execute", new { command = command }, cancellationToken);
+            return ExtractCommandOutcome(resp);
+        }
+
+        public async Task<(bool Success, string Output)> RunAutomationAsync(string automationId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("automation_run", new { id = automationId }, cancellationToken);
+            return ExtractCommandOutcome(resp);
+        }
+
+        public async Task<(bool Success, string Transcript, string Response)> VoiceListenAsync(int maxSeconds = 8, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_listen", new { max_secs = maxSeconds, auto_chat = true, speak_response = true }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+                string transcript = resp.Payload.TryGetProperty("transcript", out var tr) ? (tr.GetString() ?? string.Empty) : string.Empty;
+                string reply = string.Empty;
+                if (resp.Payload.TryGetProperty("chat", out var ch) && ch.ValueKind == JsonValueKind.Object && ch.TryGetProperty("response_text", out var rt))
+                {
+                    reply = rt.GetString() ?? string.Empty;
+                }
+                return (ok, transcript, reply);
+            }
+            return (false, string.Empty, resp?.Error ?? "Voice request failed.");
+        }
+
+        public async Task<bool> VoiceStopAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_stop", new { }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+        }
+
+        public async Task<bool> SetActiveModelAsync(string modelName, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("model_set", new { model = modelName }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+        }
+
+        public async Task<(bool Enabled, string PrivacyMode, int DeviceCount)> GetCameraStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("camera_status", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                bool enabled = resp.Payload.TryGetProperty("camera_enabled", out var en) && en.GetBoolean();
+                string mode = resp.Payload.TryGetProperty("privacy_mode", out var pm) ? (pm.GetString() ?? "Disabled") : "Disabled";
+                int count = resp.Payload.TryGetProperty("device_count", out var dc) ? dc.GetInt32() : 0;
+                return (enabled, mode, count);
+            }
+            return (false, "Disabled", 0);
+        }
+
+        public async Task<bool> SetCameraEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(enabled ? "camera_enable" : "camera_disable", new { }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+        }
+
+        public async Task<WorkflowListResultDto?> ListWorkflowsAsync(string? stateFilter = null, int limit = 50, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.list", new { schema_version = "1.0", state = stateFilter, limit }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<WorkflowListResultDto>(resp.Payload.GetRawText(), JsonOptions);
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public async Task<WorkflowDetailDto?> CreateWorkflowAsync(string objective, bool autoPlan = true, bool autoExecute = false, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.create", new
+            {
+                schema_version = "1.0",
+                objective,
+                user_id = ActiveUserId ?? "usr_primary",
+                session_id = ActiveSessionId,
+                auto_plan = autoPlan,
+                auto_execute = autoExecute
+            }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> PlanWorkflowAsync(string workflowId, bool autoExecute = false, bool isRevision = false, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.plan", new
+            {
+                schema_version = "1.0",
+                workflow_id = workflowId,
+                actor = ActiveUserId ?? "usr_primary",
+                auto_execute = autoExecute,
+                is_revision = isRevision
+            }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> GetWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.get", new { schema_version = "1.0", workflow_id = workflowId }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> ApproveWorkflowStepAsync(string workflowId, string approvalId, bool autoResume = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.approve", new
+            {
+                schema_version = "1.0",
+                workflow_id = workflowId,
+                approval_id = approvalId,
+                decision_by = ActiveUserId ?? "usr_primary",
+                session_id = ActiveSessionId,
+                auto_resume = autoResume
+            }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> RejectWorkflowStepAsync(string workflowId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.reject", new
+            {
+                schema_version = "1.0",
+                workflow_id = workflowId,
+                approval_id = approvalId,
+                decision_by = ActiveUserId ?? "usr_primary",
+                reason
+            }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> PauseWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.pause", new { schema_version = "1.0", workflow_id = workflowId, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> ResumeWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.resume", new { schema_version = "1.0", workflow_id = workflowId, actor = ActiveUserId ?? "usr_primary", wait = false }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> CancelWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.cancel", new { schema_version = "1.0", workflow_id = workflowId, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<WorkflowDetailDto?> RetryWorkflowStepAsync(string workflowId, string stepId, bool autoResume = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.retry_step", new
+            {
+                schema_version = "1.0",
+                workflow_id = workflowId,
+                step_id = stepId,
+                actor = ActiveUserId ?? "usr_primary",
+                auto_resume = autoResume
+            }, cancellationToken);
+            return ParseWorkflowDetail(resp);
+        }
+
+        public async Task<List<WorkflowEventDto>> GetWorkflowEventsAsync(string workflowId, long sinceSeq = 0, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("workflow.get_events", new { schema_version = "1.0", workflow_id = workflowId, since_seq = sinceSeq, limit = 250 }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("events", out var evArr))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<List<WorkflowEventDto>>(evArr.GetRawText(), JsonOptions) ?? new();
+                }
+                catch { }
+            }
+            return new();
+        }
+
+        public async Task<ComputerUseStatusDto?> GetComputerUseStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("computer.get_status", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<ComputerUseStatusDto>(resp.Payload.GetRawText(), JsonOptions);
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public async Task<List<BrowserTabDto>> ListBrowserTabsAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("browser.list_tabs", new { schema_version = "1.0", session_id = sessionId, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("tabs", out var tabsArr))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<List<BrowserTabDto>>(tabsArr.GetRawText(), JsonOptions) ?? new();
+                }
+                catch { }
+            }
+            return new();
+        }
+
+        public async Task<PageObservationDto?> InspectBrowserTabAsync(string sessionId, string? tabId = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("browser.inspect_tab", new { schema_version = "1.0", session_id = sessionId, tab_id = tabId, max_text_chars = 2500, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("observation", out var obsElem))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<PageObservationDto>(obsElem.GetRawText(), JsonOptions);
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public async Task<bool> CloseBrowserSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("browser.close_session", new { schema_version = "1.0", session_id = sessionId, clear_profile_data = false, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("closed", out var cl) && cl.GetBoolean();
+        }
+
+        public async Task<WindowInspectionReportDto?> InspectWindowAsync(string windowQuery, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("computer.inspect_window", new { schema_version = "1.0", window_query = windowQuery, max_elements = 25, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("inspection", out var inspElem))
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<WindowInspectionReportDto>(inspElem.GetRawText(), JsonOptions);
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public async Task<ComputerCaptureResultDto?> CaptureWindowAsync(string windowQuery, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("computer.capture", new { schema_version = "1.0", window_query = windowQuery, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try
+                {
+                    return JsonSerializer.Deserialize<ComputerCaptureResultDto>(resp.Payload.GetRawText(), JsonOptions);
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        private static WorkflowDetailDto? ParseWorkflowDetail(IpcResponseEnvelope? resp)
+        {
+            if (resp == null) return null;
+            if (!string.IsNullOrEmpty(resp.Error) && resp.Payload.ValueKind != JsonValueKind.Object)
+            {
+                return new WorkflowDetailDto { Status = "ERROR", ErrorMessage = resp.Error };
+            }
+            if (resp.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try
+                {
+                    var dto = JsonSerializer.Deserialize<WorkflowDetailDto>(resp.Payload.GetRawText(), JsonOptions);
+                    if (dto != null)
+                    {
+                        dto.ErrorMessage = resp.Error;
+                        if (string.IsNullOrEmpty(dto.ErrorMessage) && resp.Payload.TryGetProperty("message", out var m) && dto.Status == "ERROR")
+                        {
+                            dto.ErrorMessage = m.GetString();
+                        }
+                        return dto;
+                    }
+                }
+                catch { }
+            }
+            return new WorkflowDetailDto { Status = "ERROR", ErrorMessage = resp.Error ?? "Failed to parse workflow response." };
+        }
+
+        private static (bool Success, string Output) ExtractCommandOutcome(IpcResponseEnvelope? resp)
+        {
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+                if (resp.Payload.TryGetProperty("output", out var outElem))
+                {
+                    return (ok, outElem.GetString() ?? string.Empty);
+                }
+                if (resp.Payload.TryGetProperty("message", out var msgElem))
+                {
+                    return (ok, msgElem.GetString() ?? string.Empty);
+                }
+            }
+            return (false, resp?.Error ?? "Backend IPC unavailable or rejected command.");
+        }
+
         public void Dispose()
         {
             if (_disposed) return;

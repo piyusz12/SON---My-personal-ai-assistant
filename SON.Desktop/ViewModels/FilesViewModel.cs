@@ -16,7 +16,7 @@ namespace SON.Desktop.ViewModels
         private readonly IIpcClient _ipcClient;
 
         [ObservableProperty]
-        private string currentDirectory = @"C:\AI\SON";
+        private string currentDirectory = SonPaths.DataRoot;
 
         [ObservableProperty]
         private string searchQuery = string.Empty;
@@ -48,7 +48,7 @@ namespace SON.Desktop.ViewModels
         [RelayCommand]
         public void LoadDirectory(string? dirPath)
         {
-            string path = string.IsNullOrWhiteSpace(dirPath) ? @"C:\AI\SON" : dirPath.Trim();
+            string path = string.IsNullOrWhiteSpace(dirPath) ? SonPaths.DataRoot : dirPath.Trim();
             if (!Directory.Exists(path))
             {
                 StatusMessage = $"Directory not found: {path}";
@@ -90,6 +90,8 @@ namespace SON.Desktop.ViewModels
 
                     string cat = fi.Extension switch
                     {
+                        ".rs" => "Rust Source",
+                        ".toml" => "Cargo Manifest",
                         ".py" => "Python Source",
                         ".cs" => "C# Source",
                         ".xaml" => "WPF XAML",

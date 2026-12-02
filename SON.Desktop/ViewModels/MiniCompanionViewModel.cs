@@ -92,9 +92,9 @@ namespace SON.Desktop.ViewModels
                 }
                 else
                 {
-                    LatestResponse = "I processed your request, son. Check your active windows.";
+                    LatestResponse = "Backend Offline: Could not reach SON Rust orchestrator. Click Reconnect or ensure son-backend.exe is running.";
                     HasResponse = true;
-                    StatusText = "Ready to assist";
+                    StatusText = "Backend disconnected";
                 }
             }
             catch (Exception ex)
@@ -167,9 +167,9 @@ namespace SON.Desktop.ViewModels
                 }
                 else
                 {
-                    LatestResponse = "Screen captured successfully to local cache. Vision pipeline is ready.";
+                    LatestResponse = "Backend Offline: Screenshot saved locally, but SON Rust vision service is disconnected.";
                     HasResponse = true;
-                    StatusText = "Captured to RAM";
+                    StatusText = "Backend disconnected";
                 }
             }
             catch (Exception ex)
@@ -189,17 +189,49 @@ namespace SON.Desktop.ViewModels
             return _screenCaptureService.CaptureAndSaveDisplay();
         }
 
-        [RelayCommand]
-        public void ToggleVoice()
+        [RelayCommand(AllowConcurrentExecutions = true)]
+        public async Task ToggleVoiceAsync()
         {
-            IsRecording = !IsRecording;
             if (IsRecording)
             {
-                StatusText = "Listening (Voice link active)...";
+                await _ipcClient.VoiceStopAsync();
+                IsRecording = false;
+                StatusText = "Voice capture stopped";
+                return;
             }
-            else
+
+            if (!_ipcClient.IsConnected && !await _ipcClient.ConnectAsync())
             {
-                StatusText = "Voice link closed";
+                LatestResponse = "Voice Unavailable: Connect SON Rust backend first.";
+                HasResponse = true;
+                StatusText = "Backend disconnected";
+                return;
+            }
+
+            IsRecording = true;
+            StatusText = "Listening on WASAPI microphone...";
+            try
+            {
+                var (ok, transcript, response) = await _ipcClient.VoiceListenAsync(8);
+                if (!string.IsNullOrWhiteSpace(transcript))
+                {
+                    LastSubmittedPrompt = transcript;
+                    HasPrompt = true;
+                }
+                if (ok && !string.IsNullOrWhiteSpace(response))
+                {
+                    LatestResponse = response;
+                    HasResponse = true;
+                    StatusText = "Voice turn complete";
+                }
+                else
+                {
+                    StatusText = ok ? "No speech detected" : "Voice capture failed";
+                }
+            }
+            finally
+            {
+                IsRecording = false;
             }
         }
 

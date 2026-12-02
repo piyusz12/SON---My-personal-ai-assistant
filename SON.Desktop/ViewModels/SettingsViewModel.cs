@@ -65,6 +65,10 @@ namespace SON.Desktop.ViewModels
         partial void OnSelectedModelChanged(string value)
         {
             SaveSettings();
+            if (_ipcClient.IsConnected && !string.IsNullOrWhiteSpace(value))
+            {
+                _ = _ipcClient.SetActiveModelAsync(value);
+            }
         }
 
         partial void OnSelectedThemeChanged(string value)
@@ -74,14 +78,7 @@ namespace SON.Desktop.ViewModels
 
         private static string GetSettingsFilePath()
         {
-            string repoDir = @"C:\AI\SON\data";
-            if (System.IO.Directory.Exists(repoDir))
-            {
-                return System.IO.Path.Combine(repoDir, "app_settings.json");
-            }
-            string appData = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SON", "data");
-            System.IO.Directory.CreateDirectory(appData);
-            return System.IO.Path.Combine(appData, "app_settings.json");
+            return System.IO.Path.Combine(SonPaths.DataDirectory, "app_settings.json");
         }
 
         private void SaveSettings()
@@ -140,7 +137,7 @@ namespace SON.Desktop.ViewModels
                     await _ipcClient.ConnectAsync();
                 }
                 BackendStatus = _ipcClient.IsConnected
-                    ? "Connection verified! Python IPC & AI Orchestrator reachable."
+                    ? "Connection verified! Native Rust Backend & AI Orchestrator reachable."
                     : "Failed: Backend Named Pipe not responding.";
             }
             catch (Exception ex)

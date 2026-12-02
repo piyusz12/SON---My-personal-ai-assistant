@@ -15,6 +15,7 @@ namespace SON.Desktop.Services
         Files,
         Code,
         Tasks,
+        Workflows,
         Security,
         Settings,
     }

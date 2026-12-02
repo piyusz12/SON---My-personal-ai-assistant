@@ -39,7 +39,13 @@ namespace SON.Desktop.ViewModels
         private string screenResolutionText = "Display resolution: Ready to capture";
 
         [ObservableProperty]
-        private string privacyBadge = "100% Local Processing — Zero Outbound Telemetry";
+        private string privacyBadge = "Camera Disabled (Privacy Locked) — Local RAM Only";
+
+        [ObservableProperty]
+        private bool cameraEnabled = false;
+
+        [ObservableProperty]
+        private string cameraToggleText = "Camera: Disabled (Locked)";
 
         public VisionViewModel(IIpcClient ipcClient, IScreenCaptureService screenCaptureService)
         {
@@ -51,6 +57,44 @@ namespace SON.Desktop.ViewModels
         {
             base.OnNavigatedTo();
             ScreenResolutionText = "Primary Display: Ready to capture";
+            _ = RefreshCameraPrivacyStateAsync();
+        }
+
+        private async Task RefreshCameraPrivacyStateAsync()
+        {
+            if (!_ipcClient.IsConnected)
+            {
+                CameraEnabled = false;
+                CameraToggleText = "Camera: Disabled (Backend Offline)";
+                return;
+            }
+            var (enabled, mode, devCount) = await _ipcClient.GetCameraStatusAsync();
+            CameraEnabled = enabled;
+            CameraToggleText = enabled
+                ? $"Camera: Enabled ({devCount} detected)"
+                : $"Camera: Disabled ({devCount} detected)";
+            PrivacyBadge = enabled
+                ? $"Camera On-Demand ({mode}) — Local Only"
+                : "Camera Disabled (Privacy Locked) — Local Only";
+        }
+
+        [RelayCommand]
+        public async Task ToggleCameraPrivacyAsync()
+        {
+            if (!_ipcClient.IsConnected)
+            {
+                StatusMessage = "Connect SON Rust backend to manage hardware camera privacy lock.";
+                return;
+            }
+            bool target = !CameraEnabled;
+            bool ok = await _ipcClient.SetCameraEnabledAsync(target);
+            if (ok)
+            {
+                await RefreshCameraPrivacyStateAsync();
+                StatusMessage = target
+                    ? "Camera permission unlocked for explicit single-frame capture."
+                    : "Camera locked and released (Privacy Disabled).";
+            }
         }
 
         private BitmapSource? CapturePrimaryScreen()
@@ -102,7 +146,7 @@ namespace SON.Desktop.ViewModels
 
                 if (_ipcClient.IsConnected)
                 {
-                    string savedPath = @"C:\AI\SON\data\screenshots\latest_capture.png";
+                    string savedPath = System.IO.Path.Combine(SonPaths.ScreenshotsDirectory, "latest_capture.png");
                     var visionResp = await _ipcClient.AnalyzeVisionAsync(savedPath, query, mode);
                     if (!string.IsNullOrEmpty(visionResp))
                     {
@@ -113,8 +157,8 @@ namespace SON.Desktop.ViewModels
                 }
 
                 // Production fallback when backend is offline
-                AnalysisResult = $"Backend Offline: Could not reach Python orchestrator.\n" +
-                                 $"• Screenshot successfully captured to: C:\\AI\\SON\\data\\screenshots\\latest_capture.png\n" +
+                AnalysisResult = $"Backend Offline: Could not reach SON Rust orchestrator.\n" +
+                                 $"• Screenshot successfully captured to: {System.IO.Path.Combine(SonPaths.ScreenshotsDirectory, "latest_capture.png")}\n" +
                                  $"• Resolution: {screenBmp?.PixelWidth}x{screenBmp?.PixelHeight}\n" +
                                  $"• Start the SON backend service to enable full vision model inference.";
                 StatusMessage = "Backend disconnected.";

@@ -1,0 +1,8 @@
+# SON V4.1 — Known Limitations & Scope Notes
+
+1. **Chromium Browser Dependency**: Live CDP browser automation requires at least one installed Chromium-family browser (`chrome.exe`, `msedge.exe`, or `brave.exe`). Host detection probes installed binaries dynamically; if absent, `BrowserManager` fails closed cleanly with `BrowserError::BrowserNotFound`.
+2. **CAPTCHA & MFA Challenges Always Pause/Stop**: By policy, SON does not attempt CAPTCHA solving, anti-bot bypassing, or automated MFA verification. Workflows encountering detected challenges pause or terminate for human action.
+3. **Locked / Session-0 Desktop Limitations**: Windows UI Automation and screen capture require an active interactive user desktop session (`ScreenInputController::check_capture_environment().interactive`). Background services or locked desktops use `PrintWindow` per-window fallback where permitted or return explicit unavailability without crashing.
+4. **Custom Owner-Drawn Controls**: Electron/DirectX/custom canvas apps without exposed Microsoft UIA trees rely on window-level `Windows.Media.Ocr` readback (`computer.read_screen`) and verified coordinate clicks, which remain slower and less deterministic than native UIA patterns.
+5. **Local Origin Testing Allowlist**: Private loopback URLs (`127.0.0.1:<port>`) are blocked by default SSRF defenses unless explicitly listed in `BrowserNetworkPolicy::allowed_local_origins`.
+6. **External Website Live Flows**: Integration tests verify real local Chrome CDP + Windows 11 Notepad end-to-end against deterministic synthetic Axum HTTP portals to avoid brittle external internet dependencies or anti-bot failures.

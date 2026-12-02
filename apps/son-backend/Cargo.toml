@@ -1,0 +1,84 @@
+[package]
+name = "son-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "son-backend"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+son-config = { path = "../../crates/son-config" }
+son-core = { path = "../../crates/son-core" }
+son-ipc = { path = "../../crates/son-ipc" }
+son-runtime = { path = "../../crates/son-runtime" }
+son-telemetry = { path = "../../crates/son-telemetry" }
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+reqwest.workspace = true
+son-automation = { path = "../../crates/son-automation" }
+son-execution = { path = "../../crates/son-execution" }
+son-mcp = { path = "../../crates/son-mcp" }
+son-memory = { path = "../../crates/son-memory" }
+son-models = { path = "../../crates/son-models" }
+son-security = { path = "../../crates/son-security" }
+son-tools = { path = "../../crates/son-tools" }
+son-vision = { path = "../../crates/son-vision" }
+son-voice = { path = "../../crates/son-voice" }
+son-windows = { path = "../../crates/son-windows" }
+tempfile = "3.15"
+tokio-util.workspace = true
+
+[[test]]
+name = "security_hardening_tests"
+path = "../../tests/security/security_hardening_tests.rs"
+
+[[test]]
+name = "memory_integrity_tests"
+path = "../../tests/memory/memory_integrity_tests.rs"
+
+[[test]]
+name = "mcp_e2e_tests"
+path = "../../tests/mcp/mcp_e2e_tests.rs"
+
+[[test]]
+name = "windows_automation_tests"
+path = "../../tests/windows/windows_automation_tests.rs"
+
+[[test]]
+name = "voice_pipeline_tests"
+path = "../../tests/voice/voice_pipeline_tests.rs"
+
+[[test]]
+name = "vision_pipeline_tests"
+path = "../../tests/vision/vision_pipeline_tests.rs"
+
+[[test]]
+name = "e2e_workflow_tests"
+path = "../../tests/end_to_end/e2e_workflow_tests.rs"
+
+[[test]]
+name = "gui_automation_tests"
+path = "../../tests/gui/gui_automation_tests.rs"
+
+[[test]]
+name = "ipc_transport_tests"
+path = "../../tests/ipc/ipc_transport_tests.rs"
+
+[[test]]
+name = "recovery_tests"
+path = "../../tests/recovery/crash_and_device_recovery_tests.rs"
+
+[[test]]
+name = "migration_compat_tests"
+path = "../../tests/compatibility/migration_compat_tests.rs"

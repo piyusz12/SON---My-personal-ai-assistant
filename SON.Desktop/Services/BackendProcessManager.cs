@@ -1,4 +1,4 @@
-// SON.Desktop/Services/BackendProcessManager.cs — Safe Python Backend Lifecycle Supervisor
+// SON.Desktop/Services/BackendProcessManager.cs — Native Rust Backend Lifecycle Supervisor
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -14,6 +14,7 @@ namespace SON.Desktop.Services
         private Process? _backendProcess;
         private readonly SemaphoreSlim _lock = new(1, 1);
         private bool _disposed;
+        private volatile bool _intentionalStop;
 
         public bool IsBackendRunning => (_backendProcess != null && !_backendProcess.HasExited) || _ipcClient.IsConnected;
         public bool WasSpawnedByUs => _backendProcess != null;
@@ -41,16 +42,18 @@ namespace SON.Desktop.Services
                     return true;
                 }
 
-                // 2. If not connected, start the Python backend process safely (No Shell Execution)
-                string pythonExe = FindPythonExecutable();
-                string projectRoot = @"C:\AI\SON";
+                // 2. If not connected, start the Native Rust backend process safely (No Shell Execution, No Python)
+                string rustExe = FindRustBackendExecutable();
+                // Program files are read-only after installation; all mutable state lives in LocalAppData.
+                SonPaths.EnsureLayout();
+                string projectRoot = SonPaths.DataRoot;
                 string ephemeralIpcToken = Guid.NewGuid().ToString("N");
                 _ipcClient.AuthToken = ephemeralIpcToken;
 
                 var startInfo = new ProcessStartInfo
                 {
-                    FileName = pythonExe,
-                    Arguments = "-m services.ipc.named_pipe_server",
+                    FileName = rustExe,
+                    Arguments = $"--root-dir \"{projectRoot}\"",
                     WorkingDirectory = projectRoot,
                     UseShellExecute = false, // Critical security requirement: Never use shell execution
                     CreateNoWindow = true,
@@ -58,11 +61,11 @@ namespace SON.Desktop.Services
                     RedirectStandardError = true,
                 };
 
-                startInfo.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
-                startInfo.EnvironmentVariables["PYTHONPATH"] = projectRoot;
+                startInfo.EnvironmentVariables["SON_ROOT_DIR"] = projectRoot;
                 startInfo.EnvironmentVariables["SON_IPC_TOKEN"] = ephemeralIpcToken;
 
                 _backendProcess = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
+                _intentionalStop = false;
                 _backendProcess.OutputDataReceived += (s, e) =>
                 {
                     if (e.Data != null) OutputReceived?.Invoke(this, e.Data);
@@ -77,6 +80,7 @@ namespace SON.Desktop.Services
                 };
                 _backendProcess.Exited += (s, e) =>
                 {
+                    if (_intentionalStop) return;
                     int exitCode = _backendProcess?.ExitCode ?? -1;
                     BackendExited?.Invoke(this, exitCode);
                 };
@@ -123,6 +127,7 @@ namespace SON.Desktop.Services
             await _lock.WaitAsync();
             try
             {
+                _intentionalStop = true;
                 await _ipcClient.DisconnectAsync();
 
                 if (_backendProcess != null && !_backendProcess.HasExited)
@@ -149,72 +154,26 @@ namespace SON.Desktop.Services
             }
         }
 
-        private static string? _cachedPythonExe;
-
-        private static string FindPythonExecutable()
+        private static string FindRustBackendExecutable()
         {
-            if (!string.IsNullOrEmpty(_cachedPythonExe) && (File.Exists(_cachedPythonExe) || _cachedPythonExe == "python"))
-            {
-                return _cachedPythonExe;
-            }
-
-            // Candidates ordered by reliability
             string[] candidates = new[]
             {
-                @"C:\Program Files\Python313\python.exe",
-                "python",
-                @"C:\AI\SON\.venv\Scripts\python.exe",
-                @"C:\AI\SON\venv\Scripts\python.exe",
+                Path.Combine(AppContext.BaseDirectory, "son-backend.exe"),
+                @"C:\AI\SON\target\release\son-backend.exe",
+                @"C:\AI\SON\target\debug\son-backend.exe",
             };
 
             foreach (var candidate in candidates)
             {
-                if (candidate.Contains('\\') && !File.Exists(candidate))
-                    continue;
-
-                if (VerifyPythonEnvironment(candidate))
+                if (File.Exists(candidate))
                 {
-                    _cachedPythonExe = candidate;
                     return candidate;
                 }
             }
 
-            // Fallback default
-            return @"C:\Program Files\Python313\python.exe";
-        }
-
-        private static bool VerifyPythonEnvironment(string pythonExe)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = pythonExe,
-                    Arguments = "-c \"import win32pipe, pydantic_ai, services.ipc.named_pipe_server; print('SON_OK')\"",
-                    WorkingDirectory = @"C:\AI\SON",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                psi.EnvironmentVariables["PYTHONPATH"] = @"C:\AI\SON";
-
-                using var proc = Process.Start(psi);
-                if (proc == null) return false;
-
-                string output = proc.StandardOutput.ReadToEnd();
-                bool exited = proc.WaitForExit(3500);
-                if (!exited)
-                {
-                    try { proc.Kill(); } catch { }
-                    return false;
-                }
-                return proc.ExitCode == 0 && output.Contains("SON_OK");
-            }
-            catch
-            {
-                return false;
-            }
+            throw new FileNotFoundException(
+                "Native Rust backend binary (son-backend.exe) was not found in the SON installation.",
+                Path.Combine(AppContext.BaseDirectory, "son-backend.exe"));
         }
 
         public void Dispose()

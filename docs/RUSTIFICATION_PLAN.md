@@ -1,0 +1,12 @@
+# SON V3 — Complete Codebase Rustification Plan (Executed)
+
+All planned migration stages have been executed cleanly on branch `rustification`:
+
+1. **Stage A–B — Foundation, Config & Telemetry**: Created workspace `Cargo.toml`, `son-config`, `son-telemetry`, `son-runtime`, and `apps/son-backend`.
+2. **Stage C — Zero-Trust Security Core**: Implemented `son-security` (`IdentityManager`, `SessionManager`, `ApprovalManager` HMAC-SHA256 single-use tickets, `SecurityAuditLogger` JSONL with secret redaction, `SecurityPolicyEngine`, `ResultValidator`, prompt-injection fencing).
+3. **Stage D — Native Windows 11 OS Spine**: Implemented `son-windows` (`SafeFilesystem` + OpenXML `.docx`/`.xlsx`/`.pptx`, `NativeProcessManager`, `WindowManager`, `ControlledShellRunner`, `SystemMonitor`, `ScreenInputController`, `UiaClient`).
+4. **Stage E — Tools, Execution & E2B**: Implemented `son-tools` (`DefensiveToolRegistry`, `skills/*/manifest.json` loader, SSRF-hardened `WebClient`, Docker/Git/VS Code adapters) and `son-execution` (`ActionExecutor`, 4-tier `ExecutionRouter` with strict `route_hybrid` invariant, fail-closed `E2BSandboxClient`).
+5. **Stage F — Memory, Models & MCP**: Implemented `son-memory` (L1 RAM ring + JSONL, L2 `rusqlite` bundled WAL compatible with `son_structured.db`, L3 SQLite cosine `VectorStore` + read-only `chroma.sqlite3` reader, `CodebaseIndexer`), `son-models` (`OllamaClient` + `GpuManager` via `nvml-wrapper`), and `son-mcp` (`rmcp` v3.12 stdio/HTTP + sanitized child env + 9-state lifecycle + depth-bounded schema validation).
+6. **Stage G — Voice, Vision & Automation**: Implemented `son-voice` (`cpal` WASAPI endpoints + energy VAD + barge-in), `son-vision` (DPI `CoordinateMapper`, pixel diff verifier, webcam privacy auto-standby, Ollama Vision analyzer), and `son-automation` (`RoutineManager`, `DesktopAutomationStore`, `WhatsAppService` Click-to-Chat draft state machine).
+7. **Stage H — HostAgent, IPC & WPF Cutover**: Implemented `son-core` (`HostAgent`, `SonOrchestrator`, `IntentRouter`, `ThinkingTracker`), `son-ipc` (Tokio Named Pipe `\\.\pipe\son_desktop_ipc`, WebSocket `127.0.0.1:8765`, Axum HTTP `127.0.0.1:8766`), and updated `SON.Desktop` to spawn `son-backend.exe` directly and route ViewModel actions over IPC.
+8. **Stage I–J — Legacy Retirement & Final Benchmarking**: Removed superseded first-party Python/C++ backend modules while preserving databases (`son_structured.db`, `chroma.sqlite3`) and verified all Rust and .NET build/test gates.

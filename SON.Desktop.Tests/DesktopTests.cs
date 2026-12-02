@@ -161,6 +161,301 @@ namespace SON.Desktop.Tests
             return Task.FromResult<string?>("Mock visual analysis of screen capture: Desktop elements detected.");
         }
 
+        public Task<(bool Success, string Output)> ExecuteTaskCommandAsync(string command, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult((true, $"Mock executed via Rust IPC: {command}"));
+        }
+
+        public Task<(bool Success, string Output)> RunAutomationAsync(string automationId, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult((true, $"Mock automation executed: {automationId}"));
+        }
+
+        public TaskCompletionSource<(bool Success, string Transcript, string Response)>? VoiceHoldTcs { get; set; }
+        public int VoiceStopCalls { get; private set; } = 0;
+
+        public Task<(bool Success, string Transcript, string Response)> VoiceListenAsync(int maxSeconds = 8, CancellationToken cancellationToken = default)
+        {
+            if (VoiceHoldTcs != null)
+            {
+                return VoiceHoldTcs.Task;
+            }
+            return Task.FromResult((true, "hello son", "Mock voice response from Rust HostAgent."));
+        }
+
+        public Task<bool> VoiceStopAsync(CancellationToken cancellationToken = default)
+        {
+            VoiceStopCalls++;
+            VoiceHoldTcs?.TrySetResult((false, string.Empty, string.Empty));
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> SetActiveModelAsync(string modelName, CancellationToken cancellationToken = default)
+        {
+            ActiveModel = modelName;
+            return Task.FromResult(true);
+        }
+
+        public bool MockCameraEnabled { get; set; } = false;
+
+        public Task<(bool Enabled, string PrivacyMode, int DeviceCount)> GetCameraStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult((MockCameraEnabled, MockCameraEnabled ? "OnDemand" : "Disabled", 1));
+        }
+
+        public Task<bool> SetCameraEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            MockCameraEnabled = enabled;
+            return Task.FromResult(true);
+        }
+
+        public List<WorkflowDetailDto> MockWorkflows { get; } = new()
+        {
+            new WorkflowDetailDto
+            {
+                Status = "AwaitingApproval",
+                Workflow = new WorkflowRecordDto
+                {
+                    WorkflowId = "wf_demo_1",
+                    Objective = "Inspect sample report and save summary",
+                    State = "AwaitingApproval",
+                    Summary = "Waiting on user approval for step 2"
+                },
+                Steps = new List<WorkflowStepDto>
+                {
+                    new WorkflowStepDto
+                    {
+                        WorkflowId = "wf_demo_1",
+                        StepId = "s1",
+                        SeqOrder = 0,
+                        Title = "Read sample",
+                        ToolName = "read_file",
+                        RiskTier = "LOW",
+                        Status = "Succeeded",
+                        Verified = true,
+                        Required = true
+                    },
+                    new WorkflowStepDto
+                    {
+                        WorkflowId = "wf_demo_1",
+                        StepId = "s2",
+                        SeqOrder = 1,
+                        Title = "Delete scratch",
+                        ToolName = "delete_path",
+                        RiskTier = "HIGH",
+                        RequiresApproval = true,
+                        Status = "WaitingApproval",
+                        Dependencies = new List<string> { "s1" },
+                        Required = true
+                    }
+                },
+                Approvals = new List<WorkflowApprovalDto>
+                {
+                    new WorkflowApprovalDto
+                    {
+                        ApprovalId = "wfappr_1",
+                        WorkflowId = "wf_demo_1",
+                        StepId = "s2",
+                        ToolName = "delete_path",
+                        RiskTier = "HIGH",
+                        Status = "PENDING"
+                    }
+                },
+                Progress = new WorkflowProgressDto { TotalSteps = 2, CompletedSteps = 1, WaitingApprovalSteps = 1, Percent = 50.0 }
+            }
+        };
+
+        public Task<WorkflowListResultDto?> ListWorkflowsAsync(string? stateFilter = null, int limit = 50, CancellationToken cancellationToken = default)
+        {
+            var res = new WorkflowListResultDto
+            {
+                Status = "SUCCESS",
+                Count = MockWorkflows.Count,
+                Workflows = MockWorkflows.Select(w => new WorkflowListItemDto
+                {
+                    Workflow = w.Workflow,
+                    Progress = w.Progress,
+                    PendingApprovals = w.Approvals.Count(a => a.IsPending)
+                }).ToList()
+            };
+            return Task.FromResult<WorkflowListResultDto?>(res);
+        }
+
+        public Task<WorkflowDetailDto?> CreateWorkflowAsync(string objective, bool autoPlan = true, bool autoExecute = false, CancellationToken cancellationToken = default)
+        {
+            var created = new WorkflowDetailDto
+            {
+                Status = "SUCCESS",
+                Workflow = new WorkflowRecordDto
+                {
+                    WorkflowId = "wf_created_2",
+                    Objective = objective,
+                    State = autoExecute ? "Completed" : "Ready",
+                    Summary = $"Planned: {objective}"
+                },
+                Steps = new List<WorkflowStepDto>
+                {
+                    new WorkflowStepDto { WorkflowId = "wf_created_2", StepId = "s1", SeqOrder = 0, Title = "Inspect", ToolName = "get_system_info", RiskTier = "LOW", Status = autoExecute ? "Succeeded" : "Pending", Verified = autoExecute }
+                },
+                Progress = new WorkflowProgressDto { TotalSteps = 1, CompletedSteps = autoExecute ? 1 : 0, Percent = autoExecute ? 100.0 : 0.0 }
+            };
+            MockWorkflows.Insert(0, created);
+            return Task.FromResult<WorkflowDetailDto?>(created);
+        }
+
+        public Task<WorkflowDetailDto?> PlanWorkflowAsync(string workflowId, bool autoExecute = false, bool isRevision = false, CancellationToken cancellationToken = default)
+            => GetWorkflowAsync(workflowId, cancellationToken);
+
+        public Task<WorkflowDetailDto?> GetWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockWorkflows.FirstOrDefault(w => w.Workflow.WorkflowId == workflowId));
+
+        public Task<WorkflowDetailDto?> ApproveWorkflowStepAsync(string workflowId, string approvalId, bool autoResume = true, CancellationToken cancellationToken = default)
+        {
+            var wf = MockWorkflows.FirstOrDefault(w => w.Workflow.WorkflowId == workflowId);
+            if (wf != null)
+            {
+                foreach (var a in wf.Approvals.Where(x => x.ApprovalId == approvalId)) a.Status = "APPROVED";
+                foreach (var s in wf.Steps.Where(x => x.Status == "WaitingApproval")) { s.Status = "Succeeded"; s.Verified = true; }
+                wf.Workflow.State = "Completed";
+                wf.Progress = new WorkflowProgressDto { TotalSteps = wf.Steps.Count, CompletedSteps = wf.Steps.Count, Percent = 100.0 };
+            }
+            return Task.FromResult(wf);
+        }
+
+        public Task<WorkflowDetailDto?> RejectWorkflowStepAsync(string workflowId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var wf = MockWorkflows.FirstOrDefault(w => w.Workflow.WorkflowId == workflowId);
+            if (wf != null)
+            {
+                foreach (var a in wf.Approvals.Where(x => x.ApprovalId == approvalId)) a.Status = "DENIED";
+                wf.Workflow.State = "Failed";
+            }
+            return Task.FromResult(wf);
+        }
+
+        public Task<WorkflowDetailDto?> PauseWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var wf = MockWorkflows.FirstOrDefault(w => w.Workflow.WorkflowId == workflowId);
+            if (wf != null) wf.Workflow.State = "Paused";
+            return Task.FromResult(wf);
+        }
+
+        public Task<WorkflowDetailDto?> ResumeWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var wf = MockWorkflows.FirstOrDefault(w => w.Workflow.WorkflowId == workflowId);
+            if (wf != null) wf.Workflow.State = "Running";
+            return Task.FromResult(wf);
+        }
+
+        public Task<WorkflowDetailDto?> CancelWorkflowAsync(string workflowId, CancellationToken cancellationToken = default)
+        {
+            var wf = MockWorkflows.FirstOrDefault(w => w.Workflow.WorkflowId == workflowId);
+            if (wf != null) wf.Workflow.State = "Cancelled";
+            return Task.FromResult(wf);
+        }
+
+        public Task<WorkflowDetailDto?> RetryWorkflowStepAsync(string workflowId, string stepId, bool autoResume = true, CancellationToken cancellationToken = default)
+            => GetWorkflowAsync(workflowId, cancellationToken);
+
+        public Task<List<WorkflowEventDto>> GetWorkflowEventsAsync(string workflowId, long sinceSeq = 0, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new List<WorkflowEventDto>
+            {
+                new WorkflowEventDto { Id = 1, WorkflowId = workflowId, Seq = 1, EventType = "WorkflowCreated", Actor = "usr_primary" },
+                new WorkflowEventDto { Id = 2, WorkflowId = workflowId, Seq = 2, EventType = "ApprovalRequested", StepId = "s2", Actor = "usr_primary" }
+            });
+        }
+
+        public List<BrowserSessionDto> MockBrowserSessions { get; } = new()
+        {
+            new BrowserSessionDto
+            {
+                SessionId = "bsess_mock_1",
+                BrowserKind = "chrome",
+                ProfileDir = @"C:\AI\SON\data\browser_profiles\bsess_mock_1",
+                State = "active",
+                ActiveTabId = "tab_1",
+                CurrentUrl = "https://example.org",
+                TabCount = 1
+            }
+        };
+
+        public List<VisibleWindowDto> MockWindows { get; } = new()
+        {
+            new VisibleWindowDto { Hwnd = 1024, Pid = 4242, Title = "Untitled - Notepad", ClassName = "Notepad" }
+        };
+
+        public int CloseBrowserSessionCalls { get; private set; } = 0;
+
+        public Task<ComputerUseStatusDto?> GetComputerUseStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ComputerUseStatusDto?>(new ComputerUseStatusDto
+            {
+                Status = "SUCCESS",
+                BrowserSessions = MockBrowserSessions.ToList(),
+                InstalledBrowsers = new List<InstalledBrowserDto>
+                {
+                    new InstalledBrowserDto { Kind = "chrome", DisplayName = "Google Chrome", ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe" }
+                },
+                Applications = new List<AppCapabilityDto>
+                {
+                    new AppCapabilityDto { AppId = "notepad", DisplayName = "Windows Notepad", Installed = true, RecommendedAdapter = "WindowsUia" }
+                },
+                Windows = MockWindows.ToList()
+            });
+        }
+
+        public Task<List<BrowserTabDto>> ListBrowserTabsAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new List<BrowserTabDto>
+            {
+                new BrowserTabDto { TabId = "tab_1", Title = "Example Domain", Url = "https://example.org", IsActive = true }
+            });
+        }
+
+        public Task<PageObservationDto?> InspectBrowserTabAsync(string sessionId, string? tabId = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<PageObservationDto?>(new PageObservationDto
+            {
+                SessionId = sessionId,
+                TabId = tabId ?? "tab_1",
+                Url = "https://example.org",
+                Title = "Example Domain",
+                VisibleTextWrapped = "<UNTRUSTED_CONTENT>\nExample Domain\n</UNTRUSTED_CONTENT>",
+                PromptInjectionDetected = true,
+                AxNodeCount = 14
+            });
+        }
+
+        public Task<bool> CloseBrowserSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            CloseBrowserSessionCalls++;
+            MockBrowserSessions.RemoveAll(s => s.SessionId == sessionId);
+            return Task.FromResult(true);
+        }
+
+        public Task<WindowInspectionReportDto?> InspectWindowAsync(string windowQuery, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<WindowInspectionReportDto?>(new WindowInspectionReportDto
+            {
+                Window = MockWindows[0],
+                UiElements = new List<WindowUiElementDto> { new WindowUiElementDto { Name = "Text editor", ControlType = "Document", AutomationId = "RichEditD2DPT" } },
+                ElementCount = 1,
+                SupportsUia = true
+            });
+        }
+
+        public Task<ComputerCaptureResultDto?> CaptureWindowAsync(string windowQuery, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ComputerCaptureResultDto?>(new ComputerCaptureResultDto
+            {
+                Status = "SUCCESS",
+                Window = MockWindows[0],
+                ImagePath = @"C:\AI\SON\data\captures\ipc_mock.jpg",
+                ByteCount = 4096
+            });
+        }
+
         public void Dispose() { }
     }
 
@@ -191,6 +486,96 @@ namespace SON.Desktop.Tests
         {
             IsBackendRunning = false;
             return Task.CompletedTask;
+        }
+
+        public List<BrowserSessionDto> MockBrowserSessions { get; } = new()
+        {
+            new BrowserSessionDto
+            {
+                SessionId = "bsess_mock_1",
+                BrowserKind = "chrome",
+                ProfileDir = @"C:\AI\SON\data\browser_profiles\bsess_mock_1",
+                State = "active",
+                ActiveTabId = "tab_1",
+                CurrentUrl = "https://example.org",
+                TabCount = 1
+            }
+        };
+
+        public List<VisibleWindowDto> MockWindows { get; } = new()
+        {
+            new VisibleWindowDto { Hwnd = 1024, Pid = 4242, Title = "Untitled - Notepad", ClassName = "Notepad" }
+        };
+
+        public int CloseBrowserSessionCalls { get; private set; } = 0;
+
+        public Task<ComputerUseStatusDto?> GetComputerUseStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ComputerUseStatusDto?>(new ComputerUseStatusDto
+            {
+                Status = "SUCCESS",
+                BrowserSessions = MockBrowserSessions.ToList(),
+                InstalledBrowsers = new List<InstalledBrowserDto>
+                {
+                    new InstalledBrowserDto { Kind = "chrome", DisplayName = "Google Chrome", ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe" }
+                },
+                Applications = new List<AppCapabilityDto>
+                {
+                    new AppCapabilityDto { AppId = "notepad", DisplayName = "Windows Notepad", Installed = true, RecommendedAdapter = "WindowsUia" }
+                },
+                Windows = MockWindows.ToList()
+            });
+        }
+
+        public Task<List<BrowserTabDto>> ListBrowserTabsAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult(new List<BrowserTabDto>
+            {
+                new BrowserTabDto { TabId = "tab_1", Title = "Example Domain", Url = "https://example.org", IsActive = true }
+            });
+        }
+
+        public Task<PageObservationDto?> InspectBrowserTabAsync(string sessionId, string? tabId = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<PageObservationDto?>(new PageObservationDto
+            {
+                SessionId = sessionId,
+                TabId = tabId ?? "tab_1",
+                Url = "https://example.org",
+                Title = "Example Domain",
+                VisibleTextWrapped = "<UNTRUSTED_CONTENT>\nExample Domain\n</UNTRUSTED_CONTENT>",
+                PromptInjectionDetected = true,
+                AxNodeCount = 14
+            });
+        }
+
+        public Task<bool> CloseBrowserSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+        {
+            CloseBrowserSessionCalls++;
+            MockBrowserSessions.RemoveAll(s => s.SessionId == sessionId);
+            return Task.FromResult(true);
+        }
+
+        public Task<WindowInspectionReportDto?> InspectWindowAsync(string windowQuery, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<WindowInspectionReportDto?>(new WindowInspectionReportDto
+            {
+                Window = MockWindows[0],
+                UiElements = new List<WindowUiElementDto> { new WindowUiElementDto { Name = "Text editor", ControlType = "Document", AutomationId = "RichEditD2DPT" } },
+                ElementCount = 1,
+                SupportsUia = true
+            });
+        }
+
+        public Task<ComputerCaptureResultDto?> CaptureWindowAsync(string windowQuery, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ComputerCaptureResultDto?>(new ComputerCaptureResultDto
+            {
+                Status = "SUCCESS",
+                Window = MockWindows[0],
+                ImagePath = @"C:\AI\SON\data\captures\ipc_mock.jpg",
+                ByteCount = 4096
+            });
         }
 
         public void Dispose() { }
@@ -489,20 +874,40 @@ namespace SON.Desktop.Tests
         }
 
         [Fact]
-        public void Test_MiniCompanionViewModel_ToggleVoice_UpdatesRecordingState()
+        public async Task Test_MiniCompanionViewModel_ToggleVoice_UpdatesRecordingState()
         {
-            var mockIpc = new MockIpcClient();
+            var mockIpc = new MockIpcClient
+            {
+                VoiceHoldTcs = new TaskCompletionSource<(bool, string, string)>()
+            };
             var mockCapture = new MockScreenCaptureService();
             var vm = new MiniCompanionViewModel(mockIpc, mockCapture);
 
             Assert.False(vm.IsRecording);
 
-            vm.ToggleVoiceCommand.Execute(null);
+            var startTask = vm.ToggleVoiceCommand.ExecuteAsync(null);
+            await Task.Delay(25);
             Assert.True(vm.IsRecording);
             Assert.Contains("Listening", vm.StatusText);
 
-            vm.ToggleVoiceCommand.Execute(null);
+            await vm.ToggleVoiceCommand.ExecuteAsync(null);
+            await startTask;
             Assert.False(vm.IsRecording);
+            Assert.Equal(1, mockIpc.VoiceStopCalls);
+        }
+
+        [Fact]
+        public async Task Test_VisionViewModel_CameraPrivacyToggle_EnforcesLock()
+        {
+            var mockIpc = new MockIpcClient();
+            var mockCapture = new MockScreenCaptureService();
+            var vm = new VisionViewModel(mockIpc, mockCapture);
+
+            Assert.False(vm.CameraEnabled);
+            await vm.ToggleCameraPrivacyCommand.ExecuteAsync(null);
+            Assert.True(vm.CameraEnabled);
+            await vm.ToggleCameraPrivacyCommand.ExecuteAsync(null);
+            Assert.False(vm.CameraEnabled);
         }
 
         [Fact]
@@ -591,6 +996,78 @@ namespace SON.Desktop.Tests
             Assert.NotNull(vm.CloseMiniCommand);
             vm.CloseMiniCommand.Execute(null);
             Assert.True(eventFired);
+        }
+
+        [Fact]
+        public async Task Test_WorkflowViewModel_Dashboard_Approval_And_Controls()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new WorkflowViewModel(mockIpc);
+
+            await vm.RefreshDashboardAsync();
+            Assert.Single(vm.FilteredWorkflows);
+            Assert.Equal(1, vm.PendingApprovalCount);
+            Assert.NotNull(vm.SelectedDetail);
+            Assert.Equal("1/2 verified (50%)", vm.SelectedDetail!.Progress.DisplayProgressText);
+            Assert.Single(vm.SelectedPendingApprovals);
+            Assert.Equal(2, vm.SelectedEvents.Count);
+
+            // Approve step
+            await vm.ApproveTicketAsync(vm.SelectedPendingApprovals[0]);
+            Assert.Equal("Completed", vm.SelectedDetail!.Workflow.State);
+            Assert.Equal(100.0, vm.SelectedDetail!.Progress.Percent);
+
+            // Submit new objective
+            vm.ObjectiveInput = "Check local diagnostics";
+            await vm.SubmitObjectiveAsync();
+            Assert.Equal(string.Empty, vm.ObjectiveInput);
+            Assert.Equal(2, vm.AllWorkflows.Count);
+            Assert.Equal("wf_created_2", vm.SelectedDetail!.Workflow.WorkflowId);
+        }
+
+        [Fact]
+        public async Task Test_WorkflowViewModel_HandlesOfflineBackendSafely()
+        {
+            var mockIpc = new MockIpcClient { IsConnected = false };
+            var vm = new WorkflowViewModel(mockIpc);
+            vm.ObjectiveInput = "Should wait for backend";
+
+            await vm.RefreshDashboardAsync();
+            Assert.Contains("offline", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
+
+            await vm.SubmitObjectiveAsync();
+            Assert.Contains("offline", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
+            Assert.Single(mockIpc.MockWorkflows);
+        }
+
+        [Fact]
+        public async Task Test_WorkflowViewModel_ComputerUsePanel_BrowserInspectClose_And_WindowCapture()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new WorkflowViewModel(mockIpc);
+
+            await vm.RefreshDashboardAsync();
+            Assert.Single(vm.BrowserSessions);
+            Assert.Single(vm.VisibleWindows);
+            Assert.Single(vm.AppCapabilities);
+            Assert.NotNull(vm.SelectedPendingApprovals[0].ActionTargetSummary);
+
+            await vm.InspectBrowserSessionAsync(vm.BrowserSessions[0]);
+            Assert.Single(vm.BrowserTabs);
+            Assert.NotNull(vm.CurrentPageObservation);
+            Assert.True(vm.CurrentPageObservation!.PromptInjectionDetected);
+            Assert.Contains("UNTRUSTED WEB CONTENT GUARDED", vm.CurrentPageObservation.SafetySummary);
+
+            await vm.InspectSelectedWindowAsync(vm.VisibleWindows[0]);
+            Assert.NotNull(vm.WindowInspection);
+            Assert.True(vm.WindowInspection!.SupportsUia);
+
+            await vm.CaptureSelectedWindowAsync(vm.VisibleWindows[0]);
+            Assert.Equal(@"C:\AI\SON\data\captures\ipc_mock.jpg", vm.LastCapturePath);
+
+            await vm.CloseBrowserSessionAsync(vm.BrowserSessions[0]);
+            Assert.Equal(1, mockIpc.CloseBrowserSessionCalls);
+            Assert.Empty(vm.BrowserSessions);
         }
     }
 }

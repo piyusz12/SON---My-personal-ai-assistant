@@ -1,0 +1,491 @@
+use crate::camera::CameraManager;
+use crate::coordinates::CoordinateMapper;
+use crate::privacy::WebcamPrivacyController;
+use crate::verifier::compute_image_delta;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use image::{ImageFormat, Rgb, RgbImage};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use son_models::{ChatMessage, ChatRequest, OllamaClient, OllamaError};
+use son_security::{wrap_untrusted_content, SecurityAuditLogger};
+use son_windows::{NativeOcr, SafeFilesystem, ScreenInputController};
+use std::fs;
+use std::io::Cursor;
+use std::sync::Arc;
+use thiserror::Error;
+
+const MAX_VISION_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_VISION_DIMENSION: u32 = 1600;
+const VISION_NUM_CTX: usize = 2048;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisionCapabilityReport {
+    pub vision_model: Option<String>,
+    pub model_loaded_and_verified: bool,
+    pub live_response_preview: Option<String>,
+    pub ocr_available: bool,
+    pub available_vision_models: Vec<String>,
+    pub rejected_models: Vec<String>,
+    pub diagnostic: Option<String>,
+}
+
+#[derive(Debug, Error)]
+pub enum VisionError {
+    #[error("Screen or file read failed: {0}")]
+    Capture(String),
+
+    #[error("Vision model error: {0}")]
+    Model(String),
+
+    #[error("Visual target not found: {0}")]
+    TargetNotFound(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisionAnalysisResult {
+    pub width: u32,
+    pub height: u32,
+    pub model: String,
+    pub analysis: String,
+    pub ttft_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroundedTarget {
+    pub found: bool,
+    pub norm_x: f64,
+    pub norm_y: f64,
+    pub physical_x: i32,
+    pub physical_y: i32,
+    pub reason: String,
+}
+
+/// Rust-native screen/image/camera capture, Windows 11 OCR, visual grounding, and Ollama Vision analyzer.
+#[derive(Debug, Clone)]
+pub struct VisionManager {
+    ollama: Arc<OllamaClient>,
+    vision_model: Arc<Mutex<String>>,
+    audit: Arc<SecurityAuditLogger>,
+    pub privacy: Arc<WebcamPrivacyController>,
+    pub camera: Arc<CameraManager>,
+}
+
+impl VisionManager {
+    pub fn new(
+        ollama: Arc<OllamaClient>,
+        vision_model: impl Into<String>,
+        audit: Arc<SecurityAuditLogger>,
+    ) -> Self {
+        let privacy = Arc::new(WebcamPrivacyController::default());
+        let camera = Arc::new(CameraManager::new(Arc::clone(&privacy)));
+        Self {
+            ollama,
+            vision_model: Arc::new(Mutex::new(vision_model.into())),
+            audit,
+            privacy,
+            camera,
+        }
+    }
+
+    pub fn active_vision_model(&self) -> String {
+        self.vision_model.lock().clone()
+    }
+
+    pub fn set_vision_model(&self, model: impl Into<String>) {
+        *self.vision_model.lock() = model.into();
+    }
+
+    pub fn capture_screen_base64(&self, quality: u8) -> Result<(String, u32, u32), VisionError> {
+        let cap = ScreenInputController::capture_primary_screen_jpeg(quality)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        let encoded = STANDARD.encode(&cap.jpeg_bytes);
+        Ok((encoded, cap.width, cap.height))
+    }
+
+    pub fn ocr_bytes(&self, image_bytes: &[u8]) -> Result<String, VisionError> {
+        let text = NativeOcr::extract_text_from_image_bytes(image_bytes)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        Ok(wrap_untrusted_content(
+            &text,
+            "native_winrt_ocr",
+            "ocr_text",
+            "vision",
+            Some(&self.audit),
+        ))
+    }
+
+    pub fn ocr_screen(&self) -> Result<String, VisionError> {
+        let cap = ScreenInputController::capture_primary_screen_jpeg(90)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        self.ocr_bytes(&cap.jpeg_bytes)
+    }
+
+    pub fn ocr_image_file(&self, image_path: &str) -> Result<String, VisionError> {
+        let valid = SafeFilesystem::validate_path(image_path, false)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        let bytes = fs::read(&valid).map_err(|e| VisionError::Capture(e.to_string()))?;
+        self.ocr_bytes(&bytes)
+    }
+
+    pub async fn analyze_image_file(
+        &self,
+        image_path: &str,
+        prompt: &str,
+    ) -> Result<VisionAnalysisResult, VisionError> {
+        let valid = SafeFilesystem::validate_path(image_path, false)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        let bytes = fs::read(&valid).map_err(|e| VisionError::Capture(e.to_string()))?;
+        if bytes.is_empty() || bytes.len() > MAX_VISION_IMAGE_BYTES {
+            return Err(VisionError::Capture(format!(
+                "Image size {} bytes exceeds valid bounds (1..={} bytes)",
+                bytes.len(),
+                MAX_VISION_IMAGE_BYTES
+            )));
+        }
+        let img =
+            image::load_from_memory(&bytes).map_err(|e| VisionError::Capture(e.to_string()))?;
+        let (encoded, w, h) = Self::prepare_image_payload(&img, &bytes)?;
+        self.analyze_base64(encoded, w, h, prompt, image_path).await
+    }
+
+    pub async fn analyze_screen(&self, prompt: &str) -> Result<VisionAnalysisResult, VisionError> {
+        let (b64, width, height) = self.capture_screen_base64(75)?;
+        self.analyze_base64(b64, width, height, prompt, "screen_capture")
+            .await
+    }
+
+    /// Verify local Ollama vision capability and WinRT OCR availability independently.
+    pub async fn check_capability(
+        &self,
+        run_live_inference: bool,
+    ) -> Result<VisionCapabilityReport, VisionError> {
+        let preferred = self.active_vision_model();
+        let probe = self
+            .ollama
+            .probe_vision_models(&preferred)
+            .await
+            .map_err(|e| VisionError::Model(e.to_string()))?;
+        let available: Vec<String> = probe
+            .available_vision_models
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let rejected: Vec<String> = probe
+            .rejected_models
+            .iter()
+            .map(|r| format!("{}: {}", r.name, r.reason))
+            .collect();
+        let selected = probe.selected_model.clone();
+        if let Some(ref model) = selected {
+            self.set_vision_model(model.clone());
+        }
+
+        // Check WinRT OCR independently on a crisp 200x60 synthetic bitmap.
+        let mut ocr_img = RgbImage::from_pixel(200, 60, Rgb([255, 255, 255]));
+        for x in 10..50 {
+            for y in 15..45 {
+                ocr_img.put_pixel(x, y, Rgb([20, 40, 200]));
+            }
+        }
+        let mut png_bytes = Vec::new();
+        let ocr_ok = ocr_img
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .is_ok()
+            && NativeOcr::extract_text_from_image_bytes(&png_bytes).is_ok();
+
+        if !run_live_inference {
+            return Ok(VisionCapabilityReport {
+                vision_model: selected,
+                model_loaded_and_verified: false,
+                live_response_preview: None,
+                ocr_available: ocr_ok,
+                available_vision_models: available,
+                rejected_models: rejected,
+                diagnostic: None,
+            });
+        }
+
+        let Some(ref model) = selected else {
+            return Ok(VisionCapabilityReport {
+                vision_model: None,
+                model_loaded_and_verified: false,
+                live_response_preview: None,
+                ocr_available: ocr_ok,
+                available_vision_models: available,
+                rejected_models: rejected,
+                diagnostic: Some("No compatible local vision model found in Ollama.".to_string()),
+            });
+        };
+
+        let b64 = STANDARD.encode(&png_bytes);
+        match self
+            .chat_vision_once(
+                model,
+                &b64,
+                "Describe the colored rectangle and background in one brief sentence.",
+            )
+            .await
+        {
+            Ok(resp) => {
+                let text = resp.message.content.trim().to_string();
+                let valid = !text.is_empty();
+                Ok(VisionCapabilityReport {
+                    vision_model: Some(resp.model),
+                    model_loaded_and_verified: valid,
+                    live_response_preview: Some(text),
+                    ocr_available: ocr_ok,
+                    available_vision_models: available,
+                    rejected_models: rejected,
+                    diagnostic: None,
+                })
+            }
+            Err(e) => Ok(VisionCapabilityReport {
+                vision_model: Some(model.clone()),
+                model_loaded_and_verified: false,
+                live_response_preview: None,
+                ocr_available: ocr_ok,
+                available_vision_models: available,
+                rejected_models: rejected,
+                diagnostic: Some(e.to_string()),
+            }),
+        }
+    }
+
+    fn prepare_image_payload(
+        img: &image::DynamicImage,
+        raw_bytes: &[u8],
+    ) -> Result<(String, u32, u32), VisionError> {
+        if img.width() <= MAX_VISION_DIMENSION
+            && img.height() <= MAX_VISION_DIMENSION
+            && raw_bytes.len() <= 4 * 1024 * 1024
+        {
+            return Ok((STANDARD.encode(raw_bytes), img.width(), img.height()));
+        }
+        let resized = img.resize(
+            MAX_VISION_DIMENSION,
+            MAX_VISION_DIMENSION,
+            image::imageops::FilterType::Triangle,
+        );
+        let mut jpeg = Vec::new();
+        let mut enc =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(Cursor::new(&mut jpeg), 82);
+        enc.encode_image(&resized)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        Ok((STANDARD.encode(&jpeg), resized.width(), resized.height()))
+    }
+
+    async fn chat_vision_once(
+        &self,
+        model: &str,
+        b64: &str,
+        prompt: &str,
+    ) -> Result<son_models::ChatResponse, OllamaError> {
+        let mut msg = ChatMessage::user(prompt);
+        msg.images = vec![b64.to_string()];
+        let req = ChatRequest {
+            model: model.to_string(),
+            messages: vec![msg],
+            tools: Vec::new(),
+            temperature: 0.1,
+            num_ctx: VISION_NUM_CTX,
+            think: Some(false),
+        };
+        self.ollama.chat(&req).await
+    }
+
+    async fn chat_vision_with_local_fallback(
+        &self,
+        b64: &str,
+        prompt: &str,
+    ) -> Result<son_models::ChatResponse, VisionError> {
+        let primary = self.active_vision_model();
+        match self.chat_vision_once(&primary, b64, prompt).await {
+            Ok(resp) => Ok(resp),
+            Err(first_err) => {
+                if let Ok(probe) = self.ollama.probe_vision_models(&primary).await {
+                    if let Some(alt) = probe
+                        .selected_model
+                        .filter(|m| !m.eq_ignore_ascii_case(&primary))
+                    {
+                        if let Ok(resp) = self.chat_vision_once(&alt, b64, prompt).await {
+                            self.set_vision_model(alt);
+                            return Ok(resp);
+                        }
+                    }
+                }
+                Err(VisionError::Model(first_err.to_string()))
+            }
+        }
+    }
+
+    async fn analyze_base64(
+        &self,
+        b64: String,
+        width: u32,
+        height: u32,
+        prompt: &str,
+        source: &str,
+    ) -> Result<VisionAnalysisResult, VisionError> {
+        let full_prompt =
+            format!("Analyze this Windows desktop image concisely and answer: {prompt}");
+        let resp = self
+            .chat_vision_with_local_fallback(&b64, &full_prompt)
+            .await?;
+
+        let safe_analysis = wrap_untrusted_content(
+            &resp.message.content,
+            source,
+            "vision_analysis",
+            "vision",
+            Some(&self.audit),
+        );
+
+        Ok(VisionAnalysisResult {
+            width,
+            height,
+            model: resp.model,
+            analysis: safe_analysis,
+            ttft_ms: resp.ttft_ms,
+        })
+    }
+
+    /// Ground a UI control visually via local vision LLM into physical Win32 coordinates,
+    /// returning structured coordinates validated against virtual desktop bounds.
+    pub async fn ground_ui_target(
+        &self,
+        target: &str,
+        window_title: Option<&str>,
+    ) -> Result<GroundedTarget, VisionError> {
+        let (b64, _, _) = self.capture_screen_base64(75)?;
+        let win_hint = window_title.unwrap_or("active screen");
+        let prompt = format!(
+            "Locate UI element '{target}' inside '{win_hint}'. Reply strictly with raw JSON only: {{\"found\": true/false, \"x\": normalized_x_0_to_1, \"y\": normalized_y_0_to_1, \"reason\": \"short explanation\"}}"
+        );
+        let resp = self.chat_vision_with_local_fallback(&b64, &prompt).await?;
+        let clean = resp
+            .message
+            .content
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        let parsed: serde_json::Value = serde_json::from_str(clean)
+            .map_err(|e| VisionError::Model(format!("Unparseable grounding JSON: {e}")))?;
+
+        let found = parsed
+            .get("found")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let reason = parsed
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        if !found {
+            return Err(VisionError::TargetNotFound(reason));
+        }
+        let nx = parsed.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        let ny = parsed.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0);
+        let pt = CoordinateMapper::normalized_to_physical(nx, ny)
+            .map_err(|e| VisionError::TargetNotFound(e.to_string()))?;
+
+        Ok(GroundedTarget {
+            found: true,
+            norm_x: nx,
+            norm_y: ny,
+            physical_x: pt.x,
+            physical_y: pt.y,
+            reason,
+        })
+    }
+
+    /// Execute grounded click or text entry with pre/post pixel diff verification (zero blind retry).
+    pub async fn visual_interact(
+        &self,
+        target: &str,
+        window_title: Option<&str>,
+        action: &str,
+        text: Option<&str>,
+    ) -> Result<serde_json::Value, VisionError> {
+        let grounded = self.ground_ui_target(target, window_title).await?;
+        let before = ScreenInputController::capture_primary_screen_jpeg(60)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+
+        let (x, y) = (grounded.physical_x, grounded.physical_y);
+        let act = action.to_ascii_lowercase();
+        let text_owned = text.map(ToOwned::to_owned);
+
+        tokio::task::spawn_blocking(move || {
+            let bounds = son_windows::window::WindowBounds {
+                left: x - 10,
+                top: y - 10,
+                right: x + 10,
+                bottom: y + 10,
+            };
+            ScreenInputController::click_validated(x, y, false, Some(&bounds))?;
+            if act == "type_text" {
+                if let Some(txt) = text_owned {
+                    ScreenInputController::type_text(&txt)?;
+                }
+            }
+            Ok::<_, son_windows::input::InputError>(())
+        })
+        .await
+        .map_err(|e| VisionError::Capture(e.to_string()))?
+        .map_err(|e| VisionError::Capture(e.to_string()))?;
+
+        let after = ScreenInputController::capture_primary_screen_jpeg(60)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+        let diff = compute_image_delta(&before.jpeg_bytes, &after.jpeg_bytes, 0.5)
+            .map_err(|e| VisionError::Capture(e.to_string()))?;
+
+        Ok(serde_json::json!({
+            "grounded": grounded,
+            "visual_changed": diff.changed,
+            "mean_abs_diff": diff.mean_abs_diff,
+        }))
+    }
+
+    pub fn map_normalized_point(&self, nx: f64, ny: f64) -> Result<(i32, i32), String> {
+        CoordinateMapper::normalized_to_physical(nx, ny)
+            .map(|p| (p.x, p.y))
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::verifier::compute_image_delta;
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn maps_coordinates_verifies_image_diff_and_keeps_webcam_disabled_by_default() {
+        let ctrl = WebcamPrivacyController::default();
+        let st = ctrl.tick_standby_check();
+        assert!(!st.camera_enabled);
+
+        let cam_mgr = CameraManager::default();
+        assert!(cam_mgr.capture_single_frame_and_release(0).is_err());
+
+        let pt = CoordinateMapper::normalized_to_physical(0.5, 0.5).unwrap();
+        assert!(pt.x != 0 || pt.y != 0);
+
+        let img1 = RgbImage::from_pixel(16, 16, Rgb([10, 20, 30]));
+        let img2 = RgbImage::from_pixel(16, 16, Rgb([200, 210, 220]));
+        let mut b1 = Vec::new();
+        let mut b2 = Vec::new();
+        img1.write_to(&mut Cursor::new(&mut b1), ImageFormat::Png)
+            .unwrap();
+        img2.write_to(&mut Cursor::new(&mut b2), ImageFormat::Png)
+            .unwrap();
+
+        let report = compute_image_delta(&b1, &b2, 5.0).unwrap();
+        assert!(report.changed);
+        assert!(report.mean_abs_diff > 100.0);
+    }
+}

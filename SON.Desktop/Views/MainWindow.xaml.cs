@@ -17,7 +17,7 @@ namespace SON.Desktop.Views
         private const int WM_NCHITTEST = 0x0084;
         private const int HTMAXBUTTON = 9;
 
-        private static readonly string LogsDirectory = @"C:\AI\SON\logs";
+        private static string LogsDirectory => SonPaths.LogsDirectory;
 
         private static void SafeLogLifecycle(string message)
         {

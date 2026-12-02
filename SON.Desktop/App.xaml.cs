@@ -15,7 +15,7 @@ namespace SON.Desktop
     {
         private IServiceProvider? _serviceProvider;
 
-        private static readonly string LogsDirectory = @"C:\AI\SON\logs";
+        private static string LogsDirectory => SonPaths.LogsDirectory;
 
         private static void SafeLogLifecycle(string message)
         {
@@ -42,6 +42,7 @@ namespace SON.Desktop
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            SonPaths.EnsureLayout();
 
             this.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
@@ -120,6 +121,7 @@ namespace SON.Desktop
             services.AddSingleton<FilesViewModel>();
             services.AddSingleton<CodeViewModel>();
             services.AddSingleton<TasksViewModel>();
+            services.AddSingleton<WorkflowViewModel>();
             services.AddSingleton<SettingsViewModel>();
             services.AddSingleton<SecurityViewModel>();
             services.AddSingleton<MiniCompanionViewModel>();
@@ -138,6 +140,7 @@ namespace SON.Desktop
                     NavigationPage.Files => sp.GetRequiredService<FilesViewModel>(),
                     NavigationPage.Code => sp.GetRequiredService<CodeViewModel>(),
                     NavigationPage.Tasks => sp.GetRequiredService<TasksViewModel>(),
+                    NavigationPage.Workflows => sp.GetRequiredService<WorkflowViewModel>(),
                     NavigationPage.Security => sp.GetRequiredService<SecurityViewModel>(),
                     NavigationPage.Settings => sp.GetRequiredService<SettingsViewModel>(),
                     _ => sp.GetRequiredService<HomeViewModel>(),
