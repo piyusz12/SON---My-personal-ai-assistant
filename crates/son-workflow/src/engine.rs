@@ -606,6 +606,13 @@ impl WorkflowEngine {
                     .record_failed_workflow(&detail.workflow, &summary)
                     .await;
                 self.emit_bus(
+                    EventType::WorkflowFailed,
+                    workflow_id,
+                    Some(&failed_step.step_id),
+                    &corr_id,
+                    json!({ "state": "Failed", "error": reason }),
+                );
+                self.emit_bus(
                     EventType::WorkflowUpdated,
                     workflow_id,
                     Some(&failed_step.step_id),

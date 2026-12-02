@@ -21,6 +21,7 @@ son-memory = { path = "../son-memory" }
 son-models = { path = "../son-models" }
 son-runtime = { path = "../son-runtime" }
 son-security = { path = "../son-security" }
+son-telemetry = { path = "../son-telemetry" }
 son-tools = { path = "../son-tools" }
 son-vision = { path = "../son-vision" }
 son-voice = { path = "../son-voice" }

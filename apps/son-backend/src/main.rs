@@ -133,6 +133,39 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Reconcile durable V4.2 automation routines/schedules before opening IPC listeners.
+    match orchestrator.automation.recover_on_startup().await {
+        Ok(rep) => {
+            tracing::info!(
+                loaded = rep.loaded_routines,
+                reconciled = rep.reconciled_schedules,
+                skipped = rep.skipped_missed_runs,
+                recovery_marked = rep.interrupted_marked_recovery,
+                "SON V4.2 startup automation scheduler recovery reconciled"
+            );
+            if rep.interrupted_marked_recovery > 0 || rep.reconciled_schedules > 0 {
+                supervisor.event_bus.publish(
+                    son_runtime::EventType::BackendRecovered,
+                    "automation",
+                    std::collections::BTreeMap::from([(
+                        "reconciled_schedules".to_string(),
+                        serde_json::json!(rep.reconciled_schedules),
+                    )]),
+                    None,
+                    None,
+                );
+            }
+        }
+        Err(e) => tracing::warn!(error = %e, "Automation startup recovery warning"),
+    }
+
+    // Spawn durable background scheduler, filesystem/process watchers, and condition monitor.
+    let autom_bg = Arc::clone(&orchestrator.automation);
+    supervisor.spawn_managed("automation-scheduler", move |token| async move {
+        autom_bg.run_background_loop(token).await;
+        Ok(())
+    });
+
     // Connect configured MCP servers asynchronously without blocking IPC startup.
     let mcp_bg = Arc::clone(&orchestrator.mcp);
     supervisor.spawn_managed("mcp-connector", move |token| async move {
@@ -187,6 +220,7 @@ async fn main() -> Result<()> {
         .await
         .context("Failed waiting for Ctrl+C")?;
 
+    let _ = orchestrator.automation.stop_active_runs("system:shutdown");
     orchestrator.workflow.shutdown_token.cancel();
     orchestrator.browser.close_all_sessions();
     supervisor.shutdown(Duration::from_secs(3)).await?;

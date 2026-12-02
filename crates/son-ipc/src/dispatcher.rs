@@ -1,3 +1,4 @@
+use crate::automation_handlers::dispatch_automation_action;
 use crate::computer_use_handlers::dispatch_computer_use_action;
 use crate::workflow_handlers::dispatch_workflow_action;
 use chrono::Local;
@@ -777,6 +778,10 @@ impl ProtocolDispatcher {
 
             a if a.starts_with("browser.") || a.starts_with("computer.") => {
                 dispatch_computer_use_action(orch, a, payload, request_id).await
+            }
+
+            a if a.starts_with("routine.") || a.starts_with("automation.") => {
+                dispatch_automation_action(orch, a, payload, request_id).await
             }
 
             _ => Err(format!("Unknown IPC action: '{action}'")),

@@ -84,12 +84,27 @@ namespace SON.Desktop
 
             var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
             var mainVm = _serviceProvider.GetRequiredService<MainWindowViewModel>();
+            var tray = _serviceProvider.GetRequiredService<TrayService>();
+            var ipc = _serviceProvider.GetRequiredService<IIpcClient>();
+            tray.InitializeTray();
+            mainWindow.AttachTrayService(tray);
+            tray.PauseAllRequested += () => { _ = ipc.GlobalAutomationControlAsync("automation.pause_all"); };
+            tray.ResumeAllRequested += () => { _ = ipc.GlobalAutomationControlAsync("automation.resume_all"); };
+            tray.StopActiveRunsRequested += () => { _ = ipc.GlobalAutomationControlAsync("automation.stop_active"); };
             this.MainWindow = mainWindow;
             mainWindow.DataContext = mainVm;
 
+            bool startInTray = Array.Exists(e.Args, a => string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase));
             try
             {
-                mainWindow.Show();
+                if (!startInTray)
+                {
+                    mainWindow.Show();
+                }
+                else
+                {
+                    SafeLogLifecycle("Started minimized in system tray (--tray)");
+                }
             }
             catch (System.Runtime.InteropServices.COMException comEx) when ((uint)comEx.ErrorCode == 0x88980406)
             {
@@ -109,6 +124,7 @@ namespace SON.Desktop
             services.AddSingleton<IIpcClient, NamedPipeIpcClient>();
             services.AddSingleton<IBackendProcessManager, BackendProcessManager>();
             services.AddSingleton<IScreenCaptureService, ScreenCaptureService>();
+            services.AddSingleton<TrayService>();
 
             // ViewModels
             services.AddSingleton<MainWindowViewModel>();
@@ -162,6 +178,9 @@ namespace SON.Desktop
 
                 var ipcClient = _serviceProvider.GetService<IIpcClient>();
                 ipcClient?.Dispose();
+
+                var tray = _serviceProvider.GetService<TrayService>();
+                tray?.Dispose();
             }
             base.OnExit(e);
         }

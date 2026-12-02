@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -456,6 +457,187 @@ namespace SON.Desktop.Tests
             });
         }
 
+        public bool MockGlobalPaused { get; set; } = false;
+        public List<BackgroundRoutineDto> MockRoutines { get; } = new()
+        {
+            new BackgroundRoutineDto
+            {
+                RoutineId = "rtn_mock_1",
+                Name = "Daily Project Health Summary",
+                Description = "Daily 8:00 AM project status check",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = "assisted",
+                ApprovalPolicy = "always_ask_protected",
+                Timezone = "Local",
+                ResolvedIanaTimezone = "Asia/Kolkata",
+                DstBehaviorNote = "TZ Asia/Kolkata: ambiguous=run first occurrence",
+                NextRunAt = "2026-12-03T02:30:00Z"
+            }
+        };
+        public List<RoutineRunDto> MockRoutineRuns { get; } = new()
+        {
+            new RoutineRunDto
+            {
+                RunId = "rrun_mock_wait",
+                RoutineId = "rtn_mock_1",
+                RoutineVersion = 1,
+                TriggerEventId = "sched_1",
+                TriggerSource = "scheduler",
+                WorkflowId = "wf_demo_1",
+                State = "AwaitingApproval",
+                ApprovalState = "PENDING",
+                ApprovalId = "wfappr_1"
+            }
+        };
+        public NotificationPreferencesDto MockNotifPrefs { get; set; } = new();
+
+        public Task<AutomationStatusResponseDto?> GetAutomationCenterStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<AutomationStatusResponseDto?>(new AutomationStatusResponseDto
+            {
+                Status = "SUCCESS",
+                AutomationStatus = new AutomationEngineStatusDto
+                {
+                    SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                    GlobalPaused = MockGlobalPaused,
+                    TotalRoutines = MockRoutines.Count,
+                    EnabledRoutines = MockRoutines.Count(r => r.Enabled),
+                    DisabledRoutines = MockRoutines.Count(r => !r.Enabled),
+                    ActiveRuns = MockRoutineRuns.Count(r => r.State is "Running" or "AwaitingApproval"),
+                    WaitingApprovals = MockRoutineRuns.Count(r => r.IsAwaitingApproval),
+                    FailedRuns = MockRoutineRuns.Count(r => r.State == "Failed"),
+                    HostTimezone = "Asia/Kolkata"
+                },
+                NotificationPreferences = MockNotifPrefs,
+                Notifications = new List<RoutineNotificationDto>
+                {
+                    new RoutineNotificationDto { NotificationId = "ntf_1", Title = "Approval Needed", Message = "Daily routine waiting review", Severity = "warning" }
+                }
+            });
+        }
+
+        public Task<List<BackgroundRoutineDto>> ListBackgroundRoutinesAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.ToList());
+
+        public Task<BackgroundRoutineDto?> CreateBackgroundRoutineAsync(object routineSpec, CancellationToken cancellationToken = default)
+        {
+            var json = JsonSerializer.SerializeToElement(routineSpec);
+            var created = new BackgroundRoutineDto
+            {
+                RoutineId = $"rtn_mock_{MockRoutines.Count + 1}",
+                Name = json.GetProperty("name").GetString() ?? "New Routine",
+                Description = json.TryGetProperty("description", out var d) ? (d.GetString() ?? "") : "",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = json.TryGetProperty("autonomy_profile", out var ap) ? (ap.GetString() ?? "assisted") : "assisted",
+                Timezone = json.TryGetProperty("timezone", out var tz) ? (tz.GetString() ?? "Local") : "Local"
+            };
+            MockRoutines.Insert(0, created);
+            return Task.FromResult<BackgroundRoutineDto?>(created);
+        }
+
+        public Task<BackgroundRoutineDto?> UpdateBackgroundRoutineAsync(string routineId, object patchSpec, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                var json = JsonSerializer.SerializeToElement(patchSpec);
+                if (json.TryGetProperty("name", out var n)) existing.Name = n.GetString() ?? existing.Name;
+                existing.Version++;
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<bool> DeleteBackgroundRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.RemoveAll(r => r.RoutineId == routineId) > 0);
+
+        public Task<BackgroundRoutineDto?> SetRoutineLifecycleAsync(string routineId, string action, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                switch (action)
+                {
+                    case "routine.enable": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                    case "routine.disable": existing.Enabled = false; existing.State = "Disabled"; break;
+                    case "routine.pause": existing.State = "Paused"; break;
+                    case "routine.resume": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                }
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<BackgroundRoutineDto?> DuplicateRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+        {
+            var src = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (src == null) return Task.FromResult<BackgroundRoutineDto?>(null);
+            var copy = new BackgroundRoutineDto { RoutineId = $"rtn_copy_{MockRoutines.Count + 1}", Name = $"{src.Name} (Copy)", Enabled = false, State = "Disabled", Version = 1 };
+            MockRoutines.Add(copy);
+            return Task.FromResult<BackgroundRoutineDto?>(copy);
+        }
+
+        public Task<RoutineRunDto?> RunRoutineNowAsync(string routineId, bool wait = true, CancellationToken cancellationToken = default)
+        {
+            var run = new RoutineRunDto
+            {
+                RunId = $"rrun_manual_{MockRoutineRuns.Count + 1}",
+                RoutineId = routineId,
+                RoutineVersion = 1,
+                TriggerEventId = "manual_1",
+                TriggerSource = "manual",
+                WorkflowId = "wf_manual_1",
+                State = "Completed",
+                ResultSummary = "Executed via V4 WorkflowEngine"
+            };
+            MockRoutineRuns.Insert(0, run);
+            return Task.FromResult<RoutineRunDto?>(run);
+        }
+
+        public Task<List<RoutineRunDto>> GetRoutineRunsAsync(string? routineId = null, int limit = 40, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.IsNullOrEmpty(routineId) ? MockRoutineRuns.ToList() : MockRoutineRuns.Where(r => r.RoutineId == routineId).ToList());
+
+        public Task<List<RoutineEventDto>> GetRoutineEventsAsync(string routineId, long sinceId = 0, CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<RoutineEventDto>
+            {
+                new RoutineEventDto { Id = 1, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 1, EventType = "TriggerDetected", Actor = "scheduler" },
+                new RoutineEventDto { Id = 2, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 2, EventType = "ApprovalRequested", Actor = "usr_primary" }
+            });
+
+        public Task<RoutineRunDto?> ApproveRoutineRunAsync(string routineId, string runId, string approvalId, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Completed"; r.ApprovalState = "APPROVED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<RoutineRunDto?> RejectRoutineRunAsync(string routineId, string runId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Failed"; r.ApprovalState = "DENIED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<AutomationEngineStatusDto?> GlobalAutomationControlAsync(string action, CancellationToken cancellationToken = default)
+        {
+            if (action == "automation.pause_all") MockGlobalPaused = true;
+            if (action == "automation.resume_all") MockGlobalPaused = false;
+            return Task.FromResult<AutomationEngineStatusDto?>(new AutomationEngineStatusDto
+            {
+                SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                GlobalPaused = MockGlobalPaused,
+                TotalRoutines = MockRoutines.Count
+            });
+        }
+
+        public Task<bool> SetNotificationPreferencesAsync(NotificationPreferencesDto prefs, CancellationToken cancellationToken = default)
+        {
+            MockNotifPrefs = prefs;
+            return Task.FromResult(true);
+        }
+
         public void Dispose() { }
     }
 
@@ -576,6 +758,187 @@ namespace SON.Desktop.Tests
                 ImagePath = @"C:\AI\SON\data\captures\ipc_mock.jpg",
                 ByteCount = 4096
             });
+        }
+
+        public bool MockGlobalPaused { get; set; } = false;
+        public List<BackgroundRoutineDto> MockRoutines { get; } = new()
+        {
+            new BackgroundRoutineDto
+            {
+                RoutineId = "rtn_mock_1",
+                Name = "Daily Project Health Summary",
+                Description = "Daily 8:00 AM project status check",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = "assisted",
+                ApprovalPolicy = "always_ask_protected",
+                Timezone = "Local",
+                ResolvedIanaTimezone = "Asia/Kolkata",
+                DstBehaviorNote = "TZ Asia/Kolkata: ambiguous=run first occurrence",
+                NextRunAt = "2026-12-03T02:30:00Z"
+            }
+        };
+        public List<RoutineRunDto> MockRoutineRuns { get; } = new()
+        {
+            new RoutineRunDto
+            {
+                RunId = "rrun_mock_wait",
+                RoutineId = "rtn_mock_1",
+                RoutineVersion = 1,
+                TriggerEventId = "sched_1",
+                TriggerSource = "scheduler",
+                WorkflowId = "wf_demo_1",
+                State = "AwaitingApproval",
+                ApprovalState = "PENDING",
+                ApprovalId = "wfappr_1"
+            }
+        };
+        public NotificationPreferencesDto MockNotifPrefs { get; set; } = new();
+
+        public Task<AutomationStatusResponseDto?> GetAutomationCenterStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<AutomationStatusResponseDto?>(new AutomationStatusResponseDto
+            {
+                Status = "SUCCESS",
+                AutomationStatus = new AutomationEngineStatusDto
+                {
+                    SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                    GlobalPaused = MockGlobalPaused,
+                    TotalRoutines = MockRoutines.Count,
+                    EnabledRoutines = MockRoutines.Count(r => r.Enabled),
+                    DisabledRoutines = MockRoutines.Count(r => !r.Enabled),
+                    ActiveRuns = MockRoutineRuns.Count(r => r.State is "Running" or "AwaitingApproval"),
+                    WaitingApprovals = MockRoutineRuns.Count(r => r.IsAwaitingApproval),
+                    FailedRuns = MockRoutineRuns.Count(r => r.State == "Failed"),
+                    HostTimezone = "Asia/Kolkata"
+                },
+                NotificationPreferences = MockNotifPrefs,
+                Notifications = new List<RoutineNotificationDto>
+                {
+                    new RoutineNotificationDto { NotificationId = "ntf_1", Title = "Approval Needed", Message = "Daily routine waiting review", Severity = "warning" }
+                }
+            });
+        }
+
+        public Task<List<BackgroundRoutineDto>> ListBackgroundRoutinesAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.ToList());
+
+        public Task<BackgroundRoutineDto?> CreateBackgroundRoutineAsync(object routineSpec, CancellationToken cancellationToken = default)
+        {
+            var json = JsonSerializer.SerializeToElement(routineSpec);
+            var created = new BackgroundRoutineDto
+            {
+                RoutineId = $"rtn_mock_{MockRoutines.Count + 1}",
+                Name = json.GetProperty("name").GetString() ?? "New Routine",
+                Description = json.TryGetProperty("description", out var d) ? (d.GetString() ?? "") : "",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = json.TryGetProperty("autonomy_profile", out var ap) ? (ap.GetString() ?? "assisted") : "assisted",
+                Timezone = json.TryGetProperty("timezone", out var tz) ? (tz.GetString() ?? "Local") : "Local"
+            };
+            MockRoutines.Insert(0, created);
+            return Task.FromResult<BackgroundRoutineDto?>(created);
+        }
+
+        public Task<BackgroundRoutineDto?> UpdateBackgroundRoutineAsync(string routineId, object patchSpec, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                var json = JsonSerializer.SerializeToElement(patchSpec);
+                if (json.TryGetProperty("name", out var n)) existing.Name = n.GetString() ?? existing.Name;
+                existing.Version++;
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<bool> DeleteBackgroundRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.RemoveAll(r => r.RoutineId == routineId) > 0);
+
+        public Task<BackgroundRoutineDto?> SetRoutineLifecycleAsync(string routineId, string action, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                switch (action)
+                {
+                    case "routine.enable": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                    case "routine.disable": existing.Enabled = false; existing.State = "Disabled"; break;
+                    case "routine.pause": existing.State = "Paused"; break;
+                    case "routine.resume": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                }
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<BackgroundRoutineDto?> DuplicateRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+        {
+            var src = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (src == null) return Task.FromResult<BackgroundRoutineDto?>(null);
+            var copy = new BackgroundRoutineDto { RoutineId = $"rtn_copy_{MockRoutines.Count + 1}", Name = $"{src.Name} (Copy)", Enabled = false, State = "Disabled", Version = 1 };
+            MockRoutines.Add(copy);
+            return Task.FromResult<BackgroundRoutineDto?>(copy);
+        }
+
+        public Task<RoutineRunDto?> RunRoutineNowAsync(string routineId, bool wait = true, CancellationToken cancellationToken = default)
+        {
+            var run = new RoutineRunDto
+            {
+                RunId = $"rrun_manual_{MockRoutineRuns.Count + 1}",
+                RoutineId = routineId,
+                RoutineVersion = 1,
+                TriggerEventId = "manual_1",
+                TriggerSource = "manual",
+                WorkflowId = "wf_manual_1",
+                State = "Completed",
+                ResultSummary = "Executed via V4 WorkflowEngine"
+            };
+            MockRoutineRuns.Insert(0, run);
+            return Task.FromResult<RoutineRunDto?>(run);
+        }
+
+        public Task<List<RoutineRunDto>> GetRoutineRunsAsync(string? routineId = null, int limit = 40, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.IsNullOrEmpty(routineId) ? MockRoutineRuns.ToList() : MockRoutineRuns.Where(r => r.RoutineId == routineId).ToList());
+
+        public Task<List<RoutineEventDto>> GetRoutineEventsAsync(string routineId, long sinceId = 0, CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<RoutineEventDto>
+            {
+                new RoutineEventDto { Id = 1, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 1, EventType = "TriggerDetected", Actor = "scheduler" },
+                new RoutineEventDto { Id = 2, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 2, EventType = "ApprovalRequested", Actor = "usr_primary" }
+            });
+
+        public Task<RoutineRunDto?> ApproveRoutineRunAsync(string routineId, string runId, string approvalId, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Completed"; r.ApprovalState = "APPROVED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<RoutineRunDto?> RejectRoutineRunAsync(string routineId, string runId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Failed"; r.ApprovalState = "DENIED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<AutomationEngineStatusDto?> GlobalAutomationControlAsync(string action, CancellationToken cancellationToken = default)
+        {
+            if (action == "automation.pause_all") MockGlobalPaused = true;
+            if (action == "automation.resume_all") MockGlobalPaused = false;
+            return Task.FromResult<AutomationEngineStatusDto?>(new AutomationEngineStatusDto
+            {
+                SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                GlobalPaused = MockGlobalPaused,
+                TotalRoutines = MockRoutines.Count
+            });
+        }
+
+        public Task<bool> SetNotificationPreferencesAsync(NotificationPreferencesDto prefs, CancellationToken cancellationToken = default)
+        {
+            MockNotifPrefs = prefs;
+            return Task.FromResult(true);
         }
 
         public void Dispose() { }
@@ -1068,6 +1431,61 @@ namespace SON.Desktop.Tests
             await vm.CloseBrowserSessionAsync(vm.BrowserSessions[0]);
             Assert.Equal(1, mockIpc.CloseBrowserSessionCalls);
             Assert.Empty(vm.BrowserSessions);
+        }
+
+        [Fact]
+        public async Task Test_AutomationCenter_Routines_Lifecycle_GlobalPause_Approvals_And_Offline()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new AutomationViewModel(mockIpc);
+
+            // 1. Refresh loads dashboard, routines, history, events & pending approval
+            await vm.RefreshCenterAsync();
+            Assert.Single(vm.Routines);
+            Assert.Single(vm.PendingApprovals);
+            Assert.Equal("Active", vm.SchedulerStateText);
+            Assert.Equal(2, vm.SelectedRoutineEvents.Count);
+
+            // 2. Create a routine (#44)
+            vm.OpenAddDialog();
+            vm.NewName = "Morning Briefing";
+            vm.NewObjectiveTemplate = "Summarize local folder status";
+            await vm.SaveRoutineAsync();
+            Assert.Equal(2, vm.Routines.Count);
+            Assert.False(vm.IsAddDialogOpen);
+
+            // 3. Edit routine (#45)
+            vm.SelectedRoutine = vm.Routines[0];
+            vm.OpenEditDialog();
+            vm.NewName = "Morning Briefing Updated";
+            await vm.SaveRoutineAsync();
+            Assert.Equal("Morning Briefing Updated", vm.SelectedRoutine!.Name);
+            Assert.Equal(2, vm.SelectedRoutine.Version);
+
+            // 4. Enable / Disable / Manual Run (#46, #47)
+            await vm.DisableSelectedRoutineAsync();
+            Assert.False(vm.SelectedRoutine.Enabled);
+            await vm.EnableSelectedRoutineAsync();
+            Assert.True(vm.SelectedRoutine.Enabled);
+            await vm.RunRoutineNowAsync();
+            Assert.Contains(vm.SelectedRoutineRuns, r => r.TriggerSource == "manual" && r.State == "Completed");
+
+            // 5. Pause all & Resume all automation (#48, #49)
+            await vm.PauseAllAutomationAsync();
+            Assert.True(vm.IsGlobalPaused);
+            Assert.Equal("Scheduler Paused", vm.SchedulerStateText);
+            await vm.ResumeAllAutomationAsync();
+            Assert.False(vm.IsGlobalPaused);
+
+            // 6. Approve or reject pending work (#50, #51)
+            await vm.ApproveRoutineRunAsync(vm.PendingApprovals[0]);
+            Assert.Empty(vm.PendingApprovals);
+
+            // 7. Backend unavailable state (#52)
+            mockIpc.IsConnected = false;
+            await vm.RefreshCenterAsync();
+            Assert.False(vm.BackendOnline);
+            Assert.Equal("Backend Unavailable", vm.SchedulerStateText);
         }
     }
 }

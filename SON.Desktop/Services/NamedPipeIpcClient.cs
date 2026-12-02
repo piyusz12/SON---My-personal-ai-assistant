@@ -576,6 +576,128 @@ namespace SON.Desktop.Services
             return null;
         }
 
+        public async Task<AutomationStatusResponseDto?> GetAutomationCenterStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("automation.get_status", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return JsonSerializer.Deserialize<AutomationStatusResponseDto>(resp.Payload.GetRawText(), JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<List<BackgroundRoutineDto>> ListBackgroundRoutinesAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.list", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routines", out var arr))
+            {
+                try { return JsonSerializer.Deserialize<List<BackgroundRoutineDto>>(arr.GetRawText(), JsonOptions) ?? new(); } catch { }
+            }
+            return new();
+        }
+
+        public async Task<BackgroundRoutineDto?> CreateBackgroundRoutineAsync(object routineSpec, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.create", new { schema_version = "1.0", routine = routineSpec, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutine(resp);
+        }
+
+        public async Task<BackgroundRoutineDto?> UpdateBackgroundRoutineAsync(string routineId, object patchSpec, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.update", new { schema_version = "1.0", routine_id = routineId, patch = patchSpec, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutine(resp);
+        }
+
+        public async Task<bool> DeleteBackgroundRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.delete", new { schema_version = "1.0", routine_id = routineId, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("deleted", out var del) && del.GetBoolean();
+        }
+
+        public async Task<BackgroundRoutineDto?> SetRoutineLifecycleAsync(string routineId, string action, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(action, new { schema_version = "1.0", routine_id = routineId, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutine(resp);
+        }
+
+        public async Task<BackgroundRoutineDto?> DuplicateRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.duplicate", new { schema_version = "1.0", routine_id = routineId, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutine(resp);
+        }
+
+        public async Task<RoutineRunDto?> RunRoutineNowAsync(string routineId, bool wait = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.run_now", new { schema_version = "1.0", routine_id = routineId, wait, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutineRun(resp);
+        }
+
+        public async Task<List<RoutineRunDto>> GetRoutineRunsAsync(string? routineId = null, int limit = 40, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.get_runs", new { schema_version = "1.0", routine_id = routineId, limit, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("runs", out var arr))
+            {
+                try { return JsonSerializer.Deserialize<List<RoutineRunDto>>(arr.GetRawText(), JsonOptions) ?? new(); } catch { }
+            }
+            return new();
+        }
+
+        public async Task<List<RoutineEventDto>> GetRoutineEventsAsync(string routineId, long sinceId = 0, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.get_events", new { schema_version = "1.0", routine_id = routineId, since_id = sinceId, limit = 100, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("events", out var arr))
+            {
+                try { return JsonSerializer.Deserialize<List<RoutineEventDto>>(arr.GetRawText(), JsonOptions) ?? new(); } catch { }
+            }
+            return new();
+        }
+
+        public async Task<RoutineRunDto?> ApproveRoutineRunAsync(string routineId, string runId, string approvalId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.approve", new { schema_version = "1.0", routine_id = routineId, run_id = runId, approval_id = approvalId, auto_resume = true, decision_by = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutineRun(resp);
+        }
+
+        public async Task<RoutineRunDto?> RejectRoutineRunAsync(string routineId, string runId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("routine.reject", new { schema_version = "1.0", routine_id = routineId, run_id = runId, approval_id = approvalId, reason, decision_by = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return ParseRoutineRun(resp);
+        }
+
+        public async Task<AutomationEngineStatusDto?> GlobalAutomationControlAsync(string action, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(action, new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("automation_status", out var st))
+            {
+                try { return JsonSerializer.Deserialize<AutomationEngineStatusDto>(st.GetRawText(), JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<bool> SetNotificationPreferencesAsync(NotificationPreferencesDto prefs, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("automation.set_preferences", new { schema_version = "1.0", preferences = prefs, actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+        }
+
+        private static BackgroundRoutineDto? ParseRoutine(IpcResponseEnvelope? resp)
+        {
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routine", out var r))
+            {
+                try { return JsonSerializer.Deserialize<BackgroundRoutineDto>(r.GetRawText(), JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        private static RoutineRunDto? ParseRoutineRun(IpcResponseEnvelope? resp)
+        {
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("run", out var r))
+            {
+                try { return JsonSerializer.Deserialize<RoutineRunDto>(r.GetRawText(), JsonOptions); } catch { }
+            }
+            return null;
+        }
+
         private static WorkflowDetailDto? ParseWorkflowDetail(IpcResponseEnvelope? resp)
         {
             if (resp == null) return null;

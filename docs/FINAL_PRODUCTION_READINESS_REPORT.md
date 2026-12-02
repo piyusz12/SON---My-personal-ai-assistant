@@ -179,3 +179,11 @@ See [WINDOWS_INSTALLATION_GUIDE.md](file:///C:/AI/SON/docs/WINDOWS_INSTALLATION_
 - **Cloud E2B Code Sandbox (`E2B_API_KEY`):** See [SANDBOX_SETUP.md](file:///C:/AI/SON/docs/SANDBOX_SETUP.md).
 - **Windows Troubleshooting:** See [WINDOWS_TROUBLESHOOTING.md](file:///C:/AI/SON/docs/WINDOWS_TROUBLESHOOTING.md).
 
+---
+
+## 19. SON V4.1 & V4.2 Evolution Addendum
+
+- **SON V4.1 Browser & Computer Use:** See [SON_V4_1_COMPUTER_USE_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_1_COMPUTER_USE_ARCHITECTURE.md) and [COMPUTER_USE_TEST_REPORT.md](file:///C:/AI/SON/docs/COMPUTER_USE_TEST_REPORT.md).
+- **SON V4.2 Background Agent & Scheduler:** See [SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_2_BACKGROUND_AGENT_ARCHITECTURE.md) and [AUTOMATION_TEST_REPORT.md](file:///C:/AI/SON/docs/AUTOMATION_TEST_REPORT.md) (`96/96` Rust workspace tests and `23/23` .NET 8 tests passing cleanly).
+
+

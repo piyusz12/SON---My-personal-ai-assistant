@@ -13,6 +13,7 @@ namespace SON.Desktop.Views
         private MiniCompanionWindow? _miniWindow;
         private HwndSource? _hwndSource;
         private bool _isTaskbarMinimized = false;
+        private TrayService? _trayService;
 
         private const int WM_NCHITTEST = 0x0084;
         private const int HTMAXBUTTON = 9;
@@ -37,6 +38,12 @@ namespace SON.Desktop.Views
             };
             Closing += (s, e) => {
                 SafeLogLifecycle($"MainWindow.Closing event (Cancel: {e.Cancel})");
+                if (_trayService != null && _trayService.ContinueRunningInTray && !_trayService.IsExitRequested)
+                {
+                    e.Cancel = true;
+                    Hide();
+                    _trayService.ShowNotification("SON V4.2", "Continuing in system tray so active background routines keep running.");
+                }
             };
             Closed += (s, e) => {
                 SafeLogLifecycle("MainWindow.Closed event");
@@ -151,6 +158,13 @@ namespace SON.Desktop.Views
             _isTaskbarMinimized = true;
             HideMiniCompanion();
             WindowState = WindowState.Minimized;
+        }
+
+        public void AttachTrayService(TrayService tray)
+        {
+            _trayService = tray;
+            tray.ShowMainWindowRequested += () => Dispatcher.Invoke(RestoreFromMini);
+            tray.ExitCompletelyRequested += () => Dispatcher.Invoke(() => Close());
         }
 
         public void RestoreFromMini()

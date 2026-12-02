@@ -12,6 +12,7 @@ axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 serde_json.workspace = true
+son-automation = { path = "../son-automation" }
 son-browser = { path = "../son-browser" }
 son-core = { path = "../son-core" }
 son-execution = { path = "../son-execution" }
@@ -34,4 +35,5 @@ uuid.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 son-config = { path = "../son-config" }
+son-telemetry = { path = "../son-telemetry" }
 tempfile = "3.15"

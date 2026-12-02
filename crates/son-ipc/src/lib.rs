@@ -1,3 +1,4 @@
+pub mod automation_handlers;
 pub mod computer_use_handlers;
 pub mod dispatcher;
 pub mod http_api;

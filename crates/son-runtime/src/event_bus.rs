@@ -29,6 +29,17 @@ pub enum EventType {
     WorkflowCreated,
     WorkflowUpdated,
     WorkflowCompleted,
+    WorkflowFailed,
+    BrowserSessionCrashed,
+    ComputerUseFailed,
+    ApprovalExpired,
+    BackendRecovered,
+    RoutineTriggered,
+    RoutineRunStarted,
+    RoutineRunCompleted,
+    RoutineRunFailed,
+    AutomationPaused,
+    AutomationResumed,
 }
 
 impl EventType {

@@ -3,7 +3,10 @@ use crate::intent_router::{IntentRouter, IntentType};
 use crate::planner::ThinkingTracker;
 use parking_lot::RwLock;
 use serde_json::{json, Value};
-use son_automation::{DesktopAutomationStore, RoutineManager, WhatsAppService};
+use son_automation::{
+    AutomationEngine, AutomationEngineConfig, DesktopAutomationStore, RoutineManager,
+    WhatsAppService,
+};
 use son_browser::BrowserManager;
 use son_config::SonConfig;
 use son_execution::{
@@ -13,12 +16,13 @@ use son_execution::{
 use son_mcp::MCPManager;
 use son_memory::MemoryManager;
 use son_models::{ChatMessage, ChatRequest, GpuManager, OllamaClient};
-use son_runtime::{EventBus, EventType};
+use son_runtime::{EventBus, EventType, HealthMonitor};
 use son_security::policy::RiskTier;
 use son_security::{
     create_trusted_context, ApprovalManager, IdentityManager, SecurityAuditLogger, SecurityContext,
     SecurityPolicyEngine, SessionManager, SYSTEM_INSTRUCTIONS_POLICY,
 };
+use son_telemetry::PerformanceMetrics;
 use son_tools::{
     DefensiveToolRegistry, DockerAdapter, GitAdapter, ToolCategory, ToolDefinition,
     ToolParameterSpec, ToolRegistryError, VscodeAdapter, WebClient,
@@ -62,6 +66,7 @@ pub struct SonOrchestrator {
     pub web: Arc<WebClient>,
     pub routines: Arc<RoutineManager>,
     pub desktop_automations: Arc<DesktopAutomationStore>,
+    pub automation: Arc<AutomationEngine>,
     pub whatsapp: Arc<WhatsAppService>,
     pub thinking: Arc<ThinkingTracker>,
     pub events: Arc<EventBus>,
@@ -191,6 +196,23 @@ impl SonOrchestrator {
             Arc::clone(&computer_use),
         ));
 
+        let automation = AutomationEngine::open(
+            config.paths.memory_dir.join("son_automations.db"),
+            AutomationEngineConfig::default(),
+            Arc::clone(&workflow),
+            registry.clone(),
+            Arc::clone(&policy),
+            Arc::clone(&identity),
+            Arc::clone(&sessions),
+            Arc::clone(&audit),
+            Arc::clone(&events),
+            Arc::new(PerformanceMetrics::new()),
+            Arc::new(HealthMonitor::new()),
+            None,
+            None,
+        )
+        .map_err(|e| format!("Failed opening AutomationEngine: {e}"))?;
+
         let orch = Arc::new(Self {
             config,
             identity,
@@ -211,6 +233,7 @@ impl SonOrchestrator {
             web,
             routines,
             desktop_automations,
+            automation,
             whatsapp,
             thinking: Arc::new(ThinkingTracker::default()),
             events,
