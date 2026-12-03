@@ -120,13 +120,18 @@ namespace SON.Desktop.Tests
 
             // ViewModel filter + navigation + command dispatch benchmark
             var mockIpc = new MockIpcClient();
+            string benchChatPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_bench_conv_{Guid.NewGuid():N}.json");
+            var chatVmBench = new ChatViewModel(mockIpc, null, null, benchChatPath);
+            var wfVmBench = new WorkflowViewModel(mockIpc);
+            var homeVmBench = new HomeViewModel(mockIpc, null!);
+            var secVmBench = new SecurityViewModel(mockIpc);
             var nav = new NavigationService(page => page switch
             {
-                NavigationPage.Home => new HomeViewModel(mockIpc, null!),
-                NavigationPage.Chat => new ChatViewModel(mockIpc),
-                NavigationPage.Security => new SecurityViewModel(mockIpc),
-                NavigationPage.Workflows => new WorkflowViewModel(mockIpc),
-                _ => new HomeViewModel(mockIpc, null!)
+                NavigationPage.Home => homeVmBench,
+                NavigationPage.Chat => chatVmBench,
+                NavigationPage.Security => secVmBench,
+                NavigationPage.Workflows => wfVmBench,
+                _ => homeVmBench
             });
 
             var swNav = Stopwatch.StartNew();

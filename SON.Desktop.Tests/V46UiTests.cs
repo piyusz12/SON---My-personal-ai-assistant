@@ -838,5 +838,58 @@ namespace SON.Desktop.Tests
             serverCts.Cancel();
             await Task.WhenAll(serverTasks);
         }
+
+        [Fact]
+        public async Task Test30_NamedPipeIpcClient_SurfacesUnauthorizedError_InsteadOfEmptyTurn()
+        {
+            string pipeName = "son_v46_unauth_test_" + Guid.NewGuid().ToString("N");
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+
+            var serverTask = Task.Run(async () =>
+            {
+                using var server = new System.IO.Pipes.NamedPipeServerStream(
+                    pipeName,
+                    System.IO.Pipes.PipeDirection.InOut,
+                    1,
+                    System.IO.Pipes.PipeTransmissionMode.Byte,
+                    System.IO.Pipes.PipeOptions.Asynchronous);
+                await server.WaitForConnectionAsync(cts.Token);
+
+                byte[] lenBuf = new byte[4];
+                int r = 0;
+                while (r < 4)
+                {
+                    int n = await server.ReadAsync(lenBuf.AsMemory(r, 4 - r), cts.Token);
+                    if (n == 0) return;
+                    r += n;
+                }
+                int reqLen = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(lenBuf);
+                byte[] reqBytes = new byte[reqLen];
+                int rr = 0;
+                while (rr < reqLen)
+                {
+                    int n = await server.ReadAsync(reqBytes.AsMemory(rr, reqLen - rr), cts.Token);
+                    if (n == 0) return;
+                    rr += n;
+                }
+
+                string reply = "{\"action\":\"chat_send\",\"payload\":{\"status\":\"UNAUTHORIZED\",\"message\":\"Named Pipe connection requires valid handshake.\"},\"error\":\"Unauthorized: handshake required\"}";
+                byte[] respBytes = System.Text.Encoding.UTF8.GetBytes(reply);
+                byte[] framed = new byte[4 + respBytes.Length];
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(framed.AsSpan(0, 4), respBytes.Length);
+                respBytes.CopyTo(framed, 4);
+                await server.WriteAsync(framed, cts.Token);
+                await server.FlushAsync(cts.Token);
+            });
+
+            using var client = new NamedPipeIpcClient(pipeName);
+            Assert.True(await client.ConnectAsync(cts.Token));
+            var chatRes = await client.SendChatAsync("hi", "conv_1", cts.Token);
+            Assert.NotNull(chatRes);
+            Assert.Equal("UNAUTHORIZED", chatRes!.Status);
+            Assert.False(string.IsNullOrEmpty(chatRes.Error));
+            Assert.Contains("Unauthorized", chatRes.Error);
+            await serverTask;
+        }
     }
 }

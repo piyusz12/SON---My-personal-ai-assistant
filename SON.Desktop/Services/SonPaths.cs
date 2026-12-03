@@ -19,13 +19,108 @@ namespace SON.Desktop.Services
         }
 
         public static string DataDirectory => Ensure("data");
+        public static string ConfigDirectory => Ensure("config");
+        public static string MemoryDirectory => Ensure("memory");
+        public static string SkillsDirectory => Ensure("skills");
         public static string LogsDirectory => Ensure("logs");
         public static string ScreenshotsDirectory => Ensure(Path.Combine("data", "screenshots"));
+        public static string IpcTokenFilePath => Path.Combine(ConfigDirectory, ".ipc_session_token");
         public static string PathInData(string relativePath) => Path.Combine(DataRoot, relativePath);
 
         public static void EnsureLayout()
         {
-            foreach (var directory in new[] { DataRoot, DataDirectory, LogsDirectory, Ensure("memory"), ScreenshotsDirectory }) { }
+            foreach (var directory in new[] { DataRoot, DataDirectory, ConfigDirectory, MemoryDirectory, SkillsDirectory, LogsDirectory, ScreenshotsDirectory }) { }
+        }
+
+        /// <summary>
+        /// Safely seeds legacy user databases, config files, and skills from a nearby repository root
+        /// into the runtime LocalAppData layout when destination files are missing.
+        /// </summary>
+        public static void SeedLegacyUserDataIfNeeded()
+        {
+            try
+            {
+                EnsureLayout();
+                string? legacyRoot = FindLegacyRepoRoot();
+                if (string.IsNullOrEmpty(legacyRoot) ||
+                    string.Equals(Path.GetFullPath(legacyRoot), Path.GetFullPath(DataRoot), StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                // 1. Seed config JSON files if missing
+                foreach (string name in new[] { "contacts.json", "routines.json", "mcp_servers.json" })
+                {
+                    CopyIfMissing(Path.Combine(legacyRoot, "config", name), Path.Combine(ConfigDirectory, name));
+                }
+
+                // 2. Seed automations.json if missing
+                CopyIfMissing(Path.Combine(legacyRoot, "data", "automations.json"), Path.Combine(DataDirectory, "automations.json"));
+
+                // 3. Seed legacy Chroma vector database if missing
+                CopyIfMissing(Path.Combine(legacyRoot, "memory", "chroma.sqlite3"), Path.Combine(MemoryDirectory, "chroma.sqlite3"));
+
+                // 4. Seed structured & vector SQLite databases if destination doesn't exist yet
+                CopyIfMissing(Path.Combine(legacyRoot, "memory", "son_structured.db"), Path.Combine(MemoryDirectory, "son_structured.db"));
+                CopyIfMissing(Path.Combine(legacyRoot, "memory", "son_vectors.db"), Path.Combine(MemoryDirectory, "son_vectors.db"));
+
+                // 5. Seed skill manifests recursively if missing
+                string legacySkills = Path.Combine(legacyRoot, "skills");
+                if (Directory.Exists(legacySkills))
+                {
+                    CopyDirectoryFilesIfMissing(legacySkills, SkillsDirectory);
+                }
+            }
+            catch
+            {
+                // Best-effort migration should never abort startup
+            }
+        }
+
+        private static string? FindLegacyRepoRoot()
+        {
+            string? dir = AppContext.BaseDirectory;
+            for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
+            {
+                if (File.Exists(Path.Combine(dir, "memory", "son_structured.db")) ||
+                    File.Exists(Path.Combine(dir, "config", "routines.json")))
+                {
+                    return dir;
+                }
+                dir = Directory.GetParent(dir)?.FullName;
+            }
+            const string defaultRepo = @"C:\AI\SON";
+            if (File.Exists(Path.Combine(defaultRepo, "memory", "son_structured.db")))
+            {
+                return defaultRepo;
+            }
+            return null;
+        }
+
+        private static void CopyIfMissing(string src, string dst)
+        {
+            if (File.Exists(src) && !File.Exists(dst))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+                File.Copy(src, dst, overwrite: false);
+            }
+        }
+
+        private static void CopyDirectoryFilesIfMissing(string srcDir, string dstDir)
+        {
+            Directory.CreateDirectory(dstDir);
+            foreach (string file in Directory.GetFiles(srcDir))
+            {
+                string destFile = Path.Combine(dstDir, Path.GetFileName(file));
+                if (!File.Exists(destFile))
+                {
+                    File.Copy(file, destFile, overwrite: false);
+                }
+            }
+            foreach (string sub in Directory.GetDirectories(srcDir))
+            {
+                CopyDirectoryFilesIfMissing(sub, Path.Combine(dstDir, Path.GetFileName(sub)));
+            }
         }
 
         private static string Ensure(string relativePath)

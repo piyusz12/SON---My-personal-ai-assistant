@@ -1159,8 +1159,9 @@ namespace SON.Desktop.Tests
         public void Test_NavigationService_SwitchesPages()
         {
             var mockIpc = new MockIpcClient();
+            string tempHistory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_conv_{Guid.NewGuid():N}.json");
             var homeVm = new HomeViewModel(mockIpc, null!);
-            var chatVm = new ChatViewModel(mockIpc);
+            var chatVm = new ChatViewModel(mockIpc, null, null, tempHistory);
             var voiceVm = new VoiceViewModel(mockIpc);
             var memoryVm = new MemoryViewModel(mockIpc);
             var settingsVm = new SettingsViewModel(mockIpc);
@@ -1196,7 +1197,8 @@ namespace SON.Desktop.Tests
         public async Task Test_ChatViewModel_MessageSubmission_AndRendering()
         {
             var mockIpc = new MockIpcClient();
-            var chatVm = new ChatViewModel(mockIpc);
+            string tempHistory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_conv_{Guid.NewGuid():N}.json");
+            var chatVm = new ChatViewModel(mockIpc, null, null, tempHistory);
 
             int initialCount = chatVm.Messages.Count; // Welcome message seeded
 
@@ -1222,7 +1224,8 @@ namespace SON.Desktop.Tests
         public async Task Test_ChatViewModel_BackendUnavailable_DisplaysError()
         {
             var mockIpc = new MockIpcClient { ShouldFailChat = true };
-            var chatVm = new ChatViewModel(mockIpc);
+            string tempHistory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_conv_{Guid.NewGuid():N}.json");
+            var chatVm = new ChatViewModel(mockIpc, null, null, tempHistory);
 
             chatVm.InputText = "Hello offline bot";
             await chatVm.SendMessageCommand.ExecuteAsync(null);
@@ -1704,7 +1707,8 @@ namespace SON.Desktop.Tests
         public async Task Settings_And_Automation_V4_4_Runtime_Mode_And_Dedup_Work()
         {
             var mockIpc = new MockIpcClient();
-            var settingsVm = new SettingsViewModel(mockIpc);
+            string tempSettings = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_settings_{Guid.NewGuid():N}.json");
+            var settingsVm = new SettingsViewModel(mockIpc, new ThemeService(tempSettings), null, null, null, tempSettings);
             settingsVm.OnNavigatedTo();
             Assert.Contains("Auto", settingsVm.AvailableRuntimeModes);
             Assert.Contains("BatterySaver", settingsVm.AvailableRuntimeModes);

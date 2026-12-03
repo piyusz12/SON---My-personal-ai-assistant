@@ -34,12 +34,40 @@ namespace SON.Desktop.Services
             await _lock.WaitAsync(cancellationToken);
             try
             {
-                // 1. Check if backend is already listening on the pipe
+                SonPaths.SeedLegacyUserDataIfNeeded();
+
+                // 1. Check if backend is already listening on the pipe and authenticate using the local session token
                 bool connected = await _ipcClient.ConnectAsync(cancellationToken);
                 if (connected)
                 {
-                    await _ipcClient.HandshakeAsync("usr_primary", cancellationToken);
-                    return true;
+                    if (string.IsNullOrEmpty(_ipcClient.AuthToken) && File.Exists(SonPaths.IpcTokenFilePath))
+                    {
+                        try
+                        {
+                            _ipcClient.AuthToken = File.ReadAllText(SonPaths.IpcTokenFilePath).Trim();
+                        }
+                        catch { }
+                    }
+
+                    var hs = await _ipcClient.HandshakeAsync("usr_primary", cancellationToken);
+                    if (hs != null && string.Equals(hs.Status, "AUTHENTICATED", StringComparison.Ordinal))
+                    {
+                        return true;
+                    }
+
+                    // Existing backend holds a stale/orphaned token; restart it cleanly so desktop isn't stuck unauthorized
+                    await _ipcClient.DisconnectAsync();
+                    try
+                    {
+                        foreach (var stale in Process.GetProcessesByName("son-backend"))
+                        {
+                            using (stale)
+                            {
+                                try { stale.Kill(entireProcessTree: true); stale.WaitForExit(1000); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
                 }
 
                 // 2. If not connected, start the Native Rust backend process safely (No Shell Execution, No Python)
@@ -49,6 +77,11 @@ namespace SON.Desktop.Services
                 string projectRoot = SonPaths.DataRoot;
                 string ephemeralIpcToken = Guid.NewGuid().ToString("N");
                 _ipcClient.AuthToken = ephemeralIpcToken;
+                try
+                {
+                    File.WriteAllText(SonPaths.IpcTokenFilePath, ephemeralIpcToken);
+                }
+                catch { }
 
                 var startInfo = new ProcessStartInfo
                 {

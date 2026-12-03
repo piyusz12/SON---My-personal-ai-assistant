@@ -31,6 +31,9 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("error")]
         public string? Error { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
     }
 
     public class IpcResponseEnvelope
@@ -58,6 +61,9 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("error")]
         public string? Error { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
     }
 
     public class HandshakePayload
@@ -125,6 +131,9 @@ namespace SON.Desktop.Models
         [JsonPropertyName("error")]
         public string? Error { get; set; }
 
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
+
         [JsonPropertyName("risk_tier")]
         public string RiskTier { get; set; } = "low";
 
@@ -142,6 +151,9 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("error")]
         public string? Error { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
 
         [JsonPropertyName("duration_ms")]
         public double DurationMs { get; set; }

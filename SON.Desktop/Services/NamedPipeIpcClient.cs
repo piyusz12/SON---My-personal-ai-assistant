@@ -284,7 +284,9 @@ namespace SON.Desktop.Services
                     try
                     {
                         var hsResp = await ExchangeOnSlotAsync(slot, hsBuf, hsLen, cancellationToken);
-                        if (hsResp?.Payload.ValueKind == JsonValueKind.Object)
+                        if (hsResp?.Payload.ValueKind == JsonValueKind.Object &&
+                            hsResp.Payload.TryGetProperty("status", out var hsSt) &&
+                            string.Equals(hsSt.GetString(), "AUTHENTICATED", StringComparison.Ordinal))
                         {
                             slot.Authenticated = true;
                         }
@@ -296,7 +298,10 @@ namespace SON.Desktop.Services
                 }
 
                 var result = await ExchangeOnSlotAsync(slot, sendBuf, totalSendLen, cancellationToken);
-                if (isHandshake && result?.Payload.ValueKind == JsonValueKind.Object)
+                if (isHandshake &&
+                    result?.Payload.ValueKind == JsonValueKind.Object &&
+                    result.Payload.TryGetProperty("status", out var st) &&
+                    string.Equals(st.GetString(), "AUTHENTICATED", StringComparison.Ordinal))
                 {
                     slot.Authenticated = true;
                 }
@@ -361,11 +366,24 @@ namespace SON.Desktop.Services
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 var result = resp.Payload.Deserialize<ChatResult>(JsonOptions);
-                if (result != null && !string.IsNullOrEmpty(result.SessionId))
+                if (result != null)
                 {
-                    ActiveSessionId = result.SessionId;
+                    if (!string.IsNullOrEmpty(result.SessionId))
+                    {
+                        ActiveSessionId = result.SessionId;
+                    }
+                    if (string.IsNullOrEmpty(result.Error))
+                    {
+                        result.Error = !string.IsNullOrEmpty(resp.Error)
+                            ? resp.Error
+                            : (result.Status is "UNAUTHORIZED" or "ERROR" ? result.Message : null);
+                    }
                 }
                 return result;
+            }
+            if (resp != null && !string.IsNullOrEmpty(resp.Error))
+            {
+                return new ChatResult { Status = "ERROR", Error = resp.Error };
             }
             return null;
         }
