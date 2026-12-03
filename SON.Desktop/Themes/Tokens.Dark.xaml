@@ -1,0 +1,106 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ════════════════════════════════════════════════════════════════ -->
+    <!-- SON V4.6 — OBSIDIAN DARK DESIGN TOKENS                           -->
+    <!-- Calm, high-contrast, restrained Windows 11 AI workspace palette   -->
+    <!-- ════════════════════════════════════════════════════════════════ -->
+
+    <Color x:Key="AppBackgroundColor">#FF0B0F17</Color>
+    <Color x:Key="SidebarBackgroundColor">#FF0E131D</Color>
+    <Color x:Key="SurfaceColor">#FF131926</Color>
+    <Color x:Key="ElevatedSurfaceColor">#FF1A2233</Color>
+    <Color x:Key="SubtleSurfaceColor">#FF0F1520</Color>
+
+    <Color x:Key="TextPrimaryColor">#FFF1F5F9</Color>
+    <Color x:Key="TextSecondaryColor">#FFB8C4D4</Color>
+    <Color x:Key="TextMutedColor">#FF7D8DA3</Color>
+    <Color x:Key="TextOnAccentColor">#FFFFFFFF</Color>
+
+    <Color x:Key="BorderColor">#FF232E42</Color>
+    <Color x:Key="BorderStrongColor">#FF33435E</Color>
+
+    <Color x:Key="AccentColor">#FF2563EB</Color>
+    <Color x:Key="AccentHoverColor">#FF3B82F6</Color>
+    <Color x:Key="AccentPressedColor">#FF1D4ED8</Color>
+    <Color x:Key="AccentSubtleColor">#242563EB</Color>
+    <Color x:Key="AccentTextColor">#FF60A5FA</Color>
+
+    <Color x:Key="HoverColor">#FF1B2436</Color>
+    <Color x:Key="SelectedColor">#FF1E2B42</Color>
+
+    <Color x:Key="SuccessColor">#FF10B981</Color>
+    <Color x:Key="SuccessSubtleColor">#1E10B981</Color>
+    <Color x:Key="WarningColor">#FFF59E0B</Color>
+    <Color x:Key="WarningSubtleColor">#22F59E0B</Color>
+    <Color x:Key="ErrorColor">#FFEF4444</Color>
+    <Color x:Key="ErrorSubtleColor">#22EF4444</Color>
+    <Color x:Key="InfoColor">#FF38BDF8</Color>
+    <Color x:Key="InfoSubtleColor">#1E38BDF8</Color>
+
+    <Color x:Key="DisabledColor">#FF161D2B</Color>
+    <Color x:Key="DisabledTextColor">#FF536175</Color>
+    <Color x:Key="OverlayBackdropColor">#9904070D</Color>
+    <Color x:Key="UserBubbleBgColor">#FF1E3A6E</Color>
+    <Color x:Key="UserBubbleBorderColor">#FF325BA6</Color>
+
+    <!-- Primary Semantic Brushes -->
+    <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="{StaticResource SidebarBackgroundColor}" />
+    <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}" />
+    <SolidColorBrush x:Key="ElevatedSurfaceBrush" Color="{StaticResource ElevatedSurfaceColor}" />
+    <SolidColorBrush x:Key="SubtleSurfaceBrush" Color="{StaticResource SubtleSurfaceColor}" />
+
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}" />
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMutedColor}" />
+    <SolidColorBrush x:Key="TextOnAccentBrush" Color="{StaticResource TextOnAccentColor}" />
+
+    <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}" />
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="{StaticResource BorderStrongColor}" />
+
+    <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}" />
+    <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressedColor}" />
+    <SolidColorBrush x:Key="AccentSubtleBrush" Color="{StaticResource AccentSubtleColor}" />
+    <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentTextColor}" />
+
+    <SolidColorBrush x:Key="HoverBrush" Color="{StaticResource HoverColor}" />
+    <SolidColorBrush x:Key="SelectedBrush" Color="{StaticResource SelectedColor}" />
+
+    <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
+    <SolidColorBrush x:Key="SuccessSubtleBrush" Color="{StaticResource SuccessSubtleColor}" />
+    <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
+    <SolidColorBrush x:Key="WarningSubtleBrush" Color="{StaticResource WarningSubtleColor}" />
+    <SolidColorBrush x:Key="ErrorBrush" Color="{StaticResource ErrorColor}" />
+    <SolidColorBrush x:Key="ErrorSubtleBrush" Color="{StaticResource ErrorSubtleColor}" />
+    <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}" />
+    <SolidColorBrush x:Key="InfoSubtleBrush" Color="{StaticResource InfoSubtleColor}" />
+
+    <SolidColorBrush x:Key="DisabledBrush" Color="{StaticResource DisabledColor}" />
+    <SolidColorBrush x:Key="DisabledTextBrush" Color="{StaticResource DisabledTextColor}" />
+    <SolidColorBrush x:Key="OverlayBackdropBrush" Color="{StaticResource OverlayBackdropColor}" />
+    <SolidColorBrush x:Key="UserBubbleBgBrush" Color="{StaticResource UserBubbleBgColor}" />
+    <SolidColorBrush x:Key="UserBubbleBorderBrush" Color="{StaticResource UserBubbleBorderColor}" />
+
+    <!-- Legacy Compatibility Aliases (Mapped cleanly to Calm Semantic Tokens) -->
+    <SolidColorBrush x:Key="BgDarkBrush" Color="{StaticResource AppBackgroundColor}" />
+    <SolidColorBrush x:Key="BgSurfaceBrush" Color="{StaticResource SidebarBackgroundColor}" />
+    <SolidColorBrush x:Key="BgCardBrush" Color="{StaticResource SurfaceColor}" />
+    <SolidColorBrush x:Key="BorderDarkBrush" Color="{StaticResource BorderColor}" />
+    <SolidColorBrush x:Key="GlassBaseBrush" Color="{StaticResource SidebarBackgroundColor}" />
+    <SolidColorBrush x:Key="GlassSurfaceBrush" Color="{StaticResource SurfaceColor}" />
+    <SolidColorBrush x:Key="GlassCardBrush" Color="{StaticResource SurfaceColor}" />
+    <SolidColorBrush x:Key="GlassCardElevatedBrush" Color="{StaticResource ElevatedSurfaceColor}" />
+    <SolidColorBrush x:Key="GlassPillBrush" Color="{StaticResource ElevatedSurfaceColor}" />
+    <SolidColorBrush x:Key="GlassBorderBrush" Color="{StaticResource BorderColor}" />
+    <SolidColorBrush x:Key="GlassBorderHighlightBrush" Color="{StaticResource BorderStrongColor}" />
+    <SolidColorBrush x:Key="GlassBorderAccentBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentCyanBrush" Color="{StaticResource AccentTextColor}" />
+    <SolidColorBrush x:Key="AccentBlueBrush" Color="{StaticResource InfoColor}" />
+    <SolidColorBrush x:Key="AccentIndigoBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentPurpleBrush" Color="#FF8B5CF6" />
+    <SolidColorBrush x:Key="AccentEmeraldBrush" Color="{StaticResource SuccessColor}" />
+    <SolidColorBrush x:Key="AccentAmberBrush" Color="{StaticResource WarningColor}" />
+    <SolidColorBrush x:Key="AccentRoseBrush" Color="{StaticResource ErrorColor}" />
+</ResourceDictionary>

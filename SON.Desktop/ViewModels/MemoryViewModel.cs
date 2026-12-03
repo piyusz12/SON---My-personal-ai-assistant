@@ -13,6 +13,7 @@ namespace SON.Desktop.ViewModels
     public partial class MemoryViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
+        private readonly IConfirmationService? _confirmationService;
 
         [ObservableProperty]
         private string searchQuery = string.Empty;
@@ -35,9 +36,10 @@ namespace SON.Desktop.ViewModels
         public ObservableCollection<MemoryFactItem> Facts { get; } = new();
         private readonly ObservableCollection<MemoryFactItem> _allFacts = new();
 
-        public MemoryViewModel(IIpcClient ipcClient)
+        public MemoryViewModel(IIpcClient ipcClient, IConfirmationService? confirmationService = null)
         {
             _ipcClient = ipcClient;
+            _confirmationService = confirmationService;
         }
 
         public override void OnNavigatedTo()
@@ -138,6 +140,16 @@ namespace SON.Desktop.ViewModels
             {
                 StatusMessage = "Error: Backend disconnected.";
                 return;
+            }
+
+            if (_confirmationService != null)
+            {
+                bool ok = await _confirmationService.ConfirmAsync(
+                    "Delete Memory Fact",
+                    $"Permanently delete memory #{SelectedFact.Id} ('{SelectedFact.Fact}')?",
+                    "Delete Fact",
+                    isDanger: true);
+                if (!ok) return;
             }
 
             IsLoading = true;

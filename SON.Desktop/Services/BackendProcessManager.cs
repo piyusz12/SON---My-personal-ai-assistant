@@ -90,8 +90,9 @@ namespace SON.Desktop.Services
                 _backendProcess.BeginOutputReadLine();
                 _backendProcess.BeginErrorReadLine();
 
-                // 3. Retry connecting to the pipe for up to 8 seconds
-                for (int attempt = 0; attempt < 16; attempt++)
+                // 3. Fast adaptive-backoff retry connecting to the pipe (up to ~8.5 seconds total)
+                int[] retryDelaysMs = { 35, 50, 75, 100, 125, 150, 200, 250, 300, 350, 400, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500 };
+                for (int attempt = 0; attempt < retryDelaysMs.Length; attempt++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (_backendProcess.HasExited)
@@ -100,7 +101,7 @@ namespace SON.Desktop.Services
                         return false;
                     }
 
-                    await Task.Delay(500, cancellationToken);
+                    await Task.Delay(retryDelaysMs[attempt], cancellationToken);
                     if (await _ipcClient.ConnectAsync(cancellationToken))
                     {
                         await _ipcClient.HandshakeAsync("usr_primary", cancellationToken);

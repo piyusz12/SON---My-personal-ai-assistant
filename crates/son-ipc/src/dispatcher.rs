@@ -882,7 +882,11 @@ impl ProtocolDispatcher {
             })),
 
             "system.health" => {
-                let health_snapshot = orch.refresh_all_health_probes().await;
+                let force = payload
+                    .get("force")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let health_snapshot = orch.health_probes_cached_or_refresh(force).await;
                 let limits = orch.governor.evaluate_current();
                 let sample = orch.governor.latest_sample();
                 let breakers = orch.circuit_breakers.snapshots();

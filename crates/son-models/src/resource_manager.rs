@@ -392,7 +392,7 @@ impl ModelResourceManager {
 
     /// Bounded health & capability probe separating Ollama host reachability from configured model availability.
     pub async fn probe_capability(&self, cfg: &ModelsConfig) -> OllamaCapabilitySnapshot {
-        match self.ollama.list_models().await {
+        match self.ollama.list_models_cached().await {
             Ok(names) => {
                 let has = |target: &str| names.iter().any(|n| n == target || n.starts_with(target));
                 let main_ready = has(&cfg.main_model);

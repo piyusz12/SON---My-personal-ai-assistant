@@ -448,3 +448,40 @@ async fn scenarios_16_to_28_breakers_pressure_bundles_saturation_and_dependencie
 
     sup.shutdown(Duration::from_secs(2)).await.unwrap();
 }
+
+#[tokio::test]
+async fn v46_health_probe_cache_and_parallel_execution_stay_fast() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = SonConfig::load_from_root(dir.path()).unwrap();
+    cfg.paths.ensure_directories().unwrap();
+    cfg.models.ollama_host = "http://127.0.0.1:9".to_string();
+
+    let sup = RuntimeSupervisor::new(cfg.clone()).expect("supervisor");
+    let orch = SonOrchestrator::bootstrap_with_runtime(
+        Arc::clone(&sup.config),
+        Arc::clone(&sup.event_bus),
+        Arc::clone(&sup.health),
+        Arc::clone(&sup.diagnostics),
+        Arc::clone(&sup.circuit_breakers),
+        Arc::clone(&sup.registry),
+    )
+    .expect("orch");
+
+    let cold_start = std::time::Instant::now();
+    let cold_snap = orch.health_probes_cached_or_refresh(true).await;
+    let cold_ms = cold_start.elapsed().as_secs_f64() * 1000.0;
+    assert!(cold_snap.components.contains_key("sqlite_structured"));
+    assert!(cold_snap.components.contains_key("text_to_speech"));
+    assert!(cold_snap.components.contains_key("vision_ocr"));
+
+    let hot_start = std::time::Instant::now();
+    let hot_snap = orch.health_probes_cached_or_refresh(false).await;
+    let hot_ms = hot_start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(hot_snap.components.len(), cold_snap.components.len());
+    assert!(
+        hot_ms < 10.0,
+        "Cached singleflight health probe should return in <10ms, took {hot_ms:.2}ms (cold={cold_ms:.2}ms)"
+    );
+
+    sup.shutdown(Duration::from_secs(2)).await.unwrap();
+}

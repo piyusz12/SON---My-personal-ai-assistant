@@ -48,8 +48,10 @@ use son_windows::{
 use son_workflow::{WorkflowEngine, WorkflowEngineConfig};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+
+const HEALTH_PROBE_CACHE_TTL: Duration = Duration::from_millis(1500);
 
 const SON_PERSONA_PROMPT: &str = "You are SON — a local-first personal Windows AI assistant created by your Father (Dad). \
 Run deterministically on your Father's Windows 11 hardware (Ryzen 7 7840HS, RTX 4060 8GB, 16GB RAM). \
@@ -92,6 +94,7 @@ pub struct SonOrchestrator {
     pub computer_use: Arc<WindowsComputerUse>,
     pub computer_router: Arc<ComputerUseRouter>,
     active_model_override: RwLock<Option<String>>,
+    health_probe_cache: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl std::fmt::Debug for SonOrchestrator {
@@ -306,6 +309,7 @@ impl SonOrchestrator {
             computer_use,
             computer_router,
             active_model_override: RwLock::new(None),
+            health_probe_cache: tokio::sync::Mutex::new(None),
         });
         orch.register_native_tools();
         crate::computer_use_tools::register_computer_use_tools(&orch);
@@ -431,14 +435,55 @@ impl SonOrchestrator {
         })
     }
 
+    /// Return a coherent snapshot within the short singleflight TTL unless `force` is set.
+    pub async fn health_probes_cached_or_refresh(&self, force: bool) -> HealthSnapshot {
+        let mut guard = self.health_probe_cache.lock().await;
+        if !force {
+            if let Some(last_at) = *guard {
+                if last_at.elapsed() < HEALTH_PROBE_CACHE_TTL {
+                    return self.health.snapshot();
+                }
+            }
+        }
+        let snap = self.refresh_all_health_probes().await;
+        *guard = Some(Instant::now());
+        snap
+    }
+
     /// Bounded multi-subsystem health & readiness probe updating all 19 unified V4.5 health records.
     pub async fn refresh_all_health_probes(&self) -> HealthSnapshot {
         let t0 = Instant::now();
         let limits = self.refresh_governor_telemetry();
         let high_or_crit = limits.pressure_state >= ResourcePressureState::High;
 
+        // Run synchronous SQLite integrity, audio, SAPI, and WinRT OCR probes off the async executor
+        // in parallel with Ollama capability probing.
+        let mem = Arc::clone(&self.memory);
+        let io_future = tokio::task::spawn_blocking(move || {
+            let struct_res = mem.structured.check_health();
+            let vec_res = mem.vectors.check_health();
+            let audio_list = son_voice::list_audio_devices().unwrap_or_default();
+            let sapi_voices = son_voice::LocalTtsEngine::list_sapi_voices();
+            let ocr_ok = son_windows::NativeOcr::is_available();
+            (struct_res, vec_res, audio_list, sapi_voices, ocr_ok)
+        });
+        let (io_joined, ollama_probe) = tokio::join!(
+            io_future,
+            self.model_manager.probe_capability(&self.config.models)
+        );
+        let (struct_res, vec_res, audio_list, sapi_voices, ocr_ok) = match io_joined {
+            Ok(tuple) => tuple,
+            Err(_) => (
+                self.memory.structured.check_health(),
+                self.memory.vectors.check_health(),
+                son_voice::list_audio_devices().unwrap_or_default(),
+                son_voice::LocalTtsEngine::list_sapi_voices(),
+                son_windows::NativeOcr::is_available(),
+            ),
+        };
+
         // 1. Storage (SQLite structured + vector WAL)
-        match self.memory.structured.check_health() {
+        match struct_res {
             Ok(st) if st.integrity_ok => self.health.set_component_health(
                 "sqlite_structured",
                 ComponentHealthState::Healthy,
@@ -478,7 +523,7 @@ impl SonOrchestrator {
             ),
         }
 
-        match self.memory.vectors.check_health() {
+        match vec_res {
             Ok(st) if st.integrity_ok => self.health.set_component_health(
                 "sqlite_vector",
                 ComponentHealthState::Healthy,
@@ -656,10 +701,6 @@ impl SonOrchestrator {
             None,
         );
 
-        let ollama_probe = self
-            .model_manager
-            .probe_capability(&self.config.models)
-            .await;
         if ollama_probe.liveness_reachable {
             self.circuit_breakers.record_success("ollama");
             let ready = ollama_probe.main_model_ready;
@@ -724,7 +765,6 @@ impl SonOrchestrator {
         }
 
         // 5. Voice & Vision (cached non-intrusive checks; never enables webcam!)
-        let audio_list = son_voice::list_audio_devices().unwrap_or_default();
         let inputs = audio_list.iter().filter(|d| d.is_input).count();
         let outputs = audio_list.iter().filter(|d| d.is_output).count();
         self.health.set_component_health(
@@ -776,7 +816,6 @@ impl SonOrchestrator {
             None,
         );
 
-        let sapi_voices = son_voice::LocalTtsEngine::list_sapi_voices();
         self.health.set_component_health(
             "text_to_speech",
             if !sapi_voices.is_empty() {
@@ -793,7 +832,6 @@ impl SonOrchestrator {
             None,
         );
 
-        let ocr_ok = son_windows::NativeOcr::is_available();
         let cam_st = self.vision.privacy.tick_standby_check();
         self.health.set_component_health(
             "vision_ocr",

@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 const RETRY_DELAYS_MS: &[u64] = &[500, 1000, 2000];
 const HEALTH_CACHE_TTL_SECS: f64 = 30.0;
+const MODELS_CACHE_TTL_SECS: f64 = 5.0;
 const EMBED_CACHE_CAPACITY: usize = 1024;
 const MAX_CACHED_EMBED_TEXT_BYTES: usize = 256 * 1024;
 const EMBED_API_VERSION: &str = "api/embed/v1";
@@ -168,6 +169,7 @@ pub struct OllamaClient {
     base_url: String,
     http: Client,
     health_cache: Mutex<Option<(Instant, bool)>>,
+    models_cache: Mutex<Option<(Instant, Vec<String>)>>,
     model_revisions: Mutex<HashMap<String, String>>,
     embed_cache: Mutex<EmbedCacheState>,
     inflight_embeds: Mutex<HashMap<EmbedCacheKey, Arc<InflightSender>>>,
@@ -197,6 +199,7 @@ impl OllamaClient {
             base_url: clean,
             http,
             health_cache: Mutex::new(None),
+            models_cache: Mutex::new(None),
             model_revisions: Mutex::new(HashMap::new()),
             embed_cache: Mutex::new(EmbedCacheState {
                 lru: LruCache::new(cap),
@@ -250,16 +253,20 @@ impl OllamaClient {
         let resp = self
             .http
             .get(format!("{}/api/tags", self.base_url))
+            .timeout(Duration::from_millis(1200))
             .send()
             .await
-            .map_err(|e| OllamaError::Unreachable(e.to_string()))?;
+            .map_err(|e| {
+                *self.health_cache.lock() = Some((Instant::now(), false));
+                OllamaError::Unreachable(e.to_string())
+            })?;
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
             let txt = resp.text().await.unwrap_or_default();
             return Err(OllamaError::ApiError(code, txt));
         }
         let body: Value = resp.json().await?;
-        let names = body
+        let names: Vec<String> = body
             .get("models")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -272,7 +279,30 @@ impl OllamaClient {
                     .collect()
             })
             .unwrap_or_default();
+        let now = Instant::now();
+        *self.health_cache.lock() = Some((now, true));
+        *self.models_cache.lock() = Some((now, names.clone()));
         Ok(names)
+    }
+
+    /// Short-TTL cached `/api/tags` model list for rapid health/capability checks.
+    pub async fn list_models_cached(&self) -> Result<Vec<String>, OllamaError> {
+        {
+            let guard = self.models_cache.lock();
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed().as_secs_f64() < MODELS_CACHE_TTL_SECS {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        if let Some((ts, false)) = *self.health_cache.lock() {
+            if ts.elapsed().as_secs_f64() < MODELS_CACHE_TTL_SECS {
+                return Err(OllamaError::Unreachable(
+                    "Ollama cached unreachable within probe TTL".to_string(),
+                ));
+            }
+        }
+        self.list_models().await
     }
 
     pub async fn show_model(&self, model: &str) -> Result<ModelMetadata, OllamaError> {

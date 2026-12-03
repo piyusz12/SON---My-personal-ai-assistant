@@ -69,6 +69,18 @@ All project documentation is organized below by milestone and subsystem.
 - [V4_5_SOAK_TEST_REPORT.md](file:///C:/AI/SON/docs/V4_5_SOAK_TEST_REPORT.md)
 - [V4_5_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/V4_5_KNOWN_LIMITATIONS.md)
 
+## V4.6 — Unified Desktop Experience, Design System & UI/UX
+- [SON_V4_6_UI_UX_AUDIT.md](file:///C:/AI/SON/docs/SON_V4_6_UI_UX_AUDIT.md)
+- [SON_V4_6_PRODUCT_UX_ARCHITECTURE.md](file:///C:/AI/SON/docs/SON_V4_6_PRODUCT_UX_ARCHITECTURE.md)
+- [SON_V4_6_DESIGN_SYSTEM.md](file:///C:/AI/SON/docs/SON_V4_6_DESIGN_SYSTEM.md)
+- [SON_V4_6_NAVIGATION_MODEL.md](file:///C:/AI/SON/docs/SON_V4_6_NAVIGATION_MODEL.md)
+- [SON_V4_6_CHAT_EXPERIENCE.md](file:///C:/AI/SON/docs/SON_V4_6_CHAT_EXPERIENCE.md)
+- [SON_V4_6_AUTOMATION_WORKSPACE.md](file:///C:/AI/SON/docs/SON_V4_6_AUTOMATION_WORKSPACE.md)
+- [SON_V4_6_ACCESSIBILITY.md](file:///C:/AI/SON/docs/SON_V4_6_ACCESSIBILITY.md)
+- [SON_V4_6_RESPONSIVE_LAYOUT.md](file:///C:/AI/SON/docs/SON_V4_6_RESPONSIVE_LAYOUT.md)
+- [SON_V4_6_UI_TEST_REPORT.md](file:///C:/AI/SON/docs/SON_V4_6_UI_TEST_REPORT.md)
+- [SON_V4_6_KNOWN_LIMITATIONS.md](file:///C:/AI/SON/docs/SON_V4_6_KNOWN_LIMITATIONS.md)
+
 ## Setup, Packaging & Migration
 - [WINDOWS_INSTALLATION_GUIDE.md](file:///C:/AI/SON/docs/WINDOWS_INSTALLATION_GUIDE.md)
 - [WINDOWS_TROUBLESHOOTING.md](file:///C:/AI/SON/docs/WINDOWS_TROUBLESHOOTING.md)

@@ -646,17 +646,6 @@ namespace SON.Desktop.ViewModels
             return $"Step '{step.Title}' · Tool: {approval.ToolName} · Args: {preview}";
         }
 
-        private static void RunOnUi(Action action)
-        {
-            var disp = Application.Current?.Dispatcher;
-            if (disp == null || disp.CheckAccess())
-            {
-                action();
-            }
-            else
-            {
-                _ = disp.InvokeAsync(action);
-            }
-        }
+        private static void RunOnUi(Action action) => UiThread.Run(action);
     }
 }

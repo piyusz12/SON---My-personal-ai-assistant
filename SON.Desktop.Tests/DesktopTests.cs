@@ -712,6 +712,67 @@ namespace SON.Desktop.Tests
             return Task.FromResult<(bool, string, string?, string?)>((true, "Exported", path, "deadbeef"));
         }
 
+        public List<string> MockModels { get; } = new() { "llama3.2:latest", "qwen3-vl:8b", "nomic-embed-text:latest" };
+
+        public Task<ModelListResultDto?> ListModelsAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ModelListResultDto?>(new ModelListResultDto
+            {
+                Status = "SUCCESS",
+                ActiveModel = ActiveModel ?? "llama3.2:latest",
+                Models = MockModels.ToList()
+            });
+        }
+
+        public Task<VoiceDevicesResultDto?> GetVoiceDevicesAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<VoiceDevicesResultDto?>(new VoiceDevicesResultDto
+            {
+                Status = "SUCCESS",
+                State = "Idle",
+                PiperAvailable = true,
+                Devices = new List<AudioDeviceDto>
+                {
+                    new() { Name = "Default Microphone (WASAPI)", IsInput = true, IsDefault = true },
+                    new() { Name = "Speakers (Realtek Audio)", IsOutput = true, IsDefault = true }
+                }
+            });
+        }
+
+        public bool MockHindiAvailable { get; set; } = false;
+
+        public Task<SttCapabilitiesResultDto?> GetSttCapabilitiesAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<SttCapabilitiesResultDto?>(new SttCapabilitiesResultDto
+            {
+                Status = "SUCCESS",
+                Capabilities = new SttCapabilityReportDto
+                {
+                    EnglishOfflineAvailable = true,
+                    HindiHinglishOfflineAvailable = MockHindiAvailable,
+                    ProvisioningGuide = MockHindiAvailable ? null : "Install whisper-cli.exe and ggml-small.bin to enable offline Hindi/Hinglish."
+                },
+                SapiVoices = new List<string> { "Microsoft Zira Desktop" }
+            });
+        }
+
+        public Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default)
+            => Task.FromResult((true, "piper", false));
+
+        public Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default)
+        {
+            var created = new BrowserSessionDto
+            {
+                SessionId = $"bsess_mock_{MockBrowserSessions.Count + 1}",
+                BrowserKind = preferredBrowser ?? "chrome",
+                State = "active",
+                CurrentUrl = "about:blank",
+                TabCount = 1
+            };
+            MockBrowserSessions.Add(created);
+            return Task.FromResult<BrowserSessionDto?>(created);
+        }
+
         public void Dispose() { }
     }
 

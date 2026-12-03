@@ -1,10 +1,21 @@
 use crate::audio::{encode_wav_pcm16_mono, play_pcm_i16_interruptible_on_device};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use thiserror::Error;
+
+const SAPI_VOICE_CACHE_TTL: Duration = Duration::from_secs(60);
+type SapiVoiceCache = Mutex<Option<(Instant, Vec<String>)>>;
+static SAPI_VOICE_CACHE: LazyLock<SapiVoiceCache> = LazyLock::new(|| Mutex::new(None));
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
 
 #[derive(Debug, Error)]
 pub enum TtsError {
@@ -155,26 +166,39 @@ impl LocalTtsEngine {
     }
 
     pub fn list_sapi_voices() -> Vec<String> {
-        let out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices() | ForEach-Object { \"$($_.VoiceInfo.Culture.Name)|$($_.VoiceInfo.Name)\" }; $s.Dispose()",
-            ])
-            .output();
+        if let Ok(guard) = SAPI_VOICE_CACHE.lock() {
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < SAPI_VOICE_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices() | ForEach-Object { \"$($_.VoiceInfo.Culture.Name)|$($_.VoiceInfo.Name)\" }; $s.Dispose()",
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW_FLAG);
+        let out = cmd.output();
         let Ok(o) = out else {
             return Vec::new();
         };
         if !o.status.success() {
             return Vec::new();
         }
-        String::from_utf8_lossy(&o.stdout)
+        let voices: Vec<String> = String::from_utf8_lossy(&o.stdout)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .map(ToOwned::to_owned)
-            .collect()
+            .collect();
+        if let Ok(mut guard) = SAPI_VOICE_CACHE.lock() {
+            *guard = Some((Instant::now(), voices.clone()));
+        }
+        voices
     }
 }
 
@@ -310,4 +334,23 @@ fn find_default_piper_model() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LocalTtsEngine;
+    use std::time::Instant;
+
+    #[test]
+    fn sapi_voice_listing_uses_cache_after_first_call() {
+        let _warm = LocalTtsEngine::list_sapi_voices();
+        let t0 = Instant::now();
+        let cached = LocalTtsEngine::list_sapi_voices();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            elapsed_ms < 5.0,
+            "Cached SAPI voice enumeration should return instantaneously (<5ms), took {elapsed_ms:.2}ms"
+        );
+        let _ = cached;
+    }
 }

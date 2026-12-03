@@ -3,8 +3,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1160">
-    <Grid Background="Transparent" Margin="28,20,28,24">
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1120">
+    <Grid Margin="24,18,24,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -13,97 +13,98 @@
         </Grid.RowDefinitions>
 
         <!-- HEADER + WORKFLOW KPI SUMMARY -->
-        <Border Grid.Row="0" Style="{StaticResource GlassCard}" Padding="24,18" Margin="0,0,0,14">
+        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="Autonomous Agent &amp; Computer Use (SON V4.1)" FontSize="24" FontWeight="Bold" Margin="0,0,0,4" />
-                    <TextBlock Text="Durable multi-step DAG planning, isolated browser/UIA execution, PolicyEngine gating, checkpoints &amp; crash recovery."
-                               FontSize="13" Foreground="{StaticResource TextSecondaryBrush}" />
-                    <WrapPanel Margin="0,12,0,0">
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,0">
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource AccentCyanBrush}">
+                    <TextBlock Text="Durable Workflows" Style="{DynamicResource PageTitleTextStyle}" />
+                    <TextBlock Text="Structured execution plans, step dependencies, explicit approvals, and crash recovery checkpoints."
+                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                    <WrapPanel Margin="0,10,0,0">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource InfoBrush}">
                                 <Run Text="Active: " /><Run Text="{Binding ActiveCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,0">
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource AccentAmberBrush}">
-                                <Run Text="Pending Approvals: " /><Run Text="{Binding PendingApprovalCount, Mode=OneWay}" FontWeight="Bold" />
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource WarningBrush}">
+                                <Run Text="Awaiting Approval: " /><Run Text="{Binding PendingApprovalCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,0">
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}">
                                 <Run Text="Paused: " /><Run Text="{Binding PausedCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,0">
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource AccentEmeraldBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource SuccessBrush}">
                                 <Run Text="Completed: " /><Run Text="{Binding CompletedCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,0">
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource AccentRoseBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource ErrorBrush}">
                                 <Run Text="Failed: " /><Run Text="{Binding FailedCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4">
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource AccentAmberBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,0,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource WarningBrush}">
                                 <Run Text="Recovery Needed: " /><Run Text="{Binding RecoveryRequiredCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
                     </WrapPanel>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                    <Button Command="{Binding ToggleComputerUsePanelCommand}" Style="{StaticResource SecondaryButton}"
-                            Content="Computer Use Panel" Padding="14,7" Margin="0,0,8,0" />
-                    <Button Command="{Binding RefreshDashboardCommand}" Style="{StaticResource SecondaryButton}"
-                            Content="Refresh" Padding="14,7" />
-                </StackPanel>
+                <Button Grid.Column="1" Command="{Binding RefreshDashboardCommand}" Style="{DynamicResource SecondaryButton}"
+                        Content="Refresh" VerticalAlignment="Top" />
             </Grid>
         </Border>
 
         <!-- OBJECTIVE COMPOSER -->
-        <Border Grid.Row="1" Style="{StaticResource GlassCard}" Padding="16,12" Margin="0,0,0,14">
+        <Border Grid.Row="1" Style="{DynamicResource SectionCard}" Padding="14,10" Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBox Grid.Column="0" Text="{Binding ObjectiveInput, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="Submit a natural-language goal to generate, validate, and execute a durable workflow"
-                         Padding="12,8" Margin="0,0,12,0" FontSize="13.5" />
+                <Grid Grid.Column="0" Margin="0,0,12,0">
+                    <TextBox Text="{Binding ObjectiveInput, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="Enter an objective to plan and run as a durable workflow"
+                             AutomationProperties.Name="Workflow Objective Input" />
+                    <TextBlock Text="Describe a multi-step objective to plan and run..."
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                               Visibility="{Binding ObjectiveInput, Converter={StaticResource NullToVisibility}}" />
+                </Grid>
                 <CheckBox Grid.Column="1" IsChecked="{Binding AutoExecuteOnPlan}" Content="Auto-run safe steps"
-                          Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,14,0" />
-                <Button Grid.Column="2" Command="{Binding SubmitObjectiveCommand}" Style="{StaticResource AppleSendButton}"
-                        Content="Plan &amp; Submit" Padding="18,8" />
+                          VerticalAlignment="Center" Margin="0,0,14,0" />
+                <Button Grid.Column="2" Command="{Binding SubmitObjectiveCommand}" Style="{DynamicResource PrimaryButton}"
+                        Content="Plan &amp; Submit" Padding="16,8" />
             </Grid>
         </Border>
 
-        <!-- 3-COLUMN WORKFLOW DASHBOARD / DETAIL / ACTIVITY -->
+        <!-- 3-COLUMN WORKFLOW WORKSPACE -->
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="0.95*" />
-                <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="1.45*" />
-                <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="0.95*" />
+                <ColumnDefinition Width="0.9*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="1.5*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="0.9*" />
             </Grid.ColumnDefinitions>
 
-            <!-- LEFT: WORKFLOW DASHBOARD -->
-            <Border Grid.Column="0" Style="{StaticResource GlassCard}" Padding="16">
+            <!-- LEFT: VIRTUALIZED WORKFLOW QUEUE -->
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="WORKFLOW DASHBOARD" FontSize="10.5" FontWeight="Bold"
-                               Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,8" />
-                    <ItemsControl Grid.Row="1" ItemsSource="{Binding AvailableFilters}" Margin="0,0,0,10">
+                    <TextBlock Grid.Row="0" Text="WORKFLOWS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                    <ItemsControl Grid.Row="1" ItemsSource="{Binding AvailableFilters}" Margin="0,0,0,8">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
                                 <WrapPanel />
@@ -112,39 +113,40 @@
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <Button Command="{Binding DataContext.SetFilterCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                        CommandParameter="{Binding}"
-                                        Style="{StaticResource SecondaryButton}"
-                                        Content="{Binding}"
-                                        FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
+                                        CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}"
+                                        Content="{Binding}" FontSize="10.5" Padding="8,3" Margin="0,0,5,5" />
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
+                    <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Visibility="{Binding FilteredWorkflows.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}">
+                        <TextBlock Text="No workflows match filter" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                        <TextBlock Text="Submit an objective above or choose All." Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                    </StackPanel>
+
                     <ListBox Grid.Row="2" ItemsSource="{Binding FilteredWorkflows}"
                              SelectedItem="{Binding SelectedWorkflowItem, Mode=TwoWay}"
                              Background="Transparent" BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="#121826CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                                        BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,9" Margin="0,0,0,6">
                                     <StackPanel>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Workflow.Objective}" FontSize="13" FontWeight="SemiBold"
-                                                       TextTrimming="CharacterEllipsis" Foreground="{StaticResource TextPrimaryBrush}" />
-                                            <Border Grid.Column="1" Background="#1E293B" CornerRadius="6" Padding="7,2" Margin="8,0,0,0">
-                                                <TextBlock Text="{Binding Workflow.State}" FontSize="10.5" FontWeight="Bold"
-                                                           Foreground="{StaticResource AccentCyanBrush}" />
+                                            <TextBlock Text="{Binding Workflow.Objective}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <Border Grid.Column="1" Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="6,2" Margin="8,0,0,0">
+                                                <TextBlock Text="{Binding Workflow.State}" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{Binding Workflow.State, Converter={StaticResource AuditEventColor}}" />
                                             </Border>
                                         </Grid>
-                                        <TextBlock Text="{Binding Progress.DisplayProgressText}" FontSize="11"
-                                                   Foreground="{StaticResource TextMutedBrush}" Margin="0,4,0,4" />
-                                        <ProgressBar Value="{Binding Progress.Percent, Mode=OneWay}" Maximum="100" Height="4"
-                                                     Foreground="{StaticResource AccentCyanBrush}" Background="#1A2438" BorderThickness="0" />
+                                        <TextBlock Text="{Binding Progress.DisplayProgressText}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,5" />
+                                        <ProgressBar Value="{Binding Progress.Percent, Mode=OneWay}" Maximum="100" Height="4" />
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
@@ -153,8 +155,8 @@
                 </Grid>
             </Border>
 
-            <!-- CENTER: WORKFLOW DETAIL & USER CONTROLS -->
-            <Border Grid.Column="2" Style="{StaticResource GlassCard}" Padding="18">
+            <!-- CENTER: PLAN STEPS, APPROVALS & INSPECTOR -->
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="16">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -163,54 +165,51 @@
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
-                    <!-- Detail Header + Control Buttons -->
-                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                    <!-- Objective & Lifecycle Controls -->
+                    <Grid Grid.Row="0" Margin="0,0,0,10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="WORKFLOW DETAIL &amp; CONTROLS" FontSize="10.5" FontWeight="Bold"
-                                       Foreground="{StaticResource TextMutedBrush}" />
-                            <TextBlock Text="{Binding SelectedDetail.Workflow.Objective, FallbackValue='Select a workflow to inspect plan and steps'}"
-                                       FontSize="15" FontWeight="Bold" TextWrapping="Wrap" Margin="0,4,0,2" />
-                            <TextBlock FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap"
-                                       Text="{Binding SelectedDetail.Workflow.Summary, FallbackValue='No workflow summary yet.'}" />
+                            <TextBlock Text="WORKFLOW DETAIL" Style="{DynamicResource SectionCaptionStyle}" />
+                            <TextBlock Text="{Binding SelectedDetail.Workflow.Objective, FallbackValue='Select a workflow to inspect steps and execution status.'}"
+                                       FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,2" />
+                            <TextBlock Text="{Binding SelectedDetail.Workflow.Summary, FallbackValue='No active summary.'}"
+                                       Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                         <WrapPanel Grid.Column="1" VerticalAlignment="Top" Margin="10,0,0,0">
-                            <Button Command="{Binding PauseSelectedCommand}" Style="{StaticResource SecondaryButton}" Content="Pause" Padding="10,5" Margin="0,0,6,6" />
-                            <Button Command="{Binding ResumeSelectedCommand}" Style="{StaticResource SecondaryButton}" Content="Resume" Padding="10,5" Margin="0,0,6,6" />
-                            <Button Command="{Binding ReplanSelectedCommand}" Style="{StaticResource SecondaryButton}" Content="Replan" Padding="10,5" Margin="0,0,6,6" />
-                            <Button Command="{Binding CancelSelectedCommand}" Style="{StaticResource DangerButton}" Content="Cancel" Padding="10,5" Margin="0,0,0,6" />
+                            <Button Command="{Binding PauseSelectedCommand}" Style="{DynamicResource SecondaryButton}" Content="Pause" Padding="10,5" Margin="0,0,6,6" />
+                            <Button Command="{Binding ResumeSelectedCommand}" Style="{DynamicResource SecondaryButton}" Content="Resume" Padding="10,5" Margin="0,0,6,6" />
+                            <Button Command="{Binding ReplanSelectedCommand}" Style="{DynamicResource SecondaryButton}" Content="Replan" Padding="10,5" Margin="0,0,6,6" />
+                            <Button Command="{Binding CancelSelectedCommand}" Style="{DynamicResource DangerButton}" Content="Cancel" Padding="10,5" Margin="0,0,0,6" />
                         </WrapPanel>
                     </Grid>
 
-                    <!-- Pending Approval Cards -->
-                    <ItemsControl Grid.Row="1" ItemsSource="{Binding SelectedPendingApprovals}" Margin="0,0,0,10">
+                    <!-- Approval Cards -->
+                    <ItemsControl Grid.Row="1" ItemsSource="{Binding SelectedPendingApprovals}" Margin="0,0,0,8">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="#2A1F0BCC" BorderBrush="{StaticResource AccentAmberBrush}"
-                                        BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                <Border Style="{DynamicResource ApprovalCardContainer}" Margin="0,0,0,8">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel>
-                                            <TextBlock FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource AccentAmberBrush}">
+                                            <TextBlock FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource WarningBrush}">
                                                 <Run Text="Approval Required · " /><Run Text="{Binding ToolName}" />
                                             </TextBlock>
-                                            <TextBlock FontSize="11" Foreground="{StaticResource TextSecondaryBrush}">
+                                            <TextBlock FontSize="11" Style="{DynamicResource SecondaryTextStyle}">
                                                 <Run Text="Step: " /><Run Text="{Binding StepId}" /><Run Text=" · Risk: " /><Run Text="{Binding RiskTier}" />
                                             </TextBlock>
-                                            <TextBlock Text="{Binding ActionTargetSummary}" FontSize="10.5"
-                                                       Foreground="{StaticResource AccentCyanBrush}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                                            <TextBlock Text="{Binding ActionTargetSummary}" Style="{DynamicResource CodeTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                         </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
                                             <Button Command="{Binding DataContext.ApproveTicketCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}" Content="Approve" Padding="12,5" Margin="0,0,8,0" />
+                                                    CommandParameter="{Binding}" Style="{DynamicResource PrimaryButton}" Content="Approve" Padding="12,5" Margin="0,0,6,0" />
                                             <Button Command="{Binding DataContext.RejectTicketCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}" Style="{StaticResource DangerButton}" Content="Reject" Padding="12,5" />
+                                                    CommandParameter="{Binding}" Style="{DynamicResource DangerButton}" Content="Reject" Padding="12,5" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -218,46 +217,41 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <!-- Steps List -->
-                    <ListBox Grid.Row="2" ItemsSource="{Binding SelectedSteps}"
-                             SelectedItem="{Binding InspectedStep, Mode=TwoWay}"
-                             Background="Transparent" BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <!-- Ordered Step List (Virtualized) -->
+                    <ListBox Grid.Row="2" ItemsSource="{Binding SelectedSteps}" SelectedItem="{Binding InspectedStep, Mode=TwoWay}"
+                             Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Background="#111827CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                                        BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="11,9" Margin="0,0,0,6">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel>
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}">
+                                            <WrapPanel>
+                                                <TextBlock FontSize="13" FontWeight="SemiBold">
                                                     <Run Text="#" /><Run Text="{Binding DisplayOrder, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding Title}" />
                                                 </TextBlock>
-                                                <Border Background="#1E293B" CornerRadius="5" Padding="6,2" Margin="8,0,0,0">
-                                                    <TextBlock Text="{Binding ToolName}" FontSize="10.5" Foreground="{StaticResource AccentCyanBrush}" />
+                                                <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="4" Padding="6,1" Margin="8,0,0,0">
+                                                    <TextBlock Text="{Binding ToolName}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" />
                                                 </Border>
-                                                <Border Background="#1E293B" CornerRadius="5" Padding="6,2" Margin="6,0,0,0">
-                                                    <TextBlock Text="{Binding RiskTier}" FontSize="10.5" FontWeight="Bold"
-                                                               Foreground="{Binding RiskTier, Converter={StaticResource RiskToColor}}" />
+                                                <Border Background="{Binding RiskTier, Converter={StaticResource RiskToColor}}" CornerRadius="4" Padding="6,1" Margin="6,0,0,0">
+                                                    <TextBlock Text="{Binding RiskTier}" FontSize="10" FontWeight="Bold" Foreground="#FFFFFF" />
                                                 </Border>
-                                            </StackPanel>
-                                            <TextBlock Text="{Binding DependenciesSummary}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,3,0,0" />
-                                            <TextBlock Text="{Binding ErrorMessage}" FontSize="11" Foreground="{StaticResource AccentRoseBrush}"
-                                                       TextWrapping="Wrap" Margin="0,3,0,0"
+                                            </WrapPanel>
+                                            <TextBlock Text="{Binding DependenciesSummary}" Style="{DynamicResource MetadataTextStyle}" Margin="0,3,0,0" />
+                                            <TextBlock Text="{Binding ErrorMessage}" FontSize="11.5" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" Margin="0,3,0,0"
                                                        Visibility="{Binding ErrorMessage, Converter={StaticResource NotNullToVisibility}}" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="10,0,0,0">
-                                            <TextBlock Text="{Binding Status}" FontSize="11.5" FontWeight="Bold"
-                                                       Foreground="{StaticResource AccentEmeraldBrush}" HorizontalAlignment="Right" />
-                                            <TextBlock Text="{Binding DurationText}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Right" />
+                                            <TextBlock Text="{Binding Status}" FontSize="11.5" FontWeight="SemiBold"
+                                                       Foreground="{Binding Status, Converter={StaticResource AuditEventColor}}" HorizontalAlignment="Right" />
+                                            <TextBlock Text="{Binding DurationText}" Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Right" />
                                             <Button Command="{Binding DataContext.RetrySelectedStepCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}"
-                                                    Style="{StaticResource SecondaryButton}" Content="Retry Step"
-                                                    FontSize="10.5" Padding="8,3" Margin="0,5,0,0"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" Content="Retry Step"
+                                                    FontSize="10.5" Padding="8,3" Margin="0,4,0,0"
                                                     Visibility="{Binding CanRetry, Converter={StaticResource BoolToVisibility}}" />
                                         </StackPanel>
                                     </Grid>
@@ -266,120 +260,46 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <!-- Inspected Step Drawer -->
-                    <Border Grid.Row="3" Background="#090E18CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                            BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,10,0,0"
+                    <!-- Inspected Step Output Drawer -->
+                    <Border Grid.Row="3" Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,8,0,0"
                             Visibility="{Binding InspectedStep, Converter={StaticResource NotNullToVisibility}}">
                         <StackPanel>
-                            <TextBlock FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}">
+                            <TextBlock FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource TextMutedBrush}">
                                 <Run Text="INSPECTED STEP: " /><Run Text="{Binding InspectedStep.StepId, Mode=OneWay}" />
                                 <Run Text=" · Verified=" /><Run Text="{Binding InspectedStep.Verified, Mode=OneWay}" />
                             </TextBlock>
-                            <TextBlock FontFamily="Consolas, Cascadia Code" FontSize="11" Foreground="{StaticResource TextSecondaryBrush}"
-                                       TextWrapping="Wrap" Margin="0,4,0,0"
-                                       Text="{Binding InspectedStep.ArgumentsPreview, Mode=OneWay}" />
-                            <TextBlock FontFamily="Consolas, Cascadia Code" FontSize="11" Foreground="{StaticResource AccentCyanBrush}"
-                                       TextWrapping="Wrap" Margin="0,4,0,0" MaxHeight="72"
-                                       Text="{Binding InspectedStep.OutputPreview, Mode=OneWay}" />
+                            <TextBlock Text="{Binding InspectedStep.ArgumentsPreview, Mode=OneWay}" Style="{DynamicResource CodeTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            <TextBlock Text="{Binding InspectedStep.OutputPreview, Mode=OneWay}" Style="{DynamicResource CodeTextStyle}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" MaxHeight="72" />
                         </StackPanel>
                     </Border>
                 </Grid>
             </Border>
 
-            <!-- RIGHT: ACTIVITY, AUDIT & COMPUTER USE TELEMETRY -->
-            <Border Grid.Column="4" Style="{StaticResource GlassCard}" Padding="16">
+            <!-- RIGHT: EVENT STREAM & CHECKPOINT LEDGER -->
+            <Border Grid.Column="4" Style="{DynamicResource SectionCard}" Padding="14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0" Margin="0,0,0,10">
-                        <TextBlock Text="ACTIVITY, RECOVERY &amp; AUDIT" FontSize="10.5" FontWeight="Bold"
-                                   Foreground="{StaticResource TextMutedBrush}" />
-                        <TextBlock Text="Monotonic workflow events, policy decisions &amp; checkpoints."
-                                   FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0" />
+                    <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                        <TextBlock Text="EVENT STREAM &amp; RECOVERY" Style="{DynamicResource SectionCaptionStyle}" />
+                        <TextBlock Text="Monotonic sequence events &amp; durable checkpoints." Style="{DynamicResource MetadataTextStyle}" Margin="0,2,0,0" />
                     </StackPanel>
-
-                    <ListBox Grid.Row="1" ItemsSource="{Binding SelectedEvents}"
-                             Background="Transparent" BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox Grid.Row="1" ItemsSource="{Binding SelectedEvents}" Background="Transparent" BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <TextBlock FontFamily="Consolas, Cascadia Code" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"
-                                           Text="{Binding DisplayLine}"
-                                           Foreground="{Binding DisplayLine, Converter={StaticResource AuditEventColor}}" />
+                                <TextBlock Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,5"
+                                           Text="{Binding DisplayLine}" Foreground="{Binding DisplayLine, Converter={StaticResource AuditEventColor}}" />
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
-
-                    <!-- SON V4.1 Live Computer Use Sub-Panel -->
-                    <Border Grid.Row="2" Background="#090E18CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                            BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0"
-                            Visibility="{Binding ShowComputerUsePanel, Converter={StaticResource BoolToVisibility}}">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="COMPUTER USE &amp; BROWSER SANDBOX" FontSize="10" FontWeight="Bold"
-                                           Foreground="{StaticResource AccentCyanBrush}" VerticalAlignment="Center" />
-                                <Button Grid.Column="1" Command="{Binding RefreshComputerUseCommand}"
-                                        Style="{StaticResource SecondaryButton}" Content="Probe" FontSize="10" Padding="8,2" />
-                            </Grid>
-                            <TextBlock Text="{Binding ComputerUseSummary}" FontSize="10.5" TextWrapping="Wrap"
-                                       Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
-
-                            <ListBox ItemsSource="{Binding BrowserSessions}" SelectedItem="{Binding SelectedBrowserSession, Mode=TwoWay}"
-                                     MaxHeight="72" Background="Transparent" BorderThickness="0" Margin="0,0,0,4">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Margin="0,0,0,4">
-                                            <TextBlock Text="{Binding DisplaySummary}" FontSize="10.5" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextPrimaryBrush}" />
-                                            <TextBlock Text="{Binding SafeUrlText}" FontSize="10"
-                                                       Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-
-                            <WrapPanel Margin="0,0,0,6">
-                                <Button Command="{Binding InspectBrowserSessionCommand}" Style="{StaticResource SecondaryButton}"
-                                        Content="Inspect Tab" FontSize="10" Padding="8,3" Margin="0,0,6,4" />
-                                <Button Command="{Binding CloseBrowserSessionCommand}" Style="{StaticResource DangerButton}"
-                                        Content="Close Browser" FontSize="10" Padding="8,3" Margin="0,0,6,4" />
-                                <Button Command="{Binding InspectSelectedWindowCommand}" Style="{StaticResource SecondaryButton}"
-                                        Content="Inspect Window" FontSize="10" Padding="8,3" Margin="0,0,6,4" />
-                                <Button Command="{Binding CaptureSelectedWindowCommand}" Style="{StaticResource SecondaryButton}"
-                                        Content="Capture" FontSize="10" Padding="8,3" Margin="0,0,0,4" />
-                            </WrapPanel>
-
-                            <ListBox ItemsSource="{Binding VisibleWindows}" SelectedItem="{Binding SelectedVisibleWindow, Mode=TwoWay}"
-                                     MaxHeight="68" Background="Transparent" BorderThickness="0" Margin="0,0,0,4">
-                                <ListBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding DisplayLabel}" FontSize="10.5"
-                                                   Foreground="{StaticResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                                    </DataTemplate>
-                                </ListBox.ItemTemplate>
-                            </ListBox>
-
-                            <TextBlock FontSize="10" Foreground="{StaticResource AccentAmberBrush}" TextWrapping="Wrap"
-                                       Visibility="{Binding CurrentPageObservation, Converter={StaticResource NotNullToVisibility}}"
-                                       Text="{Binding CurrentPageObservation.SafetySummary, Mode=OneWay}" />
-                            <TextBlock FontSize="10" Foreground="{StaticResource AccentEmeraldBrush}" TextWrapping="Wrap" Margin="0,2,0,0"
-                                       Visibility="{Binding LastCapturePath, Converter={StaticResource NotNullToVisibility}}"
-                                       Text="{Binding LastCapturePath, StringFormat='Capture: {0}'}" />
-                        </StackPanel>
-                    </Border>
-
-                    <Border Grid.Row="3" Background="#090E18CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                            BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,8,0,0"
+                    <Border Grid.Row="2" Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,8,0,0"
                             Visibility="{Binding SelectedDetail.LatestCheckpoint, Converter={StaticResource NotNullToVisibility}}">
-                        <TextBlock FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap">
+                        <TextBlock FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap">
                             <Run Text="Checkpoint: " FontWeight="Bold" />
                             <Run Text="{Binding SelectedDetail.LatestCheckpoint.CheckpointId, Mode=OneWay}" />
                             <Run Text=" · Seq #" /><Run Text="{Binding SelectedDetail.LatestCheckpoint.LastEventSeq, Mode=OneWay}" />
@@ -389,9 +309,7 @@
             </Border>
         </Grid>
 
-        <!-- STATUS FOOTER -->
-        <Border Grid.Row="3" Padding="4,10,4,0">
-            <TextBlock Text="{Binding StatusBanner}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
-        </Border>
+        <!-- FOOTER -->
+        <TextBlock Grid.Row="3" Text="{Binding StatusBanner}" Style="{DynamicResource SecondaryTextStyle}" Margin="2,10,0,0" />
     </Grid>
 </UserControl>

@@ -3,146 +3,133 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="700" d:DesignWidth="900">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="32,24,32,32">
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <!-- HEADER (APPLE GLASS CARD)                                  -->
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <Border Style="{StaticResource GlassCard}"
-                    Padding="28,24"
-                    Margin="0,0,0,24">
-                <StackPanel>
-                    <TextBlock Text="System Settings &amp; Preferences" FontSize="26" FontWeight="Bold" Margin="0,0,0,6" />
-                    <TextBlock Text="Configure local runtime, IPC named pipe endpoints, Apple glass appearance, and hardware preferences."
-                               FontSize="13.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                </StackPanel>
-            </Border>
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1040">
+    <Grid Margin="24,18,24,20">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="210" />
+            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
 
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <!-- CONFIGURATION TILES (APPLE GLASS TILES)                    -->
-            <!-- ══════════════════════════════════════════════════════════ -->
+        <!-- LEFT: 11 SETTINGS CATEGORIES -->
+        <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="10">
             <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="20" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <!-- Left Column -->
-                <StackPanel Grid.Column="0">
-                    <!-- Theme & UI Appearance Card -->
-                    <Border Style="{StaticResource GlassCard}"
-                            Padding="22"
-                            Margin="0,0,0,20">
-                        <StackPanel>
-                            <TextBlock Text="APPEARANCE &amp; THEME" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
-                            <TextBlock Text="Color Theme:" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
-                            <ComboBox ItemsSource="{Binding AvailableThemes}"
-                                      SelectedItem="{Binding SelectedTheme}"
-                                      Margin="0,0,0,10" />
-                            <Border Background="#121826CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,0,12">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Active Selected Option: " FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
-                                    <Border Background="#00E5FF20" BorderBrush="{StaticResource AccentCyanBrush}" BorderThickness="1" CornerRadius="5" Padding="8,3" Margin="6,0,0,0">
-                                        <TextBlock Text="{Binding SelectedTheme}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" VerticalAlignment="Center" />
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-                            <TextBlock Text="Apple Liquid Glass aesthetic applied across all 11 desktop workspaces."
-                                       FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- IPC & Backend Connection Card -->
-                    <Border Style="{StaticResource GlassCard}"
-                            Padding="22"
-                            Margin="0,0,0,20">
-                        <StackPanel>
-                            <TextBlock Text="BACKEND &amp; IPC CONFIGURATION" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
-                            <TextBlock Text="Windows Named Pipe Endpoint:" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
-                            <TextBox Text="{Binding IpcPipeName}" IsReadOnly="True" Margin="0,0,0,12" />
-
-                            <TextBlock Text="Ollama API Host:" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
-                            <TextBox Text="{Binding OllamaHost}" Margin="0,0,0,14" />
-
-                            <Button Command="{Binding TestConnectionCommand}"
-                                    Style="{StaticResource SecondaryButton}"
-                                    Content="Test IPC Connection"
-                                    Padding="14,8"
-                                    Margin="0,0,0,12" />
-
-                            <Border Background="#121826CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8">
-                                <TextBlock Text="{Binding BackendStatus}"
-                                           FontSize="12"
-                                           Foreground="{StaticResource AccentCyanBrush}"
-                                           TextWrapping="Wrap" />
-                            </Border>
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
-
-                <!-- Right Column -->
-                <StackPanel Grid.Column="2">
-                    <!-- Model Selection Card -->
-                    <Border Style="{StaticResource GlassCard}"
-                            Padding="22"
-                            Margin="0,0,0,20">
-                        <StackPanel>
-                            <TextBlock Text="LOCAL MODEL RUNTIME" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
-                            <TextBlock Text="Default Conversation Model:" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
-                            <ComboBox ItemsSource="{Binding AvailableModels}"
-                                      SelectedItem="{Binding SelectedModel}"
-                                      Margin="0,0,0,10" />
-                            <Border Background="#121826CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,6" Margin="0,0,0,12">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Active Selected Option: " FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
-                                    <Border Background="#00E5FF20" BorderBrush="{StaticResource AccentCyanBrush}" BorderThickness="1" CornerRadius="5" Padding="8,3" Margin="6,0,0,0">
-                                        <TextBlock Text="{Binding SelectedModel}" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" VerticalAlignment="Center" />
-                                    </Border>
-                                </StackPanel>
-                            </Border>
-                            <TextBlock Text="Models execute locally on your NVIDIA GeForce RTX 4060 GPU with VRAM telemetry."
-                                       FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
-                            <TextBlock Text="Adaptive Runtime Mode (CPU/RAM/VRAM/Battery):" FontSize="13" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
-                            <ComboBox ItemsSource="{Binding AvailableRuntimeModes}"
-                                      SelectedItem="{Binding SelectedRuntimeMode}"
-                                      Margin="0,0,0,8" />
-                            <TextBlock Text="{Binding RuntimeGovernorSummary}"
-                                       FontSize="11" Foreground="{StaticResource AccentCyanBrush}" TextWrapping="Wrap" />
-                        </StackPanel>
-                    </Border>
-
-                    <!-- About SON Desktop (Apple System Info Style) -->
-                    <Border Style="{StaticResource GlassCard}"
-                            Padding="22"
-                            Margin="0,0,0,20">
-                        <StackPanel>
-                            <TextBlock Text="ABOUT SON DESKTOP" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                                <Border CornerRadius="10"
-                                        Width="36" Height="36"
-                                        Margin="0,0,10,0"
-                                        BorderBrush="{StaticResource GlassBorderAccentBrush}"
-                                        BorderThickness="1">
-                                    <Border.Background>
-                                        <ImageBrush ImageSource="/Resources/son_icon.jpg" Stretch="UniformToFill" />
-                                    </Border.Background>
-                                </Border>
-                                <StackPanel VerticalAlignment="Center">
-                                    <TextBlock Text="SON Desktop (Smart Operating Node)" FontSize="14" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                    <TextBlock Text="{Binding AppVersion}" FontSize="11.5" Foreground="{StaticResource AccentCyanBrush}" />
-                                </StackPanel>
-                            </StackPanel>
-
-                            <TextBlock Text="Hardware Environment:" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                            <TextBlock Text="{Binding HardwareSpecs}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,0,0,12" />
-                            <TextBlock Text="Architecture: C# WPF .NET 8 LTS + Apple Liquid Glass Aesthetic + Python PydanticAI Backend + Zero-Trust PolicyEngine + Kernel Isolated Named Pipe IPC."
-                                       FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.Row="0" Text="CATEGORIES" Style="{DynamicResource SectionCaptionStyle}" Margin="8,6,8,8" />
+                <ListBox Grid.Row="1" ItemsSource="{Binding SettingsCategories}" SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
+                         Background="Transparent" BorderThickness="0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" Padding="10,7" FontSize="12.5" FontWeight="Medium" />
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
             </Grid>
-        </StackPanel>
-    </ScrollViewer>
+        </Border>
+
+        <!-- RIGHT: SETTINGS CONTENT -->
+        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+                <Border Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="Settings &amp; Preferences" Style="{DynamicResource PageTitleTextStyle}" />
+                        <TextBlock Text="{Binding AppVersion}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 1. GENERAL -->
+                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                        Visibility="{Binding ShowGeneralSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="1. GENERAL &amp; WINDOWS INTEGRATION" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ContinueRunningInTray}"
+                                  Content="Minimize to system tray on window close (keeps background routines alive)" Margin="0,0,0,10" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding LaunchOnStartup}"
+                                  Content="Launch SON minimized at Windows login (per-user HKCU Run key)" ToolTip="{Binding StartupDisclosure}" Margin="0,0,0,6" />
+                        <TextBlock Text="{Binding StartupDisclosure}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 2. APPEARANCE & ACCESSIBILITY -->
+                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                        Visibility="{Binding ShowAppearanceSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="2. APPEARANCE &amp; ACCESSIBILITY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <UniformGrid Columns="2" Margin="0,0,0,10">
+                            <StackPanel Margin="0,0,12,0">
+                                <TextBlock Text="Color Theme" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding AvailableThemes}" SelectedItem="{Binding SelectedTheme, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Typography Scale" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding AvailableFontScales}" SelectedItem="{Binding SelectedFontScale, Mode=TwoWay}" />
+                            </StackPanel>
+                        </UniformGrid>
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ReducedMotion}"
+                                  Content="Prefer reduced motion across workspace indicators" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 3. MODELS & INFERENCE & 8. PERFORMANCE -->
+                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                        Visibility="{Binding ShowModelsSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="3. MODELS, INFERENCE &amp; 8. PERFORMANCE GOVERNOR" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <UniformGrid Columns="2" Margin="0,0,0,10">
+                            <StackPanel Margin="0,0,12,0">
+                                <TextBlock Text="Default Conversation Model" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Adaptive Runtime Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding AvailableRuntimeModes}" SelectedItem="{Binding SelectedRuntimeMode, Mode=TwoWay}" />
+                            </StackPanel>
+                        </UniformGrid>
+                        <TextBlock Text="{Binding RuntimeGovernorSummary}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <StackPanel Orientation="Horizontal">
+                            <Button Command="{Binding OpenModelsPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Open Full Models Catalog →" FontSize="11.5" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 4-7 & 9 DOMAIN LINKS (VOICE, VISION/PRIVACY, MEMORY, AUTOMATION, SECURITY) -->
+                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                        Visibility="{Binding ShowDomainLinksSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="4–7 &amp; 9. VOICE, VISION &amp; PRIVACY, MEMORY, AUTOMATION &amp; SECURITY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <WrapPanel>
+                            <Button Command="{Binding OpenVoicePageCommand}" Style="{DynamicResource SecondaryButton}" Content="Audio &amp; Voice Devices" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenVisionPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Camera Privacy Lock &amp; Vision" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenMemoryPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Memory Facts Store" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenAutomationPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Automation &amp; Quiet Hours" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenSecurityPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Security Policy &amp; Approvals" Margin="0,0,0,6" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- 10. STORAGE & 11. DIAGNOSTICS + HARDWARE -->
+                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                        Visibility="{Binding ShowStorageDiagnosticsSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="10. STORAGE, IPC &amp; 11. DIAGNOSTICS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="{Binding DataDirectoryPath, StringFormat='Data Directory: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding LogsDirectoryPath, StringFormat='Logs Directory: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding IpcPipeName, StringFormat='Named Pipe IPC: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" />
+                        <TextBlock Text="{Binding HardwareSpecs, StringFormat='Hardware: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,6,0,10" TextWrapping="Wrap" />
+
+                        <WrapPanel>
+                            <Button Command="{Binding TestConnectionCommand}" Style="{DynamicResource SecondaryButton}" Content="Verify Backend IPC" Margin="0,0,8,6" />
+                            <Button Command="{Binding ClearCaptureCacheCommand}" Style="{DynamicResource DangerButton}" Content="Clear Screenshot Cache..." Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenDiagnosticsPageCommand}" Style="{DynamicResource PrimaryButton}" Content="System Health &amp; Export Bundle →" Margin="0,0,0,6" />
+                        </WrapPanel>
+                        <TextBlock Text="{Binding BackendStatus}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,8,0,0" />
+                        <TextBlock Text="{Binding MaintenanceMessage}" Foreground="{DynamicResource AccentTextBrush}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
 </UserControl>

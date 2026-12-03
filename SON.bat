@@ -1,10 +1,10 @@
 
 @echo off
-title SON V3 - Native Rust + WPF Personal AI Assistant
+title SON Desktop V4.6 - Native Rust + .NET 8 WPF Personal AI Workspace
 cd /d "C:\AI\SON"
 
 echo =================================================================
-echo        STARTING SON V3 (Native Rust Backend + .NET 8 WPF)
+echo   STARTING SON V4.6 (Native Rust Backend + .NET 8 WPF Workspace)
 echo =================================================================
 echo.
 

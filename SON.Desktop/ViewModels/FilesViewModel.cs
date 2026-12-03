@@ -218,10 +218,10 @@ namespace SON.Desktop.ViewModels
                 }
 
                 // Explicit offline notice — zero fake simulation
-                AiSummary = $"Backend Offline: Could not reach Python orchestrator.\n" +
+                AiSummary = $"Backend Offline: Could not reach SON Rust orchestrator.\n" +
                             $"• File: {SelectedFile.FullPath}\n" +
                             $"• Size: {SelectedFile.FormattedSize} | Last Modified: {SelectedFile.LastModified}\n" +
-                            $"• Connect the SON backend service to enable full AI file summarization.";
+                            $"• Connect the SON Rust backend service to enable full AI file summarization.";
                 StatusMessage = "Backend disconnected.";
             }
             catch (Exception ex)

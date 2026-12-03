@@ -6,19 +6,32 @@ namespace SON.Desktop.Services
 {
     public enum NavigationPage
     {
+        // Primary
         Home,
         Chat,
         Voice,
         Memory,
-        Vision,
+
+        // Automation
+        Workflows,
+        ComputerUse,
+        BrowserSessions,
         Automation,
+
+        // System
+        Vision,
+        SystemHealth,
+        ActivityAndAudit,
+
+        // Preferences
+        Settings,
+        Models,
+        Security,
+
+        // Legacy / Auxiliary Tools (Command Palette & Backwards Compatibility)
         Files,
         Code,
         Tasks,
-        Workflows,
-        Security,
-        SystemHealth,
-        Settings,
     }
 
     public interface INavigationService

@@ -1,5 +1,4 @@
 // SON.Desktop/Views/MiniCompanionWindow.xaml.cs
-using System;
 using System.Windows;
 using System.Windows.Input;
 using SON.Desktop.ViewModels;
@@ -16,41 +15,14 @@ namespace SON.Desktop.Views
             _viewModel = viewModel;
             DataContext = _viewModel;
 
-            _viewModel.RequestRestoreMainWindow += () =>
-            {
-                RestoreFullApp();
-            };
-
-            _viewModel.RequestMinimizeToTaskbar += () =>
-            {
-                MinimizeToTaskbar();
-            };
-
-            _viewModel.RequestCloseMini += () =>
-            {
-                RestoreFullApp();
-            };
-
-            IsVisibleChanged += (s, e) =>
-            {
-                try
-                {
-                    if (IsVisible)
-                    {
-                        MiniCompanionStoryboard?.Resume(this);
-                    }
-                    else
-                    {
-                        MiniCompanionStoryboard?.Pause(this);
-                    }
-                }
-                catch { }
-            };
+            _viewModel.RequestRestoreMainWindow += RestoreFullApp;
+            _viewModel.RequestMinimizeToTaskbar += MinimizeToTaskbar;
+            _viewModel.RequestCloseMini += RestoreFullApp;
         }
 
         private void RestoreFullApp()
         {
-            this.Hide();
+            Hide();
             if (Application.Current.MainWindow is MainWindow main)
             {
                 main.RestoreFromMini();
@@ -59,7 +31,7 @@ namespace SON.Desktop.Views
 
         private void MinimizeToTaskbar()
         {
-            this.Hide();
+            Hide();
             if (Application.Current.MainWindow is MainWindow main)
             {
                 main.MinimizeToTaskbar();
@@ -83,19 +55,14 @@ namespace SON.Desktop.Views
 
         private void MiniInputBox_PreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Enter)
+            if (e.Key == Key.Enter && !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
             {
-                if ((Keyboard.Modifiers & ModifierKeys.Shift) != ModifierKeys.Shift)
+                e.Handled = true;
+                if (_viewModel.SubmitPromptCommand.CanExecute(null))
                 {
-                    e.Handled = true;
-                    if (_viewModel.SubmitPromptCommand.CanExecute(null))
-                    {
-                        _viewModel.SubmitPromptCommand.Execute(null);
-                    }
+                    _viewModel.SubmitPromptCommand.Execute(null);
                 }
             }
         }
     }
 }
-
-

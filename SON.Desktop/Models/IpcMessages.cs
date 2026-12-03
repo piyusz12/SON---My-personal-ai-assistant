@@ -328,5 +328,79 @@ namespace SON.Desktop.Models
         [JsonPropertyName("limits")]
         public RuntimeLimitsDto Limits { get; set; } = new();
     }
+
+    public class ModelListResultDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("active_model")]
+        public string ActiveModel { get; set; } = string.Empty;
+
+        [JsonPropertyName("models")]
+        public List<string> Models { get; set; } = new();
+    }
+
+    public class AudioDeviceDto
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonPropertyName("is_input")]
+        public bool IsInput { get; set; }
+
+        [JsonPropertyName("is_output")]
+        public bool IsOutput { get; set; }
+
+        [JsonPropertyName("is_default")]
+        public bool IsDefault { get; set; }
+
+        public string DisplayLabel => IsDefault ? $"{Name} (Default)" : Name;
+    }
+
+    public class VoiceDevicesResultDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("devices")]
+        public List<AudioDeviceDto> Devices { get; set; } = new();
+
+        [JsonPropertyName("state")]
+        public string State { get; set; } = "Idle";
+
+        [JsonPropertyName("piper_available")]
+        public bool PiperAvailable { get; set; }
+    }
+
+    public class SttCapabilityReportDto
+    {
+        [JsonPropertyName("whisper_binary_found")]
+        public string? WhisperBinaryFound { get; set; }
+
+        [JsonPropertyName("whisper_model_found")]
+        public string? WhisperModelFound { get; set; }
+
+        [JsonPropertyName("english_offline_available")]
+        public bool EnglishOfflineAvailable { get; set; }
+
+        [JsonPropertyName("hindi_hinglish_offline_available")]
+        public bool HindiHinglishOfflineAvailable { get; set; }
+
+        [JsonPropertyName("provisioning_guide")]
+        public string? ProvisioningGuide { get; set; }
+    }
+
+    public class SttCapabilitiesResultDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("capabilities")]
+        public SttCapabilityReportDto Capabilities { get; set; } = new();
+
+        [JsonPropertyName("sapi_voices")]
+        public List<string> SapiVoices { get; set; } = new();
+    }
 }
 

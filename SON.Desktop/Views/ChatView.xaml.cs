@@ -2,6 +2,7 @@
 using System.Collections.Specialized;
 using System.Windows.Controls;
 using System.Windows.Input;
+using SON.Desktop.Models;
 using SON.Desktop.ViewModels;
 
 namespace SON.Desktop.Views
@@ -16,6 +17,10 @@ namespace SON.Desktop.Views
 
         private void OnDataContextChanged(object sender, System.Windows.DependencyPropertyChangedEventArgs e)
         {
+            if (e.OldValue is ChatViewModel oldVm)
+            {
+                oldVm.Messages.CollectionChanged -= OnMessagesChanged;
+            }
             if (e.NewValue is ChatViewModel vm)
             {
                 vm.Messages.CollectionChanged += OnMessagesChanged;
@@ -26,10 +31,18 @@ namespace SON.Desktop.Views
         {
             if (e.Action == NotifyCollectionChangedAction.Add)
             {
-                Dispatcher.InvokeAsync(() =>
-                {
-                    MessagesScrollViewer.ScrollToEnd();
-                });
+                Dispatcher.InvokeAsync(() => MessagesScrollViewer.ScrollToEnd());
+            }
+        }
+
+        private void ConversationList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (DataContext is ChatViewModel vm &&
+                sender is ListBox lb &&
+                lb.SelectedItem is ConversationThread thread &&
+                !ReferenceEquals(thread, vm.ActiveConversation))
+            {
+                vm.SelectConversation(thread);
             }
         }
 
@@ -46,4 +59,3 @@ namespace SON.Desktop.Views
         }
     }
 }
-

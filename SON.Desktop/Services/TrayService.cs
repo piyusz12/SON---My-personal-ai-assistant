@@ -49,7 +49,7 @@ namespace SON.Desktop.Services
                 _notifyIcon = new Forms.NotifyIcon
                 {
                     Icon = icon ?? SystemIcons.Application,
-                    Text = "SON V4.2 — Background Agent",
+                    Text = "SON Desktop — AI Workspace",
                     ContextMenuStrip = menu,
                     Visible = true
                 };

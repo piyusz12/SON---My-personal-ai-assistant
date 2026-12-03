@@ -63,12 +63,45 @@ namespace SON.Desktop.Services
             WCA_ACCENT_POLICY = 19
         }
 
+        private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         private const int DWMSBT_AUTO = 0;
         private const int DWMSBT_NONE = 1;
         private const int DWMSBT_MAINWINDOW = 2;       // Mica
         private const int DWMSBT_TRANSIENTWINDOW = 3;   // Acrylic
         private const int DWMSBT_TABBEDWINDOW = 4;      // Mica Alt
+        private const int DWMWCP_ROUND = 2;
+
+        /// <summary>
+        /// Configures Windows 11 rounded corners, native dark/light DWM frame parity,
+        /// subtle chrome border tint, and Mica backdrop hint without hurting WPF ClearType contrast.
+        /// </summary>
+        public static void ApplyModernWindowFrame(Window window, bool isDarkMode)
+        {
+            try
+            {
+                var hwnd = new WindowInteropHelper(window).EnsureHandle();
+                if (hwnd == IntPtr.Zero) return;
+
+                int darkMode = isDarkMode ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
+
+                int corners = DWMWCP_ROUND;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corners, sizeof(int));
+
+                int borderColor = isDarkMode ? 0x00403025 : 0x00E4DDD6; // 0x00BBGGRR
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+
+                int backdrop = DWMSBT_TABBEDWINDOW;
+                DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
+            }
+            catch
+            {
+                // Graceful fallback on Windows 10 or headless runners
+            }
+        }
 
         /// <summary>
         /// Applies genuine liquid glass acrylic blur-behind to the window,

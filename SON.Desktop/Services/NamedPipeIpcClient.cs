@@ -16,22 +16,52 @@ namespace SON.Desktop.Services
     {
         private readonly string _pipeName;
         private const int MaxMessageSize = 10 * 1024 * 1024; // 10MB safety cap
+        private const int PoolSize = 4;
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             PropertyNameCaseInsensitive = true,
         };
-        private NamedPipeClientStream? _pipeStream;
-        private readonly SemaphoreSlim _ioLock = new(1, 1);
-        private readonly byte[] _respHeaderBuf = new byte[4];
+
+        private sealed class PipeSlot : IDisposable
+        {
+            public readonly SemaphoreSlim IoLock = new(1, 1);
+            public readonly byte[] RespHeaderBuf = new byte[4];
+            public NamedPipeClientStream? Stream;
+            public bool Authenticated;
+
+            public bool IsConnected => Stream != null && Stream.IsConnected;
+
+            public void ResetConnection()
+            {
+                Stream?.Dispose();
+                Stream = null;
+                Authenticated = false;
+            }
+
+            public void Dispose()
+            {
+                ResetConnection();
+                IoLock.Dispose();
+            }
+        }
+
+        private readonly PipeSlot[] _slots = new PipeSlot[PoolSize];
+        private readonly SemaphoreSlim _poolGate = new(PoolSize, PoolSize);
+        private bool _hasPrimaryHandshake;
+        private string _requestedUser = "usr_primary";
         private bool _disposed;
         private bool _wasConnected;
 
         public NamedPipeIpcClient(string pipeName = "son_desktop_ipc")
         {
             _pipeName = pipeName;
+            for (int i = 0; i < PoolSize; i++)
+            {
+                _slots[i] = new PipeSlot();
+            }
         }
 
-        public bool IsConnected => _pipeStream != null && _pipeStream.IsConnected;
+        public bool IsConnected => _slots[0].IsConnected;
         public string? ActiveSessionId { get; private set; }
         public string? ActiveUserId { get; private set; }
         public string? ActiveModel { get; private set; }
@@ -48,101 +78,131 @@ namespace SON.Desktop.Services
             }
         }
 
+        private async Task<bool> ConnectSlotAsync(PipeSlot slot, int timeoutMs, CancellationToken cancellationToken)
+        {
+            if (slot.IsConnected) return true;
+
+            slot.ResetConnection();
+            var stream = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+            try
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(timeoutMs);
+                await stream.ConnectAsync(cts.Token);
+                slot.Stream = stream;
+                return true;
+            }
+            catch
+            {
+                stream.Dispose();
+                slot.ResetConnection();
+                return false;
+            }
+        }
+
         public async Task<bool> ConnectAsync(CancellationToken cancellationToken = default)
         {
             if (IsConnected) return true;
 
-            await _ioLock.WaitAsync(cancellationToken);
+            var primary = _slots[0];
+            await primary.IoLock.WaitAsync(cancellationToken);
             try
             {
-                if (IsConnected) return true;
+                if (primary.IsConnected) return true;
 
-                _pipeStream?.Dispose();
-                _pipeStream = new NamedPipeClientStream(".", _pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-
-                // Try connecting with a 2-second timeout
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                cts.CancelAfter(TimeSpan.FromSeconds(2));
-
-                await _pipeStream.ConnectAsync(cts.Token);
-                NotifyConnectionState(true);
-                return true;
-            }
-            catch (Exception)
-            {
-                _pipeStream?.Dispose();
-                _pipeStream = null;
-                NotifyConnectionState(false);
-                return false;
+                bool ok = await ConnectSlotAsync(primary, 600, cancellationToken);
+                NotifyConnectionState(ok);
+                return ok;
             }
             finally
             {
-                _ioLock.Release();
+                primary.IoLock.Release();
             }
         }
 
         public async Task DisconnectAsync()
         {
-            await _ioLock.WaitAsync();
-            try
+            for (int i = 0; i < PoolSize; i++)
             {
-                if (_pipeStream != null)
+                await _slots[i].IoLock.WaitAsync();
+                try
                 {
-                    _pipeStream.Dispose();
-                    _pipeStream = null;
-                    NotifyConnectionState(false);
+                    _slots[i].ResetConnection();
+                }
+                finally
+                {
+                    _slots[i].IoLock.Release();
                 }
             }
-            finally
-            {
-                _ioLock.Release();
-            }
+            _hasPrimaryHandshake = false;
+            NotifyConnectionState(false);
         }
 
-        private async Task<IpcResponseEnvelope?> SendRequestAsync(string action, object? payload, CancellationToken cancellationToken = default)
+        private async Task<PipeSlot?> AcquireSlotAsync(bool preferPrimary, CancellationToken cancellationToken)
         {
-            if (!IsConnected)
+            if (preferPrimary)
             {
-                var connected = await ConnectAsync(cancellationToken);
-                if (!connected) return null;
+                await _poolGate.WaitAsync(cancellationToken);
+                await _slots[0].IoLock.WaitAsync(cancellationToken);
+                return _slots[0];
             }
 
-            var envelope = new IpcMessageEnvelope
+            await _poolGate.WaitAsync(cancellationToken);
+            // First try grabbing any idle already-connected slot without waiting
+            for (int pass = 0; pass < 2; pass++)
             {
-                Action = action,
-                Payload = payload,
-            };
+                for (int i = 0; i < PoolSize; i++)
+                {
+                    var candidate = _slots[i];
+                    if (pass == 0 && !candidate.IsConnected) continue;
+                    if (await candidate.IoLock.WaitAsync(0, cancellationToken))
+                    {
+                        return candidate;
+                    }
+                }
+            }
 
-            byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
-            int totalSendLen = 4 + payloadBytes.Length;
-            byte[] sendBuf = ArrayPool<byte>.Shared.Rent(totalSendLen);
-            BinaryPrimitives.WriteInt32BigEndian(sendBuf.AsSpan(0, 4), payloadBytes.Length);
-            payloadBytes.CopyTo(sendBuf.AsSpan(4));
+            // Fallback: await any slot deterministically
+            int idx = Environment.CurrentManagedThreadId & (PoolSize - 1);
+            await _slots[idx].IoLock.WaitAsync(cancellationToken);
+            return _slots[idx];
+        }
 
-            await _ioLock.WaitAsync(cancellationToken);
+        private void ReleaseSlot(PipeSlot slot)
+        {
+            slot.IoLock.Release();
+            _poolGate.Release();
+        }
+
+        private async Task<IpcResponseEnvelope?> ExchangeOnSlotAsync(
+            PipeSlot slot,
+            byte[] sendBuf,
+            int totalSendLen,
+            CancellationToken cancellationToken)
+        {
+            var stream = slot.Stream;
+            if (stream == null || !stream.IsConnected)
+            {
+                return null;
+            }
+
             byte[]? respPoolBuf = null;
             try
             {
-                if (_pipeStream == null || !_pipeStream.IsConnected)
-                {
-                    NotifyConnectionState(false);
-                    return null;
-                }
-
                 // 1. Write 4-byte length prefix + JSON payload in a single Named Pipe write
-                await _pipeStream.WriteAsync(sendBuf.AsMemory(0, totalSendLen), cancellationToken);
-                await _pipeStream.FlushAsync(cancellationToken);
+                await stream.WriteAsync(sendBuf.AsMemory(0, totalSendLen), cancellationToken);
+                await stream.FlushAsync(cancellationToken);
 
                 // 2. Read length prefix header from response
                 int totalRead = 0;
                 while (totalRead < 4)
                 {
-                    int read = await _pipeStream.ReadAsync(_respHeaderBuf.AsMemory(totalRead, 4 - totalRead), cancellationToken);
+                    int read = await stream.ReadAsync(slot.RespHeaderBuf.AsMemory(totalRead, 4 - totalRead), cancellationToken);
                     if (read == 0) throw new System.IO.EndOfStreamException("Backend pipe closed unexpectedly.");
                     totalRead += read;
                 }
 
-                uint rawLength = BinaryPrimitives.ReadUInt32BigEndian(_respHeaderBuf);
+                uint rawLength = BinaryPrimitives.ReadUInt32BigEndian(slot.RespHeaderBuf);
                 if (rawLength == 0 || rawLength > (uint)MaxMessageSize)
                 {
                     throw new InvalidOperationException($"Invalid IPC response length: {rawLength} bytes.");
@@ -154,38 +214,121 @@ namespace SON.Desktop.Services
                 totalRead = 0;
                 while (totalRead < respLength)
                 {
-                    int read = await _pipeStream.ReadAsync(respPoolBuf.AsMemory(totalRead, respLength - totalRead), cancellationToken);
+                    int read = await stream.ReadAsync(respPoolBuf.AsMemory(totalRead, respLength - totalRead), cancellationToken);
                     if (read == 0) throw new System.IO.EndOfStreamException("Backend pipe closed while reading payload.");
                     totalRead += read;
                 }
 
                 return JsonSerializer.Deserialize<IpcResponseEnvelope>(respPoolBuf.AsSpan(0, respLength), JsonOptions);
             }
+            finally
+            {
+                if (respPoolBuf != null)
+                {
+                    ArrayPool<byte>.Shared.Return(respPoolBuf);
+                }
+            }
+        }
+
+        private static byte[] BuildFramedEnvelope(string action, object? payload, out int totalSendLen)
+        {
+            var envelope = new IpcMessageEnvelope
+            {
+                Action = action,
+                Payload = payload,
+            };
+            byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(envelope, JsonOptions);
+            totalSendLen = 4 + payloadBytes.Length;
+            byte[] sendBuf = ArrayPool<byte>.Shared.Rent(totalSendLen);
+            BinaryPrimitives.WriteInt32BigEndian(sendBuf.AsSpan(0, 4), payloadBytes.Length);
+            payloadBytes.CopyTo(sendBuf.AsSpan(4));
+            return sendBuf;
+        }
+
+        private async Task<IpcResponseEnvelope?> SendRequestAsync(string action, object? payload, CancellationToken cancellationToken = default)
+        {
+            bool isHandshake = string.Equals(action, "handshake", StringComparison.Ordinal);
+            if (!IsConnected && !await ConnectAsync(cancellationToken))
+            {
+                return null;
+            }
+
+            byte[] sendBuf = BuildFramedEnvelope(action, payload, out int totalSendLen);
+            PipeSlot? slot = null;
+            try
+            {
+                slot = await AcquireSlotAsync(isHandshake, cancellationToken);
+                if (slot == null) return null;
+
+                if (!slot.IsConnected)
+                {
+                    bool connected = await ConnectSlotAsync(slot, 600, cancellationToken);
+                    if (!connected)
+                    {
+                        if (ReferenceEquals(slot, _slots[0])) NotifyConnectionState(false);
+                        return null;
+                    }
+                    if (ReferenceEquals(slot, _slots[0])) NotifyConnectionState(true);
+                }
+
+                // Ensure any newly opened pooled connection authenticates with the backend before running operations.
+                if (!isHandshake && _hasPrimaryHandshake && !slot.Authenticated)
+                {
+                    byte[] hsBuf = BuildFramedEnvelope("handshake", new HandshakePayload
+                    {
+                        ClientVersion = "1.0.0",
+                        ClientType = "wpf_desktop_pool",
+                        RequestedUserId = _requestedUser,
+                        AuthToken = AuthToken,
+                    }, out int hsLen);
+                    try
+                    {
+                        var hsResp = await ExchangeOnSlotAsync(slot, hsBuf, hsLen, cancellationToken);
+                        if (hsResp?.Payload.ValueKind == JsonValueKind.Object)
+                        {
+                            slot.Authenticated = true;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<byte>.Shared.Return(hsBuf);
+                    }
+                }
+
+                var result = await ExchangeOnSlotAsync(slot, sendBuf, totalSendLen, cancellationToken);
+                if (isHandshake && result?.Payload.ValueKind == JsonValueKind.Object)
+                {
+                    slot.Authenticated = true;
+                }
+                return result;
+            }
             catch (Exception)
             {
-                _pipeStream?.Dispose();
-                _pipeStream = null;
-                NotifyConnectionState(false);
+                slot?.ResetConnection();
+                if (ReferenceEquals(slot, _slots[0]) || !IsConnected)
+                {
+                    NotifyConnectionState(false);
+                }
                 return null;
             }
             finally
             {
                 ArrayPool<byte>.Shared.Return(sendBuf);
-                if (respPoolBuf != null)
+                if (slot != null)
                 {
-                    ArrayPool<byte>.Shared.Return(respPoolBuf);
+                    ReleaseSlot(slot);
                 }
-                _ioLock.Release();
             }
         }
 
         public async Task<HandshakeResult?> HandshakeAsync(string requestedUser = "usr_primary", CancellationToken cancellationToken = default)
         {
+            _requestedUser = string.IsNullOrWhiteSpace(requestedUser) ? "usr_primary" : requestedUser;
             var resp = await SendRequestAsync("handshake", new HandshakePayload
             {
                 ClientVersion = "1.0.0",
                 ClientType = "wpf_desktop",
-                RequestedUserId = requestedUser,
+                RequestedUserId = _requestedUser,
                 AuthToken = AuthToken,
             }, cancellationToken);
 
@@ -194,6 +337,7 @@ namespace SON.Desktop.Services
                 var result = resp.Payload.Deserialize<HandshakeResult>(JsonOptions);
                 if (result != null && result.Status == "AUTHENTICATED")
                 {
+                    _hasPrimaryHandshake = true;
                     ActiveSessionId = result.SessionId;
                     ActiveUserId = result.UserId;
                     ActiveModel = result.ActiveModel;
@@ -768,6 +912,75 @@ namespace SON.Desktop.Services
             return (false, ExtractCommandOutcome(resp).Output, null, null);
         }
 
+        public async Task<ModelListResultDto?> ListModelsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("model_list", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try
+                {
+                    var res = resp.Payload.Deserialize<ModelListResultDto>(JsonOptions);
+                    if (res != null && !string.IsNullOrWhiteSpace(res.ActiveModel))
+                    {
+                        ActiveModel = res.ActiveModel;
+                    }
+                    return res;
+                }
+                catch { }
+            }
+            return null;
+        }
+
+        public async Task<VoiceDevicesResultDto?> GetVoiceDevicesAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_devices", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<VoiceDevicesResultDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<SttCapabilitiesResultDto?> GetSttCapabilitiesAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("stt_capabilities", new { }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<SttCapabilitiesResultDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_speak", new { text }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+                string backend = resp.Payload.TryGetProperty("backend", out var b) ? (b.GetString() ?? "local") : "local";
+                bool interrupted = resp.Payload.TryGetProperty("interrupted", out var intr) && intr.GetBoolean();
+                return (ok, backend, interrupted);
+            }
+            return (false, resp?.Error ?? "unavailable", false);
+        }
+
+        public async Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("browser.create_session", new
+            {
+                schema_version = "1.0",
+                actor = ActiveUserId ?? "usr_primary",
+                preferred_browser = preferredBrowser,
+                headless,
+                persistent_profile_name = profileName
+            }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("session", out var sess))
+            {
+                try { return sess.Deserialize<BrowserSessionDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
         private static BackgroundRoutineDto? ParseRoutine(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routine", out var r))
@@ -834,8 +1047,11 @@ namespace SON.Desktop.Services
         {
             if (_disposed) return;
             _disposed = true;
-            _pipeStream?.Dispose();
-            _ioLock.Dispose();
+            for (int i = 0; i < PoolSize; i++)
+            {
+                _slots[i]?.Dispose();
+            }
+            _poolGate.Dispose();
         }
     }
 }

@@ -4,120 +4,112 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:models="clr-namespace:SON.Desktop.Models"
-             mc:Ignorable="d" d:DesignHeight="780" d:DesignWidth="1200">
-    <Grid Margin="28,20,28,24">
+             mc:Ignorable="d" d:DesignHeight="780" d:DesignWidth="1180">
+    <Grid Margin="24,18,24,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- HEADER + AUTOMATION DASHBOARD KPI & GLOBAL SAFETY CONTROLS -->
-        <Border Grid.Row="0" Style="{StaticResource GlassCard}" Padding="22,16" Margin="0,0,0,14">
+        <!-- HEADER + GLOBAL AUTOMATION CONTROLS -->
+        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,12">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="Automation Center (SON V4.2)" FontSize="24" FontWeight="Bold" Margin="0,0,0,4" />
-                    <TextBlock Text="Persistent routines, DST-aware schedules, event triggers, autonomy profiles &amp; global safety controls."
-                               FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBlock Text="Automation Center" Style="{DynamicResource PageTitleTextStyle}" />
+                    <TextBlock Text="Manage persistent routines, schedules, event triggers, and background execution controls."
+                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                     <WrapPanel Margin="0,10,0,0">
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock FontSize="11" Foreground="{StaticResource AccentCyanBrush}">
-                                <Run Text="Scheduler: " /><Run Text="{Binding SchedulerStateText, Mode=OneWay}" FontWeight="Bold" />
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5">
+                                <Run Text="Scheduler: " Foreground="{DynamicResource TextMutedBrush}" />
+                                <Run Text="{Binding SchedulerStateText, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock FontSize="11" Foreground="{StaticResource TextPrimaryBrush}">
-                                <Run Text="Routines: " /><Run Text="{Binding TotalRoutinesCount, Mode=OneWay}" FontWeight="Bold" />
-                                <Run Text=" (" /><Run Text="{Binding EnabledRoutinesCount, Mode=OneWay}" /><Run Text=" enabled)" />
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5">
+                                <Run Text="Enabled: " Foreground="{DynamicResource TextMutedBrush}" />
+                                <Run Text="{Binding EnabledRoutinesCount, Mode=OneWay}" FontWeight="Bold" />
+                                <Run Text=" / " /><Run Text="{Binding TotalRoutinesCount, Mode=OneWay}" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock FontSize="11" Foreground="{StaticResource AccentEmeraldBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource SuccessBrush}">
                                 <Run Text="Active Runs: " /><Run Text="{Binding ActiveRunsCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock FontSize="11" Foreground="{StaticResource AccentAmberBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource WarningBrush}">
                                 <Run Text="Approvals: " /><Run Text="{Binding WaitingApprovalsCount, Mode=OneWay}" FontWeight="Bold" />
                             </TextBlock>
                         </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,8,4">
-                            <TextBlock FontSize="11" Foreground="{StaticResource AccentRoseBrush}">
+                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,4">
+                            <TextBlock FontSize="11.5" Foreground="{DynamicResource ErrorBrush}">
                                 <Run Text="Failed: " /><Run Text="{Binding FailedRunsCount, Mode=OneWay}" FontWeight="Bold" />
-                            </TextBlock>
-                        </Border>
-                        <Border Style="{StaticResource GlassPill}" Padding="10,4" Margin="0,0,0,4">
-                            <TextBlock FontSize="11" Foreground="{StaticResource TextSecondaryBrush}">
-                                <Run Text="Last Success: " /><Run Text="{Binding LastSuccessfulExecutionText, Mode=OneWay}" />
                             </TextBlock>
                         </Border>
                     </WrapPanel>
                 </StackPanel>
 
-                <!-- GLOBAL SAFETY CONTROLS -->
                 <WrapPanel Grid.Column="1" VerticalAlignment="Top" MaxWidth="430" HorizontalAlignment="Right">
-                    <Button Command="{Binding PauseAllAutomationCommand}" Style="{StaticResource SecondaryButton}"
-                            Content="Pause All" Padding="10,6" Margin="0,0,6,6" />
-                    <Button Command="{Binding ResumeAllAutomationCommand}" Style="{StaticResource SecondaryButton}"
-                            Content="Resume All" Padding="10,6" Margin="0,0,6,6" />
-                    <Button Command="{Binding StopActiveRunsCommand}" Style="{StaticResource DangerButton}"
-                            Content="Stop Active" Padding="10,6" Margin="0,0,6,6" />
-                    <Button Command="{Binding OpenSecurityPermissionsCommand}" Style="{StaticResource SecondaryButton}"
-                            Content="Security &amp; Permissions" Padding="10,6" Margin="0,0,6,6" />
-                    <Button Command="{Binding RefreshCenterCommand}" Style="{StaticResource SecondaryButton}"
-                            Content="Refresh" Padding="10,6" Margin="0,0,6,6" />
-                    <Button Command="{Binding OpenAddDialogCommand}" Style="{StaticResource AppleSendButton}"
-                            Content="+ New Routine" Padding="14,6" Margin="0,0,0,6" />
+                    <Button Command="{Binding PauseAllAutomationCommand}" Style="{DynamicResource SecondaryButton}" Content="Pause All" Margin="0,0,6,6" />
+                    <Button Command="{Binding ResumeAllAutomationCommand}" Style="{DynamicResource SecondaryButton}" Content="Resume All" Margin="0,0,6,6" />
+                    <Button Command="{Binding StopActiveRunsCommand}" Style="{DynamicResource DangerButton}" Content="Stop Active" Margin="0,0,6,6" />
+                    <Button Command="{Binding RefreshCenterCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" Margin="0,0,6,6" />
+                    <Button Command="{Binding OpenAddDialogCommand}" Style="{DynamicResource PrimaryButton}" Content="+ New Routine" Margin="0,0,0,6" />
                 </WrapPanel>
             </Grid>
         </Border>
 
-        <!-- 3-COLUMN AUTOMATION CENTER -->
+        <!-- 3-COLUMN WORKSPACE -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.05*" />
-                <ColumnDefinition Width="14" />
-                <ColumnDefinition Width="1.35*" />
-                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="1.0*" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="1.4*" />
+                <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="0.95*" />
             </Grid.ColumnDefinitions>
 
-            <!-- LEFT: ROUTINE MANAGEMENT -->
-            <Border Grid.Column="0" Style="{StaticResource GlassCard}" Padding="16">
+            <!-- LEFT: ROUTINES LIST & ACTIONS -->
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="CONFIGURED ROUTINES" FontSize="10.5" FontWeight="Bold"
-                               Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,8" />
+                    <TextBlock Grid.Row="0" Text="ROUTINES" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+
+                    <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Visibility="{Binding Routines.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}">
+                        <TextBlock Text="No configured routines" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                        <TextBlock Text="Create a scheduled or event-driven routine." Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                    </StackPanel>
 
                     <ListBox Grid.Row="1" ItemsSource="{Binding Routines}" SelectedItem="{Binding SelectedRoutine, Mode=TwoWay}"
-                             Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                             Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:BackgroundRoutineDto}">
-                                <Border Background="#121826CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                                        BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,8">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,6">
                                     <StackPanel>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Name}" FontSize="13.5" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                                            <Border Grid.Column="1" Background="#1E293B" CornerRadius="6" Padding="7,2" Margin="6,0,0,0">
-                                                <TextBlock Text="{Binding State}" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" />
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <Border Grid.Column="1" Background="{DynamicResource AccentSubtleBrush}" CornerRadius="4" Padding="6,1" Margin="6,0,0,0">
+                                                <TextBlock Text="{Binding State}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" />
                                             </Border>
                                         </Grid>
-                                        <TextBlock Text="{Binding TriggerSummary}" FontSize="11" Foreground="{StaticResource AccentEmeraldBrush}" Margin="0,3,0,0" />
-                                        <TextBlock Text="{Binding PolicySummary}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" Margin="0,2,0,0" />
-                                        <TextBlock FontSize="10" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,3,0,0">
+                                        <TextBlock Text="{Binding TriggerSummary}" FontSize="11" Foreground="{DynamicResource SuccessBrush}" Margin="0,3,0,0" />
+                                        <TextBlock FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0">
                                             <Run Text="Next: " /><Run Text="{Binding NextRunDisplay, Mode=OneWay}" />
                                         </TextBlock>
                                     </StackPanel>
@@ -127,20 +119,20 @@
                     </ListBox>
 
                     <WrapPanel Grid.Row="2" Margin="0,8,0,0" IsEnabled="{Binding SelectedRoutine, Converter={StaticResource NotNullToBool}}">
-                        <Button Command="{Binding RunRoutineNowCommand}" Style="{StaticResource AppleSendButton}" Content="Run Now" FontSize="10.5" Padding="10,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding OpenEditDialogCommand}" Style="{StaticResource SecondaryButton}" Content="Edit" FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding EnableSelectedRoutineCommand}" Style="{StaticResource SecondaryButton}" Content="Enable" FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding DisableSelectedRoutineCommand}" Style="{StaticResource SecondaryButton}" Content="Disable" FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding PauseSelectedRoutineCommand}" Style="{StaticResource SecondaryButton}" Content="Pause" FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding ResumeSelectedRoutineCommand}" Style="{StaticResource SecondaryButton}" Content="Resume" FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding DuplicateSelectedRoutineCommand}" Style="{StaticResource SecondaryButton}" Content="Duplicate" FontSize="10.5" Padding="8,4" Margin="0,0,6,6" />
-                        <Button Command="{Binding DeleteSelectedRoutineCommand}" Style="{StaticResource DangerButton}" Content="Delete" FontSize="10.5" Padding="8,4" Margin="0,0,0,6" />
+                        <Button Command="{Binding RunRoutineNowCommand}" Style="{DynamicResource PrimaryButton}" Content="Run Now" FontSize="11" Padding="10,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding OpenEditDialogCommand}" Style="{DynamicResource SecondaryButton}" Content="Edit" FontSize="11" Padding="9,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding EnableSelectedRoutineCommand}" Style="{DynamicResource SecondaryButton}" Content="Enable" FontSize="11" Padding="8,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding DisableSelectedRoutineCommand}" Style="{DynamicResource SecondaryButton}" Content="Disable" FontSize="11" Padding="8,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding PauseSelectedRoutineCommand}" Style="{DynamicResource SecondaryButton}" Content="Pause" FontSize="11" Padding="8,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding ResumeSelectedRoutineCommand}" Style="{DynamicResource SecondaryButton}" Content="Resume" FontSize="11" Padding="8,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding DuplicateSelectedRoutineCommand}" Style="{DynamicResource SecondaryButton}" Content="Duplicate" FontSize="11" Padding="8,4" Margin="0,0,5,5" />
+                        <Button Command="{Binding DeleteSelectedRoutineCommand}" Style="{DynamicResource DangerButton}" Content="Delete" FontSize="11" Padding="8,4" Margin="0,0,0,5" />
                     </WrapPanel>
                 </Grid>
             </Border>
 
-            <!-- CENTER: PENDING APPROVALS, ROUTINE INSPECTOR & EXECUTION HISTORY -->
-            <Border Grid.Column="2" Style="{StaticResource GlassCard}" Padding="16">
+            <!-- CENTER: APPROVALS, ROUTINE OVERVIEW & EXECUTION HISTORY -->
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -149,30 +141,28 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Pending Routine Approvals -->
                     <ItemsControl Grid.Row="0" ItemsSource="{Binding PendingApprovals}" Margin="0,0,0,8">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:RoutineRunDto}">
-                                <Border Background="#2A1F0BCC" BorderBrush="{StaticResource AccentAmberBrush}"
-                                        BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,0,0,6">
+                                <Border Style="{DynamicResource ApprovalCardContainer}" Margin="0,0,0,6">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel>
-                                            <TextBlock FontSize="12" FontWeight="Bold" Foreground="{StaticResource AccentAmberBrush}">
+                                            <TextBlock FontWeight="Bold" Foreground="{DynamicResource WarningBrush}">
                                                 <Run Text="Approval Required · Routine " /><Run Text="{Binding RoutineId}" />
                                             </TextBlock>
-                                            <TextBlock FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}">
+                                            <TextBlock Style="{DynamicResource MetadataTextStyle}">
                                                 <Run Text="Trigger: " /><Run Text="{Binding TriggerSource}" /><Run Text=" · Run: " /><Run Text="{Binding RunId}" />
                                             </TextBlock>
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                             <Button Command="{Binding DataContext.ApproveRoutineRunCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}" Content="Approve" Padding="10,4" Margin="0,0,6,0" />
+                                                    CommandParameter="{Binding}" Style="{DynamicResource PrimaryButton}" Content="Approve" Padding="10,4" Margin="0,0,6,0" />
                                             <Button Command="{Binding DataContext.RejectRoutineRunCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}" Style="{StaticResource DangerButton}" Content="Reject" Padding="10,4" />
+                                                    CommandParameter="{Binding}" Style="{DynamicResource DangerButton}" Content="Reject" Padding="10,4" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -180,49 +170,45 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <!-- Routine Trigger & Timezone Metadata -->
-                    <Border Grid.Row="1" Background="#090E18CC" BorderBrush="{StaticResource GlassBorderBrush}"
-                            BorderThickness="1" CornerRadius="10" Padding="12,10" Margin="0,0,0,10"
+                    <Border Grid.Row="1" Style="{DynamicResource RecessedSurface}" Padding="12" Margin="0,0,0,10"
                             Visibility="{Binding SelectedRoutine, Converter={StaticResource NotNullToVisibility}}">
                         <StackPanel>
-                            <TextBlock Text="{Binding SelectedRoutine.Name}" FontSize="14.5" FontWeight="Bold" />
-                            <TextBlock Text="{Binding SelectedRoutine.ObjectivePreview}" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,4" />
-                            <TextBlock Text="{Binding SelectedRoutine.DstBehaviorNote}" FontSize="10.5" Foreground="{StaticResource AccentCyanBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding SelectedRoutine.Name}" FontSize="14.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding SelectedRoutine.ObjectivePreview}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4" />
+                            <TextBlock Text="{Binding SelectedRoutine.DstBehaviorNote}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
 
-                    <!-- Run History -->
                     <Grid Grid.Row="2" Margin="0,0,0,8">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <TextBlock Text="EXECUTION HISTORY (RUN LEDGER)" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,6" />
+                        <TextBlock Text="EXECUTION HISTORY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
                         <ListBox Grid.Row="1" ItemsSource="{Binding SelectedRoutineRuns}" Background="Transparent" BorderThickness="0"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                             <ListBox.ItemTemplate>
                                 <DataTemplate DataType="{x:Type models:RoutineRunDto}">
-                                    <Border Background="#111827CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="8,6" Margin="0,0,0,5">
-                                        <TextBlock Text="{Binding DisplayLine}" FontFamily="Consolas, monospace" FontSize="10.5" TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}" />
+                                    <Border Style="{DynamicResource RecessedSurface}" Padding="10,7" Margin="0,0,0,5">
+                                        <TextBlock Text="{Binding DisplayLine}" Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap" />
                                     </Border>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
                     </Grid>
 
-                    <!-- Monotonic Events -->
                     <Grid Grid.Row="3">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
-                        <TextBlock Text="MONOTONIC AUDIT &amp; RECOVERY EVENTS" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,6" />
+                        <TextBlock Text="ROUTINE AUDIT EVENTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
                         <ListBox Grid.Row="1" ItemsSource="{Binding SelectedRoutineEvents}" Background="Transparent" BorderThickness="0"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemTemplate>
                                 <DataTemplate DataType="{x:Type models:RoutineEventDto}">
-                                    <TextBlock Text="{Binding DisplayLine}" FontFamily="Consolas, monospace" FontSize="10.5" TextWrapping="Wrap"
-                                               Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBlock Text="{Binding DisplayLine}" Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,4" />
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
@@ -230,21 +216,20 @@
                 </Grid>
             </Border>
 
-            <!-- RIGHT: EVENT SOURCE HEALTH, NOTIFICATIONS & BACKGROUND PREFERENCES -->
-            <Border Grid.Column="4" Style="{StaticResource GlassCard}" Padding="16">
+            <!-- RIGHT: SOURCE HEALTH, ALERTS & NOTIFICATION PREFERENCES -->
+            <Border Grid.Column="4" Style="{DynamicResource SectionCard}" Padding="14">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-
                     <StackPanel Grid.Row="0" Margin="0,0,0,8">
-                        <TextBlock Text="HEALTH, NOTIFICATIONS &amp; LIFECYCLE" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" />
+                        <TextBlock Text="TRIGGER SOURCES &amp; ALERTS" Style="{DynamicResource SectionCaptionStyle}" />
                         <ListBox ItemsSource="{Binding SourceHealthItems}" MaxHeight="110" Background="Transparent" BorderThickness="0" Margin="0,6,0,0">
                             <ListBox.ItemTemplate>
                                 <DataTemplate DataType="{x:Type models:EventSourceHealthDto}">
-                                    <TextBlock Text="{Binding DisplayLine}" FontSize="10.5" TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <TextBlock Text="{Binding DisplayLine}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,0,0,4" />
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
@@ -254,87 +239,105 @@
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:RoutineNotificationDto}">
-                                <Border Background="#090E18CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="8,6" Margin="0,0,0,5">
-                                    <TextBlock Text="{Binding DisplayLine}" FontSize="10.5" TextWrapping="Wrap" Foreground="{StaticResource TextSecondaryBrush}" />
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="8,6" Margin="0,0,0,5">
+                                    <TextBlock Text="{Binding DisplayLine}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" />
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <Border Grid.Row="2" Background="#090E18CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="10,8" Margin="0,8,0,0">
+                    <Border Grid.Row="2" Style="{DynamicResource RecessedSurface}" Padding="10" Margin="0,8,0,0">
                         <StackPanel>
-                            <CheckBox IsChecked="{Binding ContinueInTray}" Content="Continue running in system tray on close"
-                                      FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                            <CheckBox IsChecked="{Binding ContinueInTray}" Content="Keep running in tray on close" Margin="0,0,0,6" />
                             <CheckBox IsChecked="{Binding StartAtLoginEnabled}" Command="{Binding ToggleStartAtLoginCommand}"
-                                      Content="Opt-in: Start minimized at Windows login (per-user)"
-                                      ToolTip="{Binding StartupDisclosure}"
-                                      FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
-                            <CheckBox IsChecked="{Binding QuietHoursEnabled}" Content="Enable quiet hours &amp; hide lock-screen details"
-                                      FontSize="11" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
-                            <Button Command="{Binding SaveNotificationPreferencesCommand}" Style="{StaticResource SecondaryButton}"
-                                    Content="Save Notification Preferences" FontSize="10.5" Padding="8,4" />
+                                      Content="Start minimized at login (HKCU)" ToolTip="{Binding StartupDisclosure}" Margin="0,0,0,6" />
+                            <CheckBox IsChecked="{Binding QuietHoursEnabled}" Content="Enable quiet hours" Margin="0,0,0,8" />
+                            <Button Command="{Binding SaveNotificationPreferencesCommand}" Style="{DynamicResource SecondaryButton}"
+                                    Content="Save Notification Preferences" FontSize="11" />
                         </StackPanel>
                     </Border>
                 </Grid>
             </Border>
         </Grid>
 
-        <!-- STATUS FOOTER -->
-        <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="4,10,0,0" />
+        <!-- CLEAN NON-OVERLAPPING FOOTER -->
+        <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Style="{DynamicResource SecondaryTextStyle}" Margin="2,10,0,0" />
 
-        <!-- CREATE / EDIT ROUTINE MODAL OVERLAY -->
+        <!-- FRIENDLY CREATE / EDIT ROUTINE MODAL OVERLAY -->
         <Grid Grid.RowSpan="3" Visibility="{Binding IsAddDialogOpen, Converter={StaticResource BoolToVisibility}}" Panel.ZIndex="500">
-            <Border Background="#99000000" />
-            <Border Width="540" VerticalAlignment="Center" HorizontalAlignment="Center" Background="#111827FC"
-                    BorderBrush="{StaticResource GlassBorderHighlightBrush}" BorderThickness="1" CornerRadius="16" Padding="22">
-                <StackPanel>
-                    <TextBlock Text="Configure Background Routine" FontSize="16" FontWeight="Bold" Margin="0,0,0,12" />
-                    <TextBlock Text="Routine Name:" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                    <TextBox Text="{Binding NewName, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,8" />
+            <Border Background="{DynamicResource OverlayBackdropBrush}" />
+            <Border Width="540" MaxHeight="660" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Style="{DynamicResource ElevatedCard}" Padding="22">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="Configure Background Routine" Style="{DynamicResource SectionTitleTextStyle}" Margin="0,0,0,12" />
 
-                    <TextBlock Text="Workflow Objective Template:" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                    <TextBox Text="{Binding NewObjectiveTemplate, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,8" />
+                        <TextBlock Text="Routine Name" Style="{DynamicResource FormLabelStyle}" />
+                        <TextBox Text="{Binding NewName, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,10" />
 
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="10" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel>
-                            <TextBlock Text="Trigger Type:" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                            <ComboBox ItemsSource="{Binding TriggerTypeChoices}" SelectedItem="{Binding NewTriggerType}" Margin="0,3,0,0" />
+                        <TextBlock Text="Workflow Objective" Style="{DynamicResource FormLabelStyle}" />
+                        <TextBox Text="{Binding NewObjectiveTemplate, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,10" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Trigger" Style="{DynamicResource FormLabelStyle}" />
+                                <ComboBox ItemsSource="{Binding TriggerTypeChoices}" SelectedItem="{Binding NewTriggerType}" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Autonomy Profile" Style="{DynamicResource FormLabelStyle}" />
+                                <ComboBox ItemsSource="{Binding AutonomyChoices}" SelectedItem="{Binding NewAutonomyProfile}" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Timezone" Style="{DynamicResource FormLabelStyle}" />
+                                <TextBox Text="{Binding NewTimezone, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Daily Time (HH:MM)" Style="{DynamicResource FormLabelStyle}" />
+                                <TextBox Text="{Binding NewDailyTime, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Expander Header="Advanced Schedule &amp; Scope Settings" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,14">
+                            <StackPanel Margin="0,8,0,0">
+                                <TextBlock Text="Authorized Folder Root (optional)" Style="{DynamicResource FormLabelStyle}" />
+                                <TextBox Text="{Binding NewMonitorDir, UpdateSourceTrigger=PropertyChanged}" Margin="0,4,0,10" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="Missed-Run Policy" Style="{DynamicResource FormLabelStyle}" />
+                                        <ComboBox ItemsSource="{Binding MissedRunChoices}" SelectedItem="{Binding NewMissedRunPolicy}" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Overlap Policy" Style="{DynamicResource FormLabelStyle}" />
+                                        <ComboBox ItemsSource="{Binding OverlapChoices}" SelectedItem="{Binding NewOverlapPolicy}" Margin="0,4,0,0" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Command="{Binding CloseAddDialogCommand}" Style="{DynamicResource SecondaryButton}" Content="Cancel" Margin="0,0,8,0" />
+                            <Button Command="{Binding SaveRoutineCommand}" Style="{DynamicResource PrimaryButton}" Content="Save Routine" />
                         </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Autonomy Profile:" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                            <ComboBox ItemsSource="{Binding AutonomyChoices}" SelectedItem="{Binding NewAutonomyProfile}" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </Grid>
-
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="10" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel>
-                            <TextBlock Text="Timezone (IANA / Windows / Local):" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                            <TextBox Text="{Binding NewTimezone, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Daily HH:MM / Interval mins:" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                            <TextBox Text="{Binding NewDailyTime, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,0" />
-                        </StackPanel>
-                    </Grid>
-
-                    <TextBlock Text="Authorized Folder Root (optional for Filesystem / File routines):" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" />
-                    <TextBox Text="{Binding NewMonitorDir, UpdateSourceTrigger=PropertyChanged}" Margin="0,3,0,12" />
-
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Command="{Binding CloseAddDialogCommand}" Style="{StaticResource SecondaryButton}" Content="Cancel" Margin="0,0,10,0" Padding="14,6" />
-                        <Button Command="{Binding SaveRoutineCommand}" Style="{StaticResource AppleSendButton}" Content="Save Routine" Padding="18,6" />
                     </StackPanel>
-                </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
     </Grid>

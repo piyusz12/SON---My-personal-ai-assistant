@@ -1,8 +1,14 @@
 use image::load_from_memory;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, IBuffer};
+
+const OCR_AVAIL_CACHE_TTL: Duration = Duration::from_secs(60);
+static OCR_AVAIL_CACHE: LazyLock<Mutex<Option<(Instant, bool)>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 #[derive(Debug, Error)]
 pub enum OcrError {
@@ -20,7 +26,18 @@ pub struct NativeOcr;
 
 impl NativeOcr {
     pub fn is_available() -> bool {
-        OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+        if let Ok(guard) = OCR_AVAIL_CACHE.lock() {
+            if let Some((ts, avail)) = *guard {
+                if ts.elapsed() < OCR_AVAIL_CACHE_TTL {
+                    return avail;
+                }
+            }
+        }
+        let avail = OcrEngine::TryCreateFromUserProfileLanguages().is_ok();
+        if let Ok(mut guard) = OCR_AVAIL_CACHE.lock() {
+            *guard = Some((Instant::now(), avail));
+        }
+        avail
     }
 
     pub fn extract_text_from_image_bytes(image_bytes: &[u8]) -> Result<String, OcrError> {

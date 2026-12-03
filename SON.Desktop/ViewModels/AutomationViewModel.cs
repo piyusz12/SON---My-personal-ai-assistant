@@ -18,6 +18,7 @@ namespace SON.Desktop.ViewModels
         private readonly IIpcClient _ipcClient;
         private readonly INavigationService? _navigationService;
         private readonly TrayService? _trayService;
+        private readonly IConfirmationService? _confirmationService;
         private CancellationTokenSource? _pollCts;
         private string _lastRoutinesFingerprint = string.Empty;
         private string _lastApprovalsFingerprint = string.Empty;
@@ -114,11 +115,13 @@ namespace SON.Desktop.ViewModels
         public AutomationViewModel(
             IIpcClient ipcClient,
             INavigationService? navigationService = null,
-            TrayService? trayService = null)
+            TrayService? trayService = null,
+            IConfirmationService? confirmationService = null)
         {
             _ipcClient = ipcClient;
             _navigationService = navigationService;
             _trayService = trayService;
+            _confirmationService = confirmationService;
             if (_trayService != null)
             {
                 continueInTray = _trayService.ContinueRunningInTray;
@@ -513,6 +516,15 @@ namespace SON.Desktop.ViewModels
         {
             if (SelectedRoutine == null || !_ipcClient.IsConnected) return;
             string name = SelectedRoutine.Name;
+            if (_confirmationService != null)
+            {
+                bool confirmed = await _confirmationService.ConfirmAsync(
+                    "Delete Routine",
+                    $"Delete scheduled routine '{name}' and stop future triggers?",
+                    "Delete Routine",
+                    isDanger: true);
+                if (!confirmed) return;
+            }
             bool ok = await _ipcClient.DeleteBackgroundRoutineAsync(SelectedRoutine.RoutineId);
             if (ok)
             {
@@ -651,17 +663,6 @@ namespace SON.Desktop.ViewModels
             _navigationService?.NavigateTo(NavigationPage.Security);
         }
 
-        private static void RunOnUi(Action action)
-        {
-            var disp = Application.Current?.Dispatcher;
-            if (disp == null || disp.CheckAccess())
-            {
-                action();
-            }
-            else
-            {
-                _ = disp.InvokeAsync(action);
-            }
-        }
+        private static void RunOnUi(Action action) => UiThread.Run(action);
     }
 }

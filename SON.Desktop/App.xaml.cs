@@ -22,7 +22,7 @@ namespace SON.Desktop
             try
             {
                 Directory.CreateDirectory(LogsDirectory);
-                System.IO.File.AppendAllText(System.IO.Path.Combine(LogsDirectory, "app_lifecycle.log"), $"[{DateTime.Now}] {message}\n");
+                File.AppendAllText(Path.Combine(LogsDirectory, "app_lifecycle.log"), $"[{DateTime.Now}] {message}\n");
             }
             catch { }
         }
@@ -32,7 +32,7 @@ namespace SON.Desktop
             try
             {
                 Directory.CreateDirectory(LogsDirectory);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(LogsDirectory, filename), $"[{DateTime.Now}]\n{content}\n");
+                File.WriteAllText(Path.Combine(LogsDirectory, filename), $"[{DateTime.Now}]\n{content}\n");
             }
             catch { }
         }
@@ -45,10 +45,8 @@ namespace SON.Desktop
             SonPaths.EnsureLayout();
 
             this.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-
             SafeLogLifecycle("OnStartup started");
 
-            // Prevent DirectX UCEERR_RENDERTHREADFAILURE crashes
             try
             {
                 if ((RenderCapability.Tier >> 16) == 0)
@@ -58,12 +56,10 @@ namespace SON.Desktop
             }
             catch { }
 
-            AppDomain.CurrentDomain.UnhandledException += (s, args) =>
-            {
+            AppDomain.CurrentDomain.UnhandledException += (_, args) =>
                 SafeWriteCrash("crash.log", args.ExceptionObject?.ToString() ?? "Unknown AppDomain exception");
-            };
 
-            this.DispatcherUnhandledException += (s, args) =>
+            this.DispatcherUnhandledException += (_, args) =>
             {
                 SafeWriteCrash("crash_dispatcher.log", args.Exception?.ToString() ?? "Unknown Dispatcher exception");
                 if (args.Exception is System.Runtime.InteropServices.COMException comEx && (uint)comEx.ErrorCode == 0x88980406)
@@ -81,6 +77,9 @@ namespace SON.Desktop
             ConfigureServices(services);
             _serviceProvider = services.BuildServiceProvider();
             Services = _serviceProvider;
+
+            // Apply persisted theme, font scale & reduced motion before showing UI
+            _serviceProvider.GetRequiredService<IThemeService>().ApplySavedPreferences();
 
             var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
             var mainVm = _serviceProvider.GetRequiredService<MainWindowViewModel>();
@@ -114,16 +113,19 @@ namespace SON.Desktop
             }
 
             SafeLogLifecycle("MainWindow shown successfully");
-
             _ = mainVm.InitializeAsync();
         }
 
         private static void ConfigureServices(IServiceCollection services)
         {
-            // Core IPC and Process Services
+            // Core IPC, Theme, Notifications & Process Services
             services.AddSingleton<IIpcClient, NamedPipeIpcClient>();
             services.AddSingleton<IBackendProcessManager, BackendProcessManager>();
             services.AddSingleton<IScreenCaptureService, ScreenCaptureService>();
+            services.AddSingleton<IThemeService, ThemeService>();
+            services.AddSingleton<NotificationCenterService>();
+            services.AddSingleton<ConfirmationService>();
+            services.AddSingleton<IConfirmationService>(sp => sp.GetRequiredService<ConfirmationService>());
             services.AddSingleton<TrayService>();
 
             // ViewModels
@@ -132,15 +134,19 @@ namespace SON.Desktop
             services.AddSingleton<ChatViewModel>();
             services.AddSingleton<VoiceViewModel>();
             services.AddSingleton<MemoryViewModel>();
-            services.AddSingleton<VisionViewModel>();
+            services.AddSingleton<WorkflowViewModel>();
+            services.AddSingleton<ComputerUseViewModel>();
+            services.AddSingleton<BrowserSessionsViewModel>();
             services.AddSingleton<AutomationViewModel>();
+            services.AddSingleton<VisionViewModel>();
+            services.AddSingleton<SystemHealthViewModel>();
+            services.AddSingleton<ActivityAndAuditViewModel>();
+            services.AddSingleton<SettingsViewModel>();
+            services.AddSingleton<ModelsViewModel>();
+            services.AddSingleton<SecurityViewModel>();
             services.AddSingleton<FilesViewModel>();
             services.AddSingleton<CodeViewModel>();
             services.AddSingleton<TasksViewModel>();
-            services.AddSingleton<WorkflowViewModel>();
-            services.AddSingleton<SettingsViewModel>();
-            services.AddSingleton<SecurityViewModel>();
-            services.AddSingleton<SystemHealthViewModel>();
             services.AddSingleton<MiniCompanionViewModel>();
 
             // Navigation Service with ViewModel factory
@@ -152,15 +158,19 @@ namespace SON.Desktop
                     NavigationPage.Chat => sp.GetRequiredService<ChatViewModel>(),
                     NavigationPage.Voice => sp.GetRequiredService<VoiceViewModel>(),
                     NavigationPage.Memory => sp.GetRequiredService<MemoryViewModel>(),
-                    NavigationPage.Vision => sp.GetRequiredService<VisionViewModel>(),
+                    NavigationPage.Workflows => sp.GetRequiredService<WorkflowViewModel>(),
+                    NavigationPage.ComputerUse => sp.GetRequiredService<ComputerUseViewModel>(),
+                    NavigationPage.BrowserSessions => sp.GetRequiredService<BrowserSessionsViewModel>(),
                     NavigationPage.Automation => sp.GetRequiredService<AutomationViewModel>(),
+                    NavigationPage.Vision => sp.GetRequiredService<VisionViewModel>(),
+                    NavigationPage.SystemHealth => sp.GetRequiredService<SystemHealthViewModel>(),
+                    NavigationPage.ActivityAndAudit => sp.GetRequiredService<ActivityAndAuditViewModel>(),
+                    NavigationPage.Settings => sp.GetRequiredService<SettingsViewModel>(),
+                    NavigationPage.Models => sp.GetRequiredService<ModelsViewModel>(),
+                    NavigationPage.Security => sp.GetRequiredService<SecurityViewModel>(),
                     NavigationPage.Files => sp.GetRequiredService<FilesViewModel>(),
                     NavigationPage.Code => sp.GetRequiredService<CodeViewModel>(),
                     NavigationPage.Tasks => sp.GetRequiredService<TasksViewModel>(),
-                    NavigationPage.Workflows => sp.GetRequiredService<WorkflowViewModel>(),
-                    NavigationPage.Security => sp.GetRequiredService<SecurityViewModel>(),
-                    NavigationPage.SystemHealth => sp.GetRequiredService<SystemHealthViewModel>(),
-                    NavigationPage.Settings => sp.GetRequiredService<SettingsViewModel>(),
                     _ => sp.GetRequiredService<HomeViewModel>(),
                 });
             });
@@ -175,14 +185,9 @@ namespace SON.Desktop
             SafeLogLifecycle($"OnExit called with exit code {e.ApplicationExitCode}");
             if (_serviceProvider != null)
             {
-                var backendManager = _serviceProvider.GetService<IBackendProcessManager>();
-                backendManager?.Dispose();
-
-                var ipcClient = _serviceProvider.GetService<IIpcClient>();
-                ipcClient?.Dispose();
-
-                var tray = _serviceProvider.GetService<TrayService>();
-                tray?.Dispose();
+                _serviceProvider.GetService<IBackendProcessManager>()?.Dispose();
+                _serviceProvider.GetService<IIpcClient>()?.Dispose();
+                _serviceProvider.GetService<TrayService>()?.Dispose();
             }
             base.OnExit(e);
         }

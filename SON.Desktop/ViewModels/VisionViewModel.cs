@@ -60,6 +60,19 @@ namespace SON.Desktop.ViewModels
             _ = RefreshCameraPrivacyStateAsync();
         }
 
+        public override void OnNavigatedFrom()
+        {
+            base.OnNavigatedFrom();
+            ClearPreview();
+        }
+
+        [RelayCommand]
+        public void ClearPreview()
+        {
+            ScreenPreviewImage = null;
+            ScreenResolutionText = "Primary Display: Cleared from memory";
+        }
+
         private async Task RefreshCameraPrivacyStateAsync()
         {
             if (!_ipcClient.IsConnected)

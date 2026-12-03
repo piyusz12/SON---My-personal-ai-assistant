@@ -3,73 +3,65 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="780" d:DesignWidth="940">
+             xmlns:converters="clr-namespace:SON.Desktop.Converters"
+             mc:Ignorable="d" d:DesignHeight="780" d:DesignWidth="1020">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="32,24,32,32">
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <!-- COMMAND CENTER HERO CAPSULE & QUICK PROMPT                 -->
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <Border Style="{StaticResource GlassCard}"
-                    Padding="28,24"
-                    Margin="0,0,0,24">
-                <Grid>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
+        <StackPanel Margin="28,22,28,28" MaxWidth="1200">
 
-                    <!-- Top Row: Welcome & System Status Pills -->
-                    <Grid Grid.Row="0" Margin="0,0,0,16">
+            <!-- 1. GREETING, STATUS SUMMARY & QUICK ASK BAR -->
+            <Border Style="{DynamicResource SectionCard}" Padding="24,20" Margin="0,0,0,18">
+                <StackPanel>
+                    <Grid Margin="0,0,0,16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                <TextBlock Text="Welcome back, " FontSize="25" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" />
-                                <TextBlock Text="Dad" FontSize="25" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" />
-                            </StackPanel>
-                            <TextBlock Text="Your private AI operating layer is active. What can I help you accomplish?"
-                                       FontSize="13.5"
-                                       Foreground="{StaticResource TextSecondaryBrush}" />
+                        <StackPanel>
+                            <TextBlock Text="{Binding GreetingTitle}" Style="{DynamicResource PageTitleTextStyle}" />
+                            <TextBlock Text="Local personal AI workspace — private inference, durable workflows, and guarded Windows automation."
+                                       Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                         </StackPanel>
 
-                        <!-- Status & Uptime Badges -->
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-                            <!-- Uptime Badge -->
-                            <Border Style="{StaticResource GlassPill}" Padding="12,5" Margin="0,0,8,0">
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Top" HorizontalAlignment="Right">
+                            <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,6">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Uptime: " FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Text="{Binding UptimeText}" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                    <Ellipse Width="7" Height="7" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
+                                    <TextBlock Text="{Binding ConnectionStatus}" FontSize="11.5" FontWeight="SemiBold" />
                                 </StackPanel>
                             </Border>
-
-                            <!-- Backend Status Pill -->
-                            <Border Style="{StaticResource GlassPill}" Padding="12,5">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="7" Height="7"
-                                             Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}"
-                                             Margin="0,0,6,0"
-                                             VerticalAlignment="Center">
-                                        <Ellipse.Effect>
-                                            <DropShadowEffect BlurRadius="6" ShadowDepth="0" Color="#00F0FF" Opacity="0.8" />
-                                        </Ellipse.Effect>
-                                    </Ellipse>
-                                    <TextBlock Text="{Binding ConnectionStatus}" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                                </StackPanel>
+                            <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,6">
+                                <TextBlock FontSize="11.5">
+                                    <Run Text="Health: " Foreground="{DynamicResource TextMutedBrush}" />
+                                    <Run Text="{Binding SystemHealthText, Mode=OneWay}" FontWeight="SemiBold" />
+                                </TextBlock>
                             </Border>
-                        </StackPanel>
+                            <Border Style="{DynamicResource StatusPill}" Margin="0,0,0,6">
+                                <TextBlock FontSize="11.5">
+                                    <Run Text="Uptime: " Foreground="{DynamicResource TextMutedBrush}" />
+                                    <Run Text="{Binding UptimeText, Mode=OneWay}" FontWeight="SemiBold" />
+                                </TextBlock>
+                            </Border>
+                        </WrapPanel>
                     </Grid>
 
-                    <!-- Hero Command Bar (Prompt Input) -->
-                    <Border Grid.Row="1"
-                            Background="#0B101ABF"
-                            BorderBrush="{StaticResource GlassBorderHighlightBrush}"
-                            BorderThickness="1"
-                            CornerRadius="16"
-                            Padding="16,10">
+                    <!-- Status Metadata Strip -->
+                    <WrapPanel Margin="0,0,0,14">
+                        <TextBlock Margin="0,0,18,4" FontSize="12">
+                            <Run Text="Model: " Foreground="{DynamicResource TextMutedBrush}" />
+                            <Run Text="{Binding ActiveModel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                        </TextBlock>
+                        <TextBlock Margin="0,0,18,4" FontSize="12">
+                            <Run Text="Runtime: " Foreground="{DynamicResource TextMutedBrush}" />
+                            <Run Text="{Binding RuntimeModeText, Mode=OneWay}" FontWeight="SemiBold" />
+                        </TextBlock>
+                        <TextBlock Margin="0,0,18,4" FontSize="12">
+                            <Run Text="Last Routine / Interaction: " Foreground="{DynamicResource TextMutedBrush}" />
+                            <Run Text="{Binding LastInteractionText, Mode=OneWay}" />
+                        </TextBlock>
+                    </WrapPanel>
+
+                    <!-- Quick Prompt Composer -->
+                    <Border Style="{DynamicResource RecessedSurface}" Padding="10,6">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -77,288 +69,185 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-
-                            <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="16" Height="16" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" Margin="0,0,14,0" VerticalAlignment="Center" />
-
-                            <TextBox Grid.Column="1"
-                                     Text="{Binding HeroPromptText, UpdateSourceTrigger=PropertyChanged}"
-                                     FontSize="14.5"
-                                     FontWeight="Medium"
-                                     Foreground="{StaticResource TextPrimaryBrush}"
-                                     Background="Transparent"
-                                     BorderThickness="0"
-                                     CaretBrush="{StaticResource AccentCyanBrush}"
-                                     VerticalAlignment="Center">
-                                <TextBox.InputBindings>
-                                    <KeyBinding Key="Return" Command="{Binding SubmitHeroPromptCommand}" />
-                                </TextBox.InputBindings>
-                            </TextBox>
-
-                            <!-- Voice Button -->
-                            <Button Grid.Column="2"
-                                    Command="{Binding NavigateToVoiceCommand}"
-                                    Background="Transparent"
-                                    BorderThickness="0"
-                                    Padding="8"
-                                    Margin="4,0"
-                                    Cursor="Hand"
-                                    ToolTip="Switch to Voice Mode">
-                                <Path Data="{StaticResource GeometryVoice}" Width="15" Height="15" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" />
+                            <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="14" Height="14" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" Margin="4,0,10,0" VerticalAlignment="Center" />
+                            <Grid Grid.Column="1" VerticalAlignment="Center">
+                                <TextBox Text="{Binding HeroPromptText, UpdateSourceTrigger=PropertyChanged}"
+                                         Background="Transparent" BorderThickness="0" Padding="4,6"
+                                         AutomationProperties.Name="Ask SON Quick Prompt">
+                                    <TextBox.InputBindings>
+                                        <KeyBinding Key="Return" Command="{Binding SubmitHeroPromptCommand}" />
+                                    </TextBox.InputBindings>
+                                </TextBox>
+                                <TextBlock Text="Ask SON a question or start a task..."
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                           Visibility="{Binding HeroPromptText, Converter={StaticResource NullToVisibility}}" />
+                            </Grid>
+                            <Button Grid.Column="2" Command="{Binding NavigateToVoiceCommand}" Style="{DynamicResource GhostButton}"
+                                    ToolTip="Voice Assistant" AutomationProperties.Name="Open Voice" Margin="4,0">
+                                <Path Data="{StaticResource GeometryVoice}" Width="14" Height="14" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
                             </Button>
-
-                            <!-- Submit Action Button -->
-                            <Button Grid.Column="3"
-                                    Command="{Binding SubmitHeroPromptCommand}"
-                                    Style="{StaticResource AppleSendButton}"
-                                    Padding="16,7"
-                                    ToolTip="Ask SON">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="Ask SON" FontSize="12.5" FontWeight="Bold" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                    <Path Data="{StaticResource GeometryCheck}" Width="12" Height="12" Fill="#020B14" Stretch="Uniform" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
+                            <Button Grid.Column="3" Command="{Binding SubmitHeroPromptCommand}" Style="{StaticResource PrimaryButton}"
+                                    Content="Ask SON" Padding="14,6" />
                         </Grid>
                     </Border>
-                </Grid>
+                </StackPanel>
             </Border>
 
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <!-- HARDWARE TELEMETRY & MODEL RUNTIME                         -->
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <TextBlock Text="HARDWARE TELEMETRY &amp; LOCAL RUNTIME"
-                       FontSize="11"
-                       FontWeight="Bold"
-                       Foreground="{StaticResource TextMutedBrush}"
-                       Margin="4,0,0,12" />
-
-            <Grid Margin="0,0,0,26">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <!-- CPU Card -->
-                <Border Grid.Column="0" Style="{StaticResource GlassCard}" Padding="16,14">
+            <!-- 2. FREQUENT QUICK ACTIONS -->
+            <TextBlock Text="QUICK ACTIONS" Style="{DynamicResource SectionCaptionStyle}" Margin="2,0,0,10" />
+            <UniformGrid Columns="5" Margin="0,0,0,18">
+                <Button Command="{Binding NavigateToChatCommand}" Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,10,6" Padding="14,12" HorizontalContentAlignment="Left">
                     <StackPanel>
-                        <Grid>
-                            <TextBlock Text="CPU LOAD" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" />
-                            <Path Data="{StaticResource GeometryCpu}" Width="13" Height="13" Fill="{StaticResource AccentAmberBrush}" Stretch="Uniform" HorizontalAlignment="Right" />
-                        </Grid>
-                        <TextBlock Text="{Binding CpuPercent, StringFormat='{}{0}%'}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,4,0,3" />
-                        <ProgressBar Value="{Binding CpuPercent}" Maximum="100" Height="5"
-                                     Foreground="{Binding CpuPercent, Converter={StaticResource ValueToPercentageBrush}}"
-                                     Background="#151C2C" BorderThickness="0" Margin="0,3,0,5">
-                            <ProgressBar.Clip>
-                                <RectangleGeometry Rect="0,0,250,5" RadiusX="2.5" RadiusY="2.5" />
-                            </ProgressBar.Clip>
-                        </ProgressBar>
-                        <TextBlock Text="AMD Ryzen 7 7840HS" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                        <Path Data="{StaticResource GeometryChat}" Width="15" Height="15" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" HorizontalAlignment="Left" Margin="0,0,0,8" />
+                        <TextBlock Text="Start Chat" FontWeight="SemiBold" />
+                        <TextBlock Text="Converse &amp; tools" Style="{DynamicResource MetadataTextStyle}" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding NavigateToVoiceCommand}" Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,10,6" Padding="14,12" HorizontalContentAlignment="Left">
+                    <StackPanel>
+                        <Path Data="{StaticResource GeometryVoice}" Width="15" Height="15" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" HorizontalAlignment="Left" Margin="0,0,0,8" />
+                        <TextBlock Text="Voice Mode" FontWeight="SemiBold" />
+                        <TextBlock Text="Hands-free speech" Style="{DynamicResource MetadataTextStyle}" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding NavigateToWorkflowsCommand}" Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,10,6" Padding="14,12" HorizontalContentAlignment="Left">
+                    <StackPanel>
+                        <Path Data="{StaticResource GeometryWorkflows}" Width="15" Height="15" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" HorizontalAlignment="Left" Margin="0,0,0,8" />
+                        <TextBlock Text="New Workflow" FontWeight="SemiBold" />
+                        <TextBlock Text="Durable execution" Style="{DynamicResource MetadataTextStyle}" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding NavigateToComputerUseCommand}" Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,10,6" Padding="14,12" HorizontalContentAlignment="Left">
+                    <StackPanel>
+                        <Path Data="{StaticResource GeometryComputerUse}" Width="15" Height="15" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" HorizontalAlignment="Left" Margin="0,0,0,8" />
+                        <TextBlock Text="Computer Use" FontWeight="SemiBold" />
+                        <TextBlock Text="UIA &amp; windows" Style="{DynamicResource MetadataTextStyle}" />
+                    </StackPanel>
+                </Button>
+                <Button Command="{Binding NavigateToAutomationCommand}" Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,0,6" Padding="14,12" HorizontalContentAlignment="Left">
+                    <StackPanel>
+                        <Path Data="{StaticResource GeometryAutomation}" Width="15" Height="15" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" HorizontalAlignment="Left" Margin="0,0,0,8" />
+                        <TextBlock Text="Create Routine" FontWeight="SemiBold" />
+                        <TextBlock Text="Scheduled agent" Style="{DynamicResource MetadataTextStyle}" />
+                    </StackPanel>
+                </Button>
+            </UniformGrid>
+
+            <!-- 3. ACTIVE WORK SUMMARY -->
+            <TextBlock Text="ACTIVE WORK &amp; GATES" Style="{DynamicResource SectionCaptionStyle}" Margin="2,0,0,10" />
+            <UniformGrid Columns="3" Margin="0,0,0,18">
+                <Border Style="{DynamicResource SectionCard}" Padding="16,14" Margin="0,0,12,0">
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="RUNNING WORKFLOWS" Style="{DynamicResource SectionCaptionStyle}" />
+                            <TextBlock Text="{Binding RunningWorkflowsCount}" Style="{DynamicResource MetricValueTextStyle}" Margin="0,6,0,2" />
+                            <TextBlock Text="Durable execution pipelines" Style="{DynamicResource MetadataTextStyle}" />
+                        </StackPanel>
+                        <Button Command="{Binding NavigateToWorkflowsCommand}" Style="{DynamicResource GhostButton}" Content="View" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                    </Grid>
+                </Border>
+                <Border Style="{DynamicResource SectionCard}" Padding="16,14" Margin="0,0,12,0">
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="PENDING APPROVALS" Style="{DynamicResource SectionCaptionStyle}" />
+                            <TextBlock Text="{Binding PendingApprovalsCount}" Style="{DynamicResource MetricValueTextStyle}" Foreground="{DynamicResource WarningBrush}" Margin="0,6,0,2" />
+                            <TextBlock Text="Requires explicit review" Style="{DynamicResource MetadataTextStyle}" />
+                        </StackPanel>
+                        <Button Command="{Binding NavigateToSecurityCommand}" Style="{DynamicResource GhostButton}" Content="Review" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                    </Grid>
+                </Border>
+                <Border Style="{DynamicResource SectionCard}" Padding="16,14">
+                    <Grid>
+                        <StackPanel>
+                            <TextBlock Text="ENABLED ROUTINES" Style="{DynamicResource SectionCaptionStyle}" />
+                            <TextBlock Text="{Binding ActiveRoutinesCount}" Style="{DynamicResource MetricValueTextStyle}" Margin="0,6,0,2" />
+                            <TextBlock Text="Scheduled &amp; event triggers" Style="{DynamicResource MetadataTextStyle}" />
+                        </StackPanel>
+                        <Button Command="{Binding NavigateToAutomationCommand}" Style="{DynamicResource GhostButton}" Content="Manage" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                    </Grid>
+                </Border>
+            </UniformGrid>
+
+            <!-- 4. ADAPTIVE RESOURCE SNAPSHOT -->
+            <TextBlock Text="RESOURCE SNAPSHOT (LIVE TELEMETRY)" Style="{DynamicResource SectionCaptionStyle}" Margin="2,0,0,10" />
+            <UniformGrid Columns="4" Margin="0,0,0,18">
+                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,10,6">
+                    <StackPanel>
+                        <TextBlock Text="CPU" Style="{DynamicResource SectionCaptionStyle}" />
+                        <TextBlock Text="{Binding CpuDisplayText}" Style="{DynamicResource MetricValueTextStyle}" Margin="0,6,0,6" />
+                        <ProgressBar Value="{Binding CpuPercent}" Maximum="100" Foreground="{Binding CpuPercent, Converter={StaticResource ValueToPercentageBrush}}" />
+                        <TextBlock Text="AMD Ryzen 7 7840HS" Style="{DynamicResource MetadataTextStyle}" Margin="0,6,0,0" />
                     </StackPanel>
                 </Border>
-
-                <!-- RAM Card -->
-                <Border Grid.Column="2" Style="{StaticResource GlassCard}" Padding="16,14">
+                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,10,6">
                     <StackPanel>
-                        <Grid>
-                            <TextBlock Text="RAM USAGE" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" />
-                            <Path Data="{StaticResource GeometryFiles}" Width="13" Height="13" Fill="{StaticResource AccentBlueBrush}" Stretch="Uniform" HorizontalAlignment="Right" />
-                        </Grid>
-                        <TextBlock Text="{Binding RamPercent, StringFormat='{}{0}%'}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AccentBlueBrush}" Margin="0,4,0,3" />
-                        <ProgressBar Value="{Binding RamPercent}" Maximum="100" Height="5"
-                                     Foreground="{Binding RamPercent, Converter={StaticResource ValueToPercentageBrush}}"
-                                     Background="#151C2C" BorderThickness="0" Margin="0,3,0,5">
-                            <ProgressBar.Clip>
-                                <RectangleGeometry Rect="0,0,250,5" RadiusX="2.5" RadiusY="2.5" />
-                            </ProgressBar.Clip>
-                        </ProgressBar>
-                        <TextBlock Text="{Binding RamUsageText}" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                        <TextBlock Text="SYSTEM RAM" Style="{DynamicResource SectionCaptionStyle}" />
+                        <TextBlock Text="{Binding RamUsageText}" FontSize="15" FontWeight="Bold" Margin="0,8,0,8" TextTrimming="CharacterEllipsis" />
+                        <ProgressBar Value="{Binding RamPercent}" Maximum="100" Foreground="{Binding RamPercent, Converter={StaticResource ValueToPercentageBrush}}" />
+                        <TextBlock Text="Host physical memory" Style="{DynamicResource MetadataTextStyle}" Margin="0,6,0,0" />
                     </StackPanel>
                 </Border>
-
-                <!-- GPU Card -->
-                <Border Grid.Column="4" Style="{StaticResource GlassCard}" Padding="16,14">
+                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,10,6">
                     <StackPanel>
-                        <Grid>
-                            <TextBlock Text="GPU LOAD" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" />
-                            <Path Data="{StaticResource GeometryGpu}" Width="13" Height="13" Fill="{StaticResource AccentPurpleBrush}" Stretch="Uniform" HorizontalAlignment="Right" />
-                        </Grid>
-                        <TextBlock Text="{Binding GpuPercent, StringFormat='{}{0}%'}" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AccentPurpleBrush}" Margin="0,4,0,3" />
-                        <ProgressBar Value="{Binding GpuPercent}" Maximum="100" Height="5"
-                                     Foreground="{Binding GpuPercent, Converter={StaticResource ValueToPercentageBrush}}"
-                                     Background="#151C2C" BorderThickness="0" Margin="0,3,0,5">
-                            <ProgressBar.Clip>
-                                <RectangleGeometry Rect="0,0,250,5" RadiusX="2.5" RadiusY="2.5" />
-                            </ProgressBar.Clip>
-                        </ProgressBar>
-                        <TextBlock Text="RTX 4060 Laptop (8GB)" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                        <TextBlock Text="GPU VRAM" Style="{DynamicResource SectionCaptionStyle}" />
+                        <TextBlock Text="{Binding VramUsageText}" FontSize="15" FontWeight="Bold" Margin="0,8,0,8" TextTrimming="CharacterEllipsis" />
+                        <ProgressBar Value="{Binding VramPercent}" Maximum="100" Foreground="{Binding VramPercent, Converter={StaticResource ValueToPercentageBrush}}" />
+                        <TextBlock Text="RTX 4060 Laptop (8 GB)" Style="{DynamicResource MetadataTextStyle}" Margin="0,6,0,0" />
                     </StackPanel>
                 </Border>
-
-                <!-- Active Model Card -->
-                <Border Grid.Column="6" Style="{StaticResource GlassCard}" Padding="16,14">
+                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,0,6">
                     <StackPanel>
-                        <Grid>
-                            <TextBlock Text="ACTIVE MODEL" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" />
-                            <Path Data="{StaticResource GeometryCommand}" Width="13" Height="13" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" HorizontalAlignment="Right" />
-                        </Grid>
-                        <TextBlock Text="{Binding ActiveModel}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" Margin="0,6,0,4" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="Ollama Local Inference" FontSize="10.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,2" />
-                        <TextBlock Text="{Binding VramUsageText}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" />
+                        <TextBlock Text="PRESSURE &amp; HEALTH" Style="{DynamicResource SectionCaptionStyle}" />
+                        <TextBlock Text="{Binding ResourcePressureText}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" Margin="0,8,0,4" />
+                        <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}">
+                            <Run Text="Backend: " /><Run Text="{Binding SystemHealthText, Mode=OneWay}" FontWeight="SemiBold" />
+                        </TextBlock>
+                        <Button Command="{Binding NavigateToSystemHealthCommand}" Style="{DynamicResource GhostButton}" Content="System Health →" HorizontalAlignment="Left" Padding="0,4" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
-            </Grid>
+            </UniformGrid>
 
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <!-- WORKSPACE QUICK ACCESS TILES                               -->
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <TextBlock Text="EXPLORE WORKSPACES"
-                       FontSize="11"
-                       FontWeight="Bold"
-                       Foreground="{StaticResource TextMutedBrush}"
-                       Margin="4,0,0,12" />
-
-            <!-- Row 1: Chat, Voice, Vision, Code -->
-            <Grid Margin="0,0,0,14">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <!-- Start Chat -->
-                <Button Grid.Column="0" Command="{Binding NavigateToChatCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryChat}" Width="14" Height="14" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="AI Chat" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Ask questions &amp; assist" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Voice Mode -->
-                <Button Grid.Column="2" Command="{Binding NavigateToVoiceCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryVoice}" Width="14" Height="14" Fill="{StaticResource AccentPurpleBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Voice Mode" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Speech to Text" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Vision & Screen -->
-                <Button Grid.Column="4" Command="{Binding NavigateToVisionCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryVision}" Width="14" Height="14" Fill="{StaticResource AccentBlueBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Vision &amp; Screen" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Capture &amp; OCR" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Code Studio -->
-                <Button Grid.Column="6" Command="{Binding NavigateToCodeCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryCode}" Width="14" Height="14" Fill="{StaticResource AccentPurpleBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Code Studio" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="AI review &amp; terminal" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-            </Grid>
-
-            <!-- Row 2: Automations, Tasks, Memory, Security -->
-            <Grid Margin="0,0,0,24">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <!-- Automation -->
-                <Button Grid.Column="0" Command="{Binding NavigateToAutomationCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryAutomation}" Width="14" Height="14" Fill="{StaticResource AccentAmberBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Automations" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Routines &amp; schedules" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Tasks -->
-                <Button Grid.Column="2" Command="{Binding NavigateToTasksCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryTasks}" Width="14" Height="14" Fill="{StaticResource AccentIndigoBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Agent Tasks" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Multi-step execution" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Memory -->
-                <Button Grid.Column="4" Command="{Binding NavigateToMemoryCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometryMemory}" Width="14" Height="14" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Memory Store" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Facts &amp; preferences" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Security -->
-                <Button Grid.Column="6" Command="{Binding NavigateToSecurityCommand}" Style="{StaticResource SecondaryButton}" Height="100">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <Border Background="#1C273B" CornerRadius="10" Width="32" Height="32" HorizontalAlignment="Center" Margin="0,0,0,6">
-                            <Path Data="{StaticResource GeometrySecurity}" Width="14" Height="14" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <TextBlock Text="Security Gate" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Approvals &amp; policies" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,1,0,0" />
-                    </StackPanel>
-                </Button>
-            </Grid>
-
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <!-- ZERO-TRUST OPERATING SUMMARY CARD                          -->
-            <!-- ══════════════════════════════════════════════════════════ -->
-            <Border Style="{StaticResource GlassCard}" Padding="20,16">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <Border Grid.Column="0" Background="#00F0FF1C" BorderBrush="{StaticResource AccentCyanBrush}" BorderThickness="1" CornerRadius="12" Width="40" Height="40" Margin="0,0,16,0">
-                        <Path Data="{StaticResource GeometrySecurity}" Width="18" Height="18" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="Zero-Trust Architecture Active" FontSize="13.5" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" />
-                        <TextBlock Text="Local Ollama inference • Protected Windows Named Pipe IPC • Human-in-the-Loop Gateway • No cloud telemetry"
-                                   FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,2,0,0" />
-                    </StackPanel>
-
-                    <Button Grid.Column="2" Command="{Binding NavigateToSecurityCommand}" Style="{StaticResource SecondaryButton}" Content="View Audit Log" Padding="14,6" VerticalAlignment="Center" />
-                </Grid>
+            <!-- 5. RECENT ACTIVITY FEED -->
+            <Border Style="{DynamicResource SectionCard}" Padding="18">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <TextBlock Text="RECENT ACTIVITY" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
+                        <Button Command="{Binding NavigateToWorkflowsCommand}" Style="{DynamicResource GhostButton}" Content="View all workflows" HorizontalAlignment="Right" Padding="6,2" />
+                    </Grid>
+                    <TextBlock Text="No recent workflow or routine activity recorded in this session."
+                               Style="{DynamicResource SecondaryTextStyle}"
+                               Visibility="{Binding RecentActivity.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}" />
+                    <ItemsControl ItemsSource="{Binding RecentActivity}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="12,8" Margin="0,0,0,6">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="4" Padding="6,2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Kind}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding Detail}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <TextBlock Grid.Column="2" Text="{Binding Status}" FontSize="11.5" FontWeight="SemiBold"
+                                                   Foreground="{Binding Status, Converter={StaticResource AuditEventColor}}"
+                                                   VerticalAlignment="Center" Margin="12,0" />
+                                        <Button Grid.Column="3"
+                                                Command="{Binding DataContext.OpenActivityItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                CommandParameter="{Binding}" Style="{StaticResource SecondaryButton}" Content="Open" FontSize="11" Padding="10,4" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
             </Border>
         </StackPanel>
     </ScrollViewer>
