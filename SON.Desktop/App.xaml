@@ -48,6 +48,24 @@
             <DataTemplate DataType="{x:Type vms:MemoryViewModel}">
                 <views:MemoryView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:OnboardingViewModel}">
+                <views:OnboardingView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:AssistantIdentityViewModel}">
+                <views:AssistantIdentityView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:ProvidersViewModel}">
+                <views:ProvidersView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:ConnectorsViewModel}">
+                <views:ConnectorsView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:PrivacyPermissionsViewModel}">
+                <views:PrivacyPermissionsView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:SkillsViewModel}">
+                <views:SkillsView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vms:WorkflowViewModel}">
                 <views:WorkflowsView />
             </DataTemplate>

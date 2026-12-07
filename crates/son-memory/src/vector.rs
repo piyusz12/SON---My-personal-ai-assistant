@@ -1,3 +1,16 @@
+//! L3 semantic vector store (`VectorStore`) backed by SQLite WAL + exact cosine similarity.
+//!
+//! Role in SON: Persists embedding vectors in `memory/son_vectors.db` (`vector_documents`),
+//! runs parallelized read-only WAL top-k cosine similarity searches (`query` / `query_filtered`),
+//! and provides a strictly read-only fallback/preview reader for legacy `chroma.sqlite3`.
+//! Invariants:
+//! - Writers synchronize on `conn: Mutex<Connection>`; readers lease pooled `SQLITE_OPEN_READ_ONLY`
+//!   connections via `ReadConnLease` (up to `MAX_READ_POOL_CONNS = 6`) so queries do not block
+//!   each other under WAL.
+//! - Top-k search uses a two-phase scan: Phase 1 scores `(rowid, embedding_blob)` without decoding
+//!   text/metadata; Phase 2 hydrates `id`, `text_content`, and `metadata_json` only for top `k`.
+//! - Non-finite embeddings (`NaN`/`Inf`) and malformed BLOB lengths are skipped safely.
+
 use crate::structured::{MemoryError, SqliteHealthReport, SqlitePragmaReport};
 use chrono::Local;
 use parking_lot::Mutex;
@@ -9,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_READ_POOL_CONNS: usize = 6;
 
+/// Ranked semantic search result returned by `VectorStore::query` and legacy Chroma search.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SemanticMatch {
     pub id: String,
@@ -18,6 +32,7 @@ pub struct SemanticMatch {
     pub score: f32,
 }
 
+/// Read-only document snippet extracted from legacy `chroma.sqlite3`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChromaDocumentPreview {
     pub embedding_id: String,
@@ -33,6 +48,7 @@ pub struct VectorStore {
     read_pool: Mutex<Vec<Connection>>,
 }
 
+/// RAII lease returning a read-only SQLite connection back into `VectorStore::read_pool`.
 struct ReadConnLease<'a> {
     pool: &'a Mutex<Vec<Connection>>,
     conn: Option<Connection>,
@@ -82,6 +98,7 @@ impl VectorStore {
         Ok(store)
     }
 
+    /// Leases a pooled `SQLITE_OPEN_READ_ONLY` connection or opens a new WAL reader if the pool is empty.
     fn acquire_reader(&self) -> Result<ReadConnLease<'_>, MemoryError> {
         if let Some(existing) = self.read_pool.lock().pop() {
             return Ok(ReadConnLease {
@@ -173,6 +190,8 @@ impl VectorStore {
         Ok(())
     }
 
+    /// Inserts or updates a document and its little-endian `f32` embedding BLOB.
+    /// When `id` is `None`, derives a deterministic SHA-256 ID from `(collection, text)`.
     pub fn upsert(
         &self,
         collection: &str,
@@ -195,6 +214,7 @@ impl VectorStore {
             hex
         });
 
+        // Serialize f32 slice as packed little-endian bytes for zero-copy chunked decoding on read.
         let mut blob = Vec::with_capacity(embedding.len() * 4);
         for f in embedding {
             blob.extend_from_slice(&f.to_le_bytes());
@@ -218,6 +238,8 @@ impl VectorStore {
         Ok(doc_id)
     }
 
+    /// Batch-upserts `(id, text, embedding, metadata_json)` tuples in a single transaction,
+    /// skipping any entry containing non-finite floats.
     pub fn upsert_batch(
         &self,
         collection: &str,
@@ -271,6 +293,7 @@ impl VectorStore {
         self.query_filtered(collection, query_embedding, None, top_k)
     }
 
+    /// Two-phase exact cosine top-k search with optional case-insensitive metadata substring filter.
     pub fn query_filtered(
         &self,
         collection: &str,
@@ -278,6 +301,7 @@ impl VectorStore {
         metadata_filter_substr: Option<&str>,
         top_k: usize,
     ) -> Result<Vec<SemanticMatch>, MemoryError> {
+        // Guard against empty or non-finite query vectors before scanning the table.
         if query_embedding.is_empty() || !query_embedding.iter().all(|x| x.is_finite()) {
             return Ok(Vec::new());
         }
@@ -541,6 +565,7 @@ impl VectorStore {
     }
 }
 
+/// Streaming single-pass top-k collector over `(rowid, embedding_blob)` rows.
 fn scan_top_k_rowids(
     rows: &mut rusqlite::Rows<'_>,
     query_embedding: &[f32],
@@ -571,6 +596,7 @@ fn scan_top_k_rowids(
     Ok(())
 }
 
+/// 4-way unrolled L2 norm to break loop-carried FP addition dependencies.
 fn l2_norm(v: &[f32]) -> f32 {
     let mut sum0 = 0.0f32;
     let mut sum1 = 0.0f32;
@@ -590,6 +616,7 @@ fn l2_norm(v: &[f32]) -> f32 {
     ((sum0 + sum1) + (sum2 + sum3) + tail).sqrt()
 }
 
+/// Computes cosine similarity directly from a little-endian `f32` SQLite BLOB without heap allocation.
 fn cosine_similarity_le_blob(query: &[f32], query_norm: f32, blob: &[u8]) -> Option<f32> {
     if query.is_empty() || blob.len() != query.len() * 4 {
         return None;
@@ -646,6 +673,7 @@ fn cosine_similarity_le_blob(query: &[f32], query_norm: f32, blob: &[u8]) -> Opt
     score.is_finite().then_some(score)
 }
 
+/// Finds the lowest-scoring `(index, score)` pair inside the current top-k candidate buffer.
 fn find_min_pair(items: &[(i64, f32)]) -> (usize, f32) {
     let mut min_idx = 0usize;
     let mut min_score = items[0].1;

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SON WorkerResponse v1.0",
+  "type": "object",
+  "required": ["protocol_version", "request_id", "worker_id", "status", "duration_ms"],
+  "properties": {
+    "protocol_version": { "const": "1.0" },
+    "request_id": { "type": "string", "minLength": 1 },
+    "worker_id": { "type": "string", "minLength": 1 },
+    "status": { "enum": ["ok", "error", "cancelled", "unavailable"] },
+    "result": {},
+    "error_category": { "type": ["string", "null"] },
+    "error_message": { "type": ["string", "null"] },
+    "duration_ms": { "type": "number", "minimum": 0 },
+    "metadata": { "type": "object" }
+  }
+}

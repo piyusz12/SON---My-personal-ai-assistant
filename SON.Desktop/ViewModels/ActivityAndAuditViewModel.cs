@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/ActivityAndAuditViewModel.cs — Unified Notifications, Pending Approvals & Audit Trail
+//
+// Architectural role in SON.Desktop:
+//   - Consolidates NotificationCenterService alerts (with category filtering), backend pending approvals
+//     (`approvals_list` / `approval_resolve`), and recent security audit trail entries (`security_status`).
+//   - Reconciles active backend approval IDs with the local notification drawer and provides deep-link navigation.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -11,6 +16,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for the Activity &amp; Audit workspace combining categorized alerts, approvals, and audit logs.
+    /// </summary>
     public partial class ActivityAndAuditViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -50,6 +58,7 @@ namespace SON.Desktop.ViewModels
 
         partial void OnSelectedCategoryFilterChanged(string value) => RebuildNotificationFilter();
 
+        /// <summary>Rebuilds the category filter and fetches live approvals and audit logs on navigation.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -57,50 +66,62 @@ namespace SON.Desktop.ViewModels
             _ = RefreshAsync();
         }
 
+        /// <summary>Fetches security status and pending approvals concurrently and reconciles notification state.</summary>
         [RelayCommand]
         public async Task RefreshAsync()
         {
             if (!_ipcClient.IsConnected)
             {
-                StatusBanner = "Backend offline — displaying locally cached notifications only.";
+                RunOnUi(() => StatusBanner = "Backend offline — displaying locally cached notifications only.");
                 return;
             }
 
-            var sec = await _ipcClient.GetSecurityStatusAsync();
-            var approvals = await _ipcClient.GetPendingApprovalsAsync();
-
-            RunOnUi(() =>
+            try
             {
-                PendingApprovals.Clear();
-                foreach (var a in approvals)
-                {
-                    PendingApprovals.Add(a);
-                    _notificationCenter.Push(
-                        $"approval_{a.ApprovalId}",
-                        "Approval",
-                        "Warning",
-                        $"Approval Required: {a.ToolName}",
-                        $"Risk: {a.RiskLevel} · Args: {a.ArgumentsSummary}",
-                        isApprovalRequired: true,
-                        targetPage: NavigationPage.ActivityAndAudit,
-                        relatedId: a.ApprovalId);
-                }
+                var secTask = _ipcClient.GetSecurityStatusAsync();
+                var approvalsTask = _ipcClient.GetPendingApprovalsAsync();
+                await Task.WhenAll(secTask, approvalsTask);
+                var sec = secTask.Result;
+                var approvals = approvalsTask.Result;
 
-                RecentAuditEvents.Clear();
-                if (sec != null)
+                RunOnUi(() =>
                 {
-                    foreach (var evt in sec.RecentEvents)
+                    _notificationCenter.ReconcileActiveApprovals(approvals.Select(a => a.ApprovalId).ToList());
+                    PendingApprovals.Clear();
+                    foreach (var a in approvals)
                     {
-                        string eventType = evt.TryGetValue("event_type", out var et) ? et?.ToString() ?? "EVENT" : "EVENT";
-                        string status = evt.TryGetValue("status", out var st) ? st?.ToString() ?? "" : "";
-                        string actor = evt.TryGetValue("actor", out var ac) ? ac?.ToString() ?? "" : "";
-                        RecentAuditEvents.Add($"[{status}] {eventType} (actor: {actor})");
+                        PendingApprovals.Add(a);
+                        _notificationCenter.Push(
+                            $"approval_{a.ApprovalId}",
+                            "Approval",
+                            "Warning",
+                            $"Approval Required: {a.ToolName}",
+                            $"Risk: {a.RiskLevel} · Args: {a.ArgumentsSummary}",
+                            isApprovalRequired: true,
+                            targetPage: NavigationPage.ActivityAndAudit,
+                            relatedId: a.ApprovalId);
                     }
-                }
 
-                RebuildNotificationFilter();
-                StatusBanner = $"{PendingApprovals.Count} pending approval(s), {_notificationCenter.UnreadCount} unread alert(s), {RecentAuditEvents.Count} audit event(s).";
-            });
+                    RecentAuditEvents.Clear();
+                    if (sec != null)
+                    {
+                        foreach (var evt in sec.RecentEvents)
+                        {
+                            string eventType = evt.TryGetValue("event_type", out var et) ? et?.ToString() ?? "EVENT" : "EVENT";
+                            string status = evt.TryGetValue("status", out var st) ? st?.ToString() ?? "" : "";
+                            string actor = evt.TryGetValue("actor", out var ac) ? ac?.ToString() ?? "" : "";
+                            RecentAuditEvents.Add($"[{status}] {eventType} (actor: {actor})");
+                        }
+                    }
+
+                    RebuildNotificationFilter();
+                    StatusBanner = $"{PendingApprovals.Count} pending approval(s), {_notificationCenter.UnreadCount} unread alert(s), {RecentAuditEvents.Count} audit event(s).";
+                });
+            }
+            catch (Exception ex)
+            {
+                RunOnUi(() => StatusBanner = $"Refresh error: {ex.Message}");
+            }
         }
 
         private void RebuildNotificationFilter()
@@ -118,6 +139,7 @@ namespace SON.Desktop.ViewModels
             });
         }
 
+        /// <summary>Approves an active tool approval request and refreshes the queue.</summary>
         [RelayCommand]
         public async Task ApproveItemAsync(ApprovalItem? item)
         {
@@ -130,6 +152,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Rejects an active tool approval request and refreshes the queue.</summary>
         [RelayCommand]
         public async Task DenyItemAsync(ApprovalItem? item)
         {

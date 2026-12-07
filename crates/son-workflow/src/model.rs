@@ -1,8 +1,22 @@
+//! Persistent data models, plan schema, completion conditions, and progress helpers for `son-workflow`.
+//!
+//! # Role in SON
+//! Defines the wire/database structures shared across planning (`WorkflowPlan`, `WorkflowStepSpec`),
+//! SQLite persistence (`WorkflowRecord`, `WorkflowStepRecord`, `WorkflowEvent`, `WorkflowCheckpoint`),
+//! cryptographic approvals (`WorkflowApprovalRecord`), and UI progress snapshots (`WorkflowDetail`).
+//!
+//! # Invariants
+//! - `CompletionCondition` uses a tolerant custom `Deserialize` implementation so minor LLM
+//!   formatting variants (strings, nulls, unknown tags) safely fall back to `ToolSuccess` instead
+//!   of discarding an otherwise valid plan.
+//! - `compute_progress` derives completion percentages solely from persisted `StepStatus` values.
+
 use crate::state::{StepStatus, WorkflowState};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Schema version enforced by `PlanValidator` on all generated and submitted `WorkflowPlan`s.
 pub const CURRENT_PLAN_SCHEMA_VERSION: &str = "1.0";
 
 /// Explicit completion check that must hold before a step can be marked `Succeeded`.
@@ -80,6 +94,7 @@ pub enum FailureKind {
 }
 
 impl FailureKind {
+    /// Canonical lowercase storage representation persisted in SQLite `failure_kind`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Transient => "transient",
@@ -94,6 +109,7 @@ impl FailureKind {
         }
     }
 
+    /// Parse a persisted SQLite `failure_kind` string back into `FailureKind`.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "transient" => Some(Self::Transient),
@@ -109,6 +125,7 @@ impl FailureKind {
         }
     }
 
+    /// Only transient or timeout failures are eligible for automatic retry (when step is also idempotent).
     pub fn is_auto_retryable(self) -> bool {
         matches!(self, Self::Transient | Self::Timeout)
     }
@@ -303,10 +320,12 @@ pub struct WorkflowDetail {
     pub progress: WorkflowProgress,
 }
 
+/// Current UTC timestamp formatted as RFC 3339 for SQLite audit/state columns.
 pub fn now_iso() -> String {
     Utc::now().to_rfc3339()
 }
 
+/// Current Unix epoch timestamp in fractional seconds for approval TTL expiry comparisons.
 pub fn now_epoch_secs() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -314,6 +333,7 @@ pub fn now_epoch_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Derive step counts and completion percentage directly from persisted step statuses.
 pub fn compute_progress(steps: &[WorkflowStepRecord]) -> WorkflowProgress {
     let total = steps.len();
     let completed = steps

@@ -1,3 +1,17 @@
+//! Unified request-ingestion facade guarding `SonOrchestrator`.
+//!
+//! Role in SON architecture:
+//! - Single entrypoint invoked by `son-backend` CLI/REPL and `son-ipc` `ProtocolDispatcher`
+//!   (Named Pipe, WebSocket, HTTP).
+//! - Validates `InterfaceRequest`, constructs a verified `SecurityContext` via
+//!   `build_context_for_request`, emits `EventType::RequestReceived` on `EventBus`,
+//!   and forwards execution to `SonOrchestrator::process_request`.
+//!
+//! Crucial invariants:
+//! - Never forwards unvalidated requests or untrusted interface identifiers into
+//!   `SonOrchestrator`; validation and auth failures return typed `InterfaceResponse`
+//!   statuses (`ValidationError`, `AuthenticationError`) cleanly without panicking.
+
 use crate::contracts::{InterfaceRequest, InterfaceResponse, OrchestrationStatus};
 use crate::orchestrator::{build_context_for_request, SonOrchestrator};
 use serde_json::json;
@@ -17,7 +31,9 @@ impl HostAgent {
         Self { orchestrator }
     }
 
+    /// Validate inbound request, mint/verify `SecurityContext`, emit telemetry, and orchestrate execution.
     pub async fn handle_request(&self, req: InterfaceRequest) -> InterfaceResponse {
+        // Gate 1: schema & interface allowlist validation at the untrusted boundary.
         if let Err(err) = req.validate() {
             return InterfaceResponse {
                 request_id: req.request_id,
@@ -30,6 +46,7 @@ impl HostAgent {
             };
         }
 
+        // Gate 2: bind caller identity/session into a trusted SecurityContext before running any tools.
         let sec_ctx = match build_context_for_request(&self.orchestrator, &req) {
             Ok(c) => c,
             Err(err) => {

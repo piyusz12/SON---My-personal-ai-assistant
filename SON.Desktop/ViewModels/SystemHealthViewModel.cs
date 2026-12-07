@@ -1,3 +1,9 @@
+// SON.Desktop/ViewModels/SystemHealthViewModel.cs — SON V4.5 Self-Healing Health & Diagnostics ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Displays the 19-component backend health matrix, circuit breaker states, supervised background tasks,
+//     structured diagnostic ring buffer (`system.diagnostics`), safe subsystem recovery actions,
+//     and two-step redacted support-bundle preview/export (`diagnostics.preview_bundle` / `export_bundle`).
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -14,6 +20,10 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for inspecting subsystem health, circuit breakers, structured diagnostics,
+    /// safe recovery triggers, and sanitized support-bundle exports.
+    /// </summary>
     public partial class SystemHealthViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -81,6 +91,7 @@ namespace SON.Desktop.ViewModels
             _backendProcessManager = backendProcessManager;
         }
 
+        /// <summary>Refreshes full system health and filtered diagnostic logs on page activation.</summary>
         public override void OnNavigatedTo()
         {
             _ = RefreshHealthAsync();
@@ -91,6 +102,7 @@ namespace SON.Desktop.ViewModels
             _ = RefreshDiagnosticsOnlyAsync();
         }
 
+        /// <summary>Fetches <c>system.health</c> and diagnostics, or degrades cleanly if IPC is offline.</summary>
         [RelayCommand]
         public async Task RefreshHealthAsync()
         {
@@ -161,21 +173,32 @@ namespace SON.Desktop.ViewModels
         private async Task RefreshDiagnosticsOnlyAsync()
         {
             if (!_ipcClient.IsConnected) return;
-            string? catFilter = string.Equals(SelectedDiagnosticCategory, "all", StringComparison.OrdinalIgnoreCase)
-                ? null
-                : SelectedDiagnosticCategory;
-            var diag = await _ipcClient.GetSystemDiagnosticsAsync(120, catFilter);
-            if (diag != null)
+            try
             {
-                DiagnosticSummaryText = $"{diag.ErrorsTotal} errors | {diag.SlowOperationsTotal} slow ops | {diag.RecoveryEventsTotal} recoveries | sink={(diag.SinkHealthy ? "OK" : "Degraded")}";
-                DiagnosticRecords.Clear();
-                foreach (var rec in diag.Records)
+                string? catFilter = string.Equals(SelectedDiagnosticCategory, "all", StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : SelectedDiagnosticCategory;
+                var diag = await _ipcClient.GetSystemDiagnosticsAsync(120, catFilter);
+                if (diag != null)
                 {
-                    DiagnosticRecords.Add(rec);
+                    UiThread.Run(() =>
+                    {
+                        DiagnosticSummaryText = $"{diag.ErrorsTotal} errors | {diag.SlowOperationsTotal} slow ops | {diag.RecoveryEventsTotal} recoveries | sink={(diag.SinkHealthy ? "OK" : "Degraded")}";
+                        DiagnosticRecords.Clear();
+                        foreach (var rec in diag.Records)
+                        {
+                            DiagnosticRecords.Add(rec);
+                        }
+                    });
                 }
             }
+            catch { }
         }
 
+        /// <summary>
+        /// Triggers <c>system.recovery_action</c> for the selected subsystem, requiring explicit checkbox
+        /// confirmation for state-sensitive targets (<c>sqlite_backup</c>, <c>browser_sessions</c>, <c>mcp</c>).
+        /// </summary>
         [RelayCommand]
         public async Task RestartSafeSubsystemAsync()
         {
@@ -254,22 +277,41 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Fetches a redacted manifest preview before allowing support-bundle ZIP export.</summary>
         [RelayCommand]
         public async Task PreviewSupportBundleAsync()
         {
-            var prev = await _ipcClient.PreviewSupportBundleAsync();
-            if (prev == null)
+            try
             {
-                StatusBanner = "Unable to preview support bundle (backend unavailable).";
-                return;
+                var prev = await _ipcClient.PreviewSupportBundleAsync();
+                if (prev == null)
+                {
+                    UiThread.Run(() => StatusBanner = "Unable to preview support bundle (backend unavailable).");
+                    return;
+                }
+                UiThread.Run(() =>
+                {
+                    BundlePreviewFiles.Clear();
+                    foreach (var f in prev.Entries) BundlePreviewFiles.Add(f);
+                    BundlePreviewSummary = $"{prev.WarningNote}\nExcluded: {string.Join(", ", prev.ExcludedSensitiveCategories)} ({prev.Entries.Count} files, {prev.TotalUncompressedBytes / 1024.0:F1} KB).";
+                    ConfirmBundleExport = false;
+                    IsBundlePreviewOpen = true;
+                });
             }
-            BundlePreviewFiles.Clear();
-            foreach (var f in prev.Entries) BundlePreviewFiles.Add(f);
-            BundlePreviewSummary = $"{prev.WarningNote}\nExcluded: {string.Join(", ", prev.ExcludedSensitiveCategories)} ({prev.Entries.Count} files, {prev.TotalUncompressedBytes / 1024.0:F1} KB).";
-            ConfirmBundleExport = false;
-            IsBundlePreviewOpen = true;
+            catch (Exception ex)
+            {
+                UiThread.Run(() => StatusBanner = $"Support bundle preview failed: {ex.Message}");
+            }
         }
 
+        [RelayCommand]
+        public void CloseBundlePreview()
+        {
+            IsBundlePreviewOpen = false;
+            ConfirmBundleExport = false;
+        }
+
+        /// <summary>Exports a SHA-256 verified, redacted diagnostic ZIP after explicit user review confirmation.</summary>
         [RelayCommand]
         public async Task ExportSupportBundleAsync()
         {

@@ -1,4 +1,9 @@
 // SON.Desktop/Models/AutomationCenterModels.cs — Typed DTOs for SON V4.2 Persistent Automation Center
+//
+// Architectural role in SON.Desktop:
+//   - Maps Rust backend JSON payloads (`routine.*`, `automation.*`) onto strongly-typed C# DTOs.
+//   - Exposes UI-friendly computed properties (TriggerSummary, ObjectivePreview, PolicySummary, DisplayLine)
+//     bound directly by AutomationView and NotificationCenterService.
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
@@ -6,6 +11,9 @@ using System.Text.Json.Serialization;
 
 namespace SON.Desktop.Models
 {
+    /// <summary>
+    /// Persistent scheduled or event-driven background routine definition returned by <c>routine.list</c>.
+    /// </summary>
     public class BackgroundRoutineDto
     {
         [JsonPropertyName("routine_id")]
@@ -83,6 +91,7 @@ namespace SON.Desktop.Models
         [JsonPropertyName("next_run_at")]
         public string? NextRunAt { get; set; }
 
+        /// <summary>Human-readable summary of the trigger configuration (calendar, interval, folder watch, etc.).</summary>
         public string TriggerSummary
         {
             get
@@ -123,6 +132,9 @@ namespace SON.Desktop.Models
         public string LastRunDisplay => string.IsNullOrWhiteSpace(LastRunAt) ? "Never" : LastRunAt!;
     }
 
+    /// <summary>
+    /// Execution record for a single triggered run of a <see cref="BackgroundRoutineDto"/>.
+    /// </summary>
     public class RoutineRunDto
     {
         [JsonPropertyName("run_id")]
@@ -179,6 +191,9 @@ namespace SON.Desktop.Models
             $"[{State}] {TriggerSource} · v{RoutineVersion} · {(WorkflowId ?? "pending")} — {ResultSummary ?? FailureInfo ?? TriggerTimestamp}";
     }
 
+    /// <summary>
+    /// Append-only audit event emitted during a routine run's lifecycle.
+    /// </summary>
     public class RoutineEventDto
     {
         [JsonPropertyName("id")]
@@ -208,6 +223,9 @@ namespace SON.Desktop.Models
         public string DisplayLine => $"#{Seq} {EventType} by {Actor} ({RunId})";
     }
 
+    /// <summary>
+    /// Health probe status for an individual trigger source (timer, file watcher, process monitor).
+    /// </summary>
     public class EventSourceHealthDto
     {
         [JsonPropertyName("source_id")]
@@ -231,6 +249,9 @@ namespace SON.Desktop.Models
         public string DisplayLine => $"[{(Healthy ? "HEALTHY" : "DEGRADED")}] {SourceKind}: {Status} — {Detail}";
     }
 
+    /// <summary>
+    /// User-configurable notification filtering and quiet-hours preferences synced to the backend.
+    /// </summary>
     public class NotificationPreferencesDto
     {
         [JsonPropertyName("notify_approvals")]
@@ -255,6 +276,9 @@ namespace SON.Desktop.Models
         public bool HideSensitiveContentOnLockScreen { get; set; } = true;
     }
 
+    /// <summary>
+    /// Backend-generated routine alert surfaced into the desktop notification drawer.
+    /// </summary>
     public class RoutineNotificationDto
     {
         [JsonPropertyName("notification_id")]
@@ -284,6 +308,9 @@ namespace SON.Desktop.Models
         public string DisplayLine => $"[{Severity.ToUpperInvariant()}] {Title}: {Message}";
     }
 
+    /// <summary>
+    /// Aggregate state of the background automation engine, scheduler queue, and trigger source health.
+    /// </summary>
     public class AutomationEngineStatusDto
     {
         [JsonPropertyName("scheduler_state")]
@@ -335,6 +362,9 @@ namespace SON.Desktop.Models
         public List<EventSourceHealthDto> SourceHealth { get; set; } = new();
     }
 
+    /// <summary>
+    /// Top-level response payload for <c>automation.get_status</c>.
+    /// </summary>
     public class AutomationStatusResponseDto
     {
         [JsonPropertyName("status")]

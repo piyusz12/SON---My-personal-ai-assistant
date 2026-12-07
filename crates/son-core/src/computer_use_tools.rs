@@ -1,3 +1,19 @@
+//! Registration of SON V4.1 Browser Automation and Windows Multi-Application Computer Use tools.
+//!
+//! Role in SON architecture:
+//! - Called once during `SonOrchestrator::bootstrap_with_runtime` to bind all `browser.*`
+//!   (`son-browser`) and `computer.*` (`son-windows`) tools into `DefensiveToolRegistry`
+//!   and allowlist them in `SecurityPolicyEngine`.
+//!
+//! Security & threading invariants:
+//! - High-risk tools (such as `browser.upload`) are bound with `RiskTier::High`, which
+//!   automatically sets `requires_approval = true` in `SonOrchestrator::bind_tool`.
+//! - Untrusted page/window observations (`browser.inspect_page`, `computer.read_screen`)
+//!   are secret-scrubbed and/or wrapped via `wrap_untrusted_content` to defend the LLM
+//!   against indirect prompt injection.
+//! - Blocking Win32/UIA calls (`computer.launch_app`, `computer.type_text`) run via
+//!   `tokio::task::spawn_blocking` so the async runtime stays responsive.
+
 use crate::orchestrator::{str_arg, tool_err, SonOrchestrator};
 use serde_json::json;
 use son_browser::{BrowserNetworkPolicy, LaunchSessionOptions};
@@ -157,6 +173,8 @@ pub fn register_computer_use_tools(orch: &Arc<SonOrchestrator>) {
                 .await
                 .map_err(|e| tool_err("browser.inspect_page", e))?;
             let mut val = serde_json::to_value(&obs).unwrap_or_else(|_| json!({}));
+            // Strip wrapper tags/security notices before building the compact summary excerpt,
+            // and scrub any accidental secrets before returning text to the LLM context.
             let excerpt = redact_secrets_str(
                 &obs.visible_text_wrapped
                     .lines()
@@ -510,6 +528,7 @@ pub fn register_computer_use_tools(orch: &Arc<SonOrchestrator>) {
                         .collect()
                 })
                 .unwrap_or_default();
+            // Run blocking process launch + window handle polling off the Tokio async worker pool.
             let o2 = Arc::clone(&o);
             let (pid, win_opt) = tokio::task::spawn_blocking(move || {
                 o2.computer_use
@@ -619,6 +638,7 @@ pub fn register_computer_use_tools(orch: &Arc<SonOrchestrator>) {
             let text = str_arg(&args, "text")?;
             let aid = args.get("automation_id").and_then(|v| v.as_str()).map(ToOwned::to_owned);
             let name = args.get("name").and_then(|v| v.as_str()).map(ToOwned::to_owned);
+            // Offload UIA/Win32 text entry & readback verification to the blocking thread pool.
             let o2 = Arc::clone(&o);
             let outcome = tokio::task::spawn_blocking(move || {
                 o2.computer_use
@@ -642,12 +662,15 @@ pub fn register_computer_use_tools(orch: &Arc<SonOrchestrator>) {
             ("window_query", "string", "Optional specific window title/process", false),
         ],
         |o, args| async move {
+            // Validate destination path against SafeFilesystem allowlist before capturing pixels.
             let out_p = str_arg(&args, "output_path")?;
+            let safe_out = son_windows::SafeFilesystem::validate_path(&out_p, true)
+                .map_err(|e| tool_err("computer.capture_screen", e))?;
             let wq = args.get("window_query").and_then(|v| v.as_str()).map(ToOwned::to_owned);
             if let Some(window_q) = wq {
                 let (win, path, bytes) = o
                     .computer_use
-                    .capture_window_to_file(&window_q, PathBuf::from(&out_p).as_path())
+                    .capture_window_to_file(&window_q, &safe_out)
                     .map_err(|e| tool_err("computer.capture_screen", e))?;
                 Ok(json!({
                     "captured": true,
@@ -658,14 +681,14 @@ pub fn register_computer_use_tools(orch: &Arc<SonOrchestrator>) {
             } else {
                 let cap = ScreenInputController::capture_primary_screen_jpeg(85)
                     .map_err(|e| tool_err("computer.capture_screen", e))?;
-                if let Some(parent) = PathBuf::from(&out_p).parent() {
+                if let Some(parent) = safe_out.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
-                std::fs::write(&out_p, &cap.jpeg_bytes)
+                std::fs::write(&safe_out, &cap.jpeg_bytes)
                     .map_err(|e| tool_err("computer.capture_screen", e))?;
                 Ok(json!({
                     "captured": true,
-                    "path": out_p,
+                    "path": safe_out.display().to_string(),
                     "bytes": cap.jpeg_bytes.len(),
                 }))
             }
@@ -691,6 +714,7 @@ pub fn register_computer_use_tools(orch: &Arc<SonOrchestrator>) {
                 .computer_use
                 .read_visible_text(&wq, aid.as_deref(), name.as_deref())
                 .map_err(|e| tool_err("computer.read_screen", e))?;
+            // Fence screen/OCR text as untrusted data before returning it into LLM tool results.
             let raw = outcome.observed_text.clone().unwrap_or_default();
             let wrapped = wrap_untrusted_content(
                 &raw,

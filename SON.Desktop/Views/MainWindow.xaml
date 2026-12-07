@@ -162,8 +162,8 @@
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center"
                                     Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
-                            <TextBlock Text="SON" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
-                            <TextBlock Text="Personal AI Workspace" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock Text="{Binding ActiveAssistantName}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding ActiveOperatingModeBadge}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" />
                         </StackPanel>
 
                         <Button Grid.Column="2"
@@ -206,6 +206,45 @@
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Memory}"
                                 ToolTip="Memory — Persistent facts &amp; knowledge (Ctrl+4)"
                                 AutomationProperties.Name="Memory" />
+
+                        <!-- PERSONALIZATION -->
+                        <TextBlock Text="PERSONALIZATION" Style="{StaticResource SidebarGroupCaptionStyle}" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Assistant &amp; Profiles"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.AssistantIdentity}"
+                                converters:SonProps.Icon="{StaticResource GeometryHome}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=AssistantIdentity}"
+                                ToolTip="Profiles, assistant naming, personality &amp; style"
+                                AutomationProperties.Name="Assistant and Profiles" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="AI Providers"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Providers}"
+                                converters:SonProps.Icon="{StaticResource GeometryModels}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Providers}"
+                                ToolTip="Local models, cloud APIs, DPAPI keys &amp; usage"
+                                AutomationProperties.Name="AI Providers" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Connectors"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Connectors}"
+                                converters:SonProps.Icon="{StaticResource GeometryBrowser}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Connectors}"
+                                ToolTip="GitHub, Google Calendar &amp; OAuth permissions"
+                                AutomationProperties.Name="Connectors" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Skills"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Skills}"
+                                converters:SonProps.Icon="{StaticResource GeometryTasks}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Skills}"
+                                ToolTip="Declarative &amp; Python workflow skills"
+                                AutomationProperties.Name="Skills" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Privacy &amp; Data"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.PrivacyPermissions}"
+                                converters:SonProps.Icon="{StaticResource GeometrySecurity}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=PrivacyPermissions}"
+                                ToolTip="Local/Cloud mode, redaction, consent &amp; export"
+                                AutomationProperties.Name="Privacy and Data" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Setup Wizard"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Onboarding}"
+                                converters:SonProps.Icon="{StaticResource GeometrySettings}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Onboarding}"
+                                ToolTip="Run personal assistant onboarding wizard"
+                                AutomationProperties.Name="Setup Wizard" />
 
                         <!-- AUTOMATION -->
                         <TextBlock Text="AUTOMATION" Style="{StaticResource SidebarGroupCaptionStyle}" />
@@ -293,8 +332,8 @@
                         </Border>
                         <StackPanel Grid.Column="1" Margin="10,0,4,0" VerticalAlignment="Center"
                                     Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
-                            <TextBlock Text="Local Operator" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="Zero-Trust Session" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock Text="{Binding ActiveUser}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding ActiveOperatingModeBadge}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
                         </StackPanel>
                         <Button Grid.Column="2"
                                 Command="{Binding ToggleThemeCommand}"

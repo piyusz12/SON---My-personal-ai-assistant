@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/MemoryViewModel.cs — Structured Long-Term Memory ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Browses, searches, adds, and deletes structured long-term SQLite facts via IPC (`memory_list/add/delete`).
+//   - Maintains an unfiltered backing list (`_allFacts`) for instant client-side filtering via `SearchQuery`,
+//     and protects fact deletion with IConfirmationService.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -10,6 +15,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for inspecting, filtering, adding, and deleting persisted long-term memory facts.
+    /// </summary>
     public partial class MemoryViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -33,6 +41,18 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty]
         private string statusMessage = string.Empty;
 
+        [ObservableProperty]
+        private bool memoryEnabled = true;
+
+        [ObservableProperty]
+        private string editFactText = string.Empty;
+
+        [ObservableProperty]
+        private string editFactCategory = "general";
+
+        [ObservableProperty]
+        private string clearCategoryInput = "general";
+
         public ObservableCollection<MemoryFactItem> Facts { get; } = new();
         private readonly ObservableCollection<MemoryFactItem> _allFacts = new();
 
@@ -42,12 +62,14 @@ namespace SON.Desktop.ViewModels
             _confirmationService = confirmationService;
         }
 
+        /// <summary>Loads persisted facts from the backend when entering the Memory page.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
             _ = LoadFactsAsync();
         }
 
+        /// <summary>Fetches memory facts via <c>memory_list</c> and populates both backing and filtered lists.</summary>
         [RelayCommand]
         public async Task LoadFactsAsync()
         {
@@ -61,17 +83,25 @@ namespace SON.Desktop.ViewModels
             StatusMessage = "Loading memory facts from SQLite...";
             try
             {
-                var facts = await _ipcClient.GetMemoryFactsAsync();
-                _allFacts.Clear();
-                Facts.Clear();
-
-                foreach (var f in facts)
+                var prof = await _ipcClient.GetActiveProfileAsync();
+                if (prof != null)
                 {
-                    _allFacts.Add(f);
-                    Facts.Add(f);
+                    MemoryEnabled = prof.Privacy.MemoryEnabled;
                 }
+                var facts = await _ipcClient.GetMemoryFactsAsync();
+                UiThread.Run(() =>
+                {
+                    _allFacts.Clear();
+                    Facts.Clear();
 
-                StatusMessage = $"Loaded {facts.Count} persistent memory records.";
+                    foreach (var f in facts)
+                    {
+                        _allFacts.Add(f);
+                        Facts.Add(f);
+                    }
+
+                    StatusMessage = $"Loaded {facts.Count} persistent memory records.";
+                });
             }
             catch (Exception ex)
             {
@@ -97,6 +127,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Persists a new memory fact via <c>memory_add</c> and reloads the list.</summary>
         [RelayCommand]
         public async Task AddFactAsync()
         {
@@ -132,6 +163,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Requests user confirmation and deletes the selected fact via <c>memory_delete</c>.</summary>
         [RelayCommand]
         public async Task DeleteSelectedFactAsync()
         {
@@ -173,6 +205,55 @@ namespace SON.Desktop.ViewModels
             finally
             {
                 IsLoading = false;
+            }
+        }
+
+        partial void OnSelectedFactChanged(MemoryFactItem? value)
+        {
+            if (value == null) return;
+            EditFactText = value.Fact;
+            EditFactCategory = value.Category;
+            ClearCategoryInput = value.Category;
+        }
+
+        [RelayCommand]
+        public async Task SaveEditedFactAsync()
+        {
+            if (SelectedFact == null || string.IsNullOrWhiteSpace(EditFactText) || !_ipcClient.IsConnected) return;
+            if (await _ipcClient.EditMemoryFactAsync(SelectedFact.Id, EditFactText.Trim(), EditFactCategory.Trim()))
+            {
+                StatusMessage = $"Updated memory fact #{SelectedFact.Id}.";
+                await LoadFactsAsync();
+            }
+        }
+
+        [RelayCommand]
+        public async Task ClearCategoryAsync()
+        {
+            if (string.IsNullOrWhiteSpace(ClearCategoryInput) || !_ipcClient.IsConnected) return;
+            if (_confirmationService != null)
+            {
+                bool ok = await _confirmationService.ConfirmAsync(
+                    "Clear Memory Category",
+                    $"Delete all facts in category '{ClearCategoryInput}' for the active profile?",
+                    "Clear Category",
+                    isDanger: true);
+                if (!ok) return;
+            }
+            int removed = await _ipcClient.ClearMemoryCategoryAsync(ClearCategoryInput.Trim());
+            StatusMessage = $"Removed {removed} fact(s) from '{ClearCategoryInput.Trim()}'.";
+            await LoadFactsAsync();
+        }
+
+        [RelayCommand]
+        public async Task ToggleMemoryPersistenceAsync()
+        {
+            if (!_ipcClient.IsConnected) return;
+            if (await _ipcClient.SetMemoryEnabledAsync(MemoryEnabled))
+            {
+                StatusMessage = MemoryEnabled
+                    ? "Profile memory persistence enabled."
+                    : "Profile memory persistence paused (new chats will not recall or store personal memory).";
             }
         }
     }

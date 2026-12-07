@@ -1,3 +1,20 @@
+//! SQLite persistence layer (`AutomationStore`) for background routines, runs, dedup keys, and queues.
+//!
+//! # Role in SON
+//! Owns the SQLite database connection for `son-automation`, persisting routine definitions,
+//! run ledgers, monotonically sequenced per-run `routine_events`, durable idempotency dedup keys,
+//! bounded overlap `queued_triggers`, event-source health, notifications, and global settings.
+//!
+//! # Persistence, Security & Concurrency Invariants
+//! - Serializes SQLite access behind a `parking_lot::Mutex<Connection>`.
+//! - Every routine insert/update/delete or global-pause toggle calls `bump_mutation()`, which
+//!   advances `mutation_seq` and wakes `AutomationEngine::run_background_loop` via `Notify` so
+//!   directory watchers and sleep timers reconcile immediately.
+//! - `claim_idempotency_key` uses `INSERT OR IGNORE` on `PRIMARY KEY (idempotency_key)` for
+//!   atomic cross-restart trigger deduplication.
+//! - All persisted run summaries, failure strings, event payloads, queued payloads, health details,
+//!   and notifications pass through `redact_secrets` / `redact_secrets_str`.
+
 use crate::error::AutomationError;
 use crate::migrations::apply_migrations;
 use crate::model::{
@@ -18,8 +35,10 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+/// Global hard cap on pending triggers in `queued_triggers` across all routines.
 pub const MAX_QUEUED_TRIGGERS_GLOBAL: usize = 128;
 
+/// Thread-safe SQLite store and wakeup coordinator for `AutomationEngine`.
 #[derive(Debug)]
 pub struct AutomationStore {
     pub db_path: PathBuf,
@@ -29,6 +48,7 @@ pub struct AutomationStore {
 }
 
 impl AutomationStore {
+    /// Open or create the automation SQLite database and apply WAL pragmas and schema migrations.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, AutomationError> {
         let p = db_path.as_ref().to_path_buf();
         if let Some(parent) = p.parent() {
@@ -52,11 +72,13 @@ impl AutomationStore {
         Arc::clone(&self.wakeup)
     }
 
+    // Signal the background loop to reconcile FS watchers and recompute adaptive sleep duration.
     fn bump_mutation(&self) {
         self.mutation_seq.fetch_add(1, Ordering::Release);
         self.wakeup.notify_one();
     }
 
+    /// Persist a new routine definition and wake the background scheduler.
     pub fn insert_routine(&self, rec: &BackgroundRoutineRecord) -> Result<(), AutomationError> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -112,6 +134,7 @@ impl AutomationStore {
         Ok(())
     }
 
+    /// Update an existing routine record in place and wake the background scheduler.
     pub fn update_routine(&self, rec: &BackgroundRoutineRecord) -> Result<(), AutomationError> {
         let mut conn = self.conn.lock();
         let tx = conn.transaction()?;
@@ -163,6 +186,7 @@ impl AutomationStore {
         Ok(())
     }
 
+    /// Validate and apply a `RoutineState` transition, optionally updating `enabled` and `next_run_at`.
     pub fn transition_routine_state(
         &self,
         routine_id: &str,
@@ -413,6 +437,7 @@ impl AutomationStore {
         Ok(out)
     }
 
+    /// Append a redacted, monotonically sequenced event for `run_id` inside a transaction.
     pub fn append_event(
         &self,
         run_id: &str,
@@ -492,6 +517,7 @@ impl AutomationStore {
         Ok(out)
     }
 
+    /// Enqueue an overlapping trigger while enforcing global backpressure (`MAX_QUEUED_TRIGGERS_GLOBAL`).
     pub fn enqueue_trigger(
         &self,
         item: &QueuedTriggerRecord,
@@ -588,6 +614,7 @@ impl AutomationStore {
         Ok(n as u32)
     }
 
+    /// Insert or update the health status of a routine's event source (filesystem watcher / condition monitor).
     pub fn upsert_source_health(&self, h: &EventSourceHealth) -> Result<(), AutomationError> {
         let conn = self.conn.lock();
         conn.execute(

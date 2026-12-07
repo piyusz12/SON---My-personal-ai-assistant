@@ -179,10 +179,10 @@
                                        Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" />
                         </StackPanel>
                         <WrapPanel Grid.Column="1" VerticalAlignment="Top" Margin="10,0,0,0">
-                            <Button Command="{Binding PauseSelectedCommand}" Style="{DynamicResource SecondaryButton}" Content="Pause" Padding="10,5" Margin="0,0,6,6" />
-                            <Button Command="{Binding ResumeSelectedCommand}" Style="{DynamicResource SecondaryButton}" Content="Resume" Padding="10,5" Margin="0,0,6,6" />
-                            <Button Command="{Binding ReplanSelectedCommand}" Style="{DynamicResource SecondaryButton}" Content="Replan" Padding="10,5" Margin="0,0,6,6" />
-                            <Button Command="{Binding CancelSelectedCommand}" Style="{DynamicResource DangerButton}" Content="Cancel" Padding="10,5" Margin="0,0,0,6" />
+                            <Button Command="{Binding PauseSelectedCommand}" IsEnabled="{Binding SelectedDetail.Workflow.CanPause, FallbackValue=False}" Style="{DynamicResource SecondaryButton}" Content="Pause" Padding="10,5" Margin="0,0,6,6" />
+                            <Button Command="{Binding ResumeSelectedCommand}" IsEnabled="{Binding SelectedDetail.Workflow.CanResume, FallbackValue=False}" Style="{DynamicResource SecondaryButton}" Content="Resume" Padding="10,5" Margin="0,0,6,6" />
+                            <Button Command="{Binding ReplanSelectedCommand}" IsEnabled="{Binding SelectedDetail.Workflow.CanReplan, FallbackValue=False}" Style="{DynamicResource SecondaryButton}" Content="Replan" Padding="10,5" Margin="0,0,6,6" />
+                            <Button Command="{Binding CancelSelectedCommand}" IsEnabled="{Binding SelectedDetail.Workflow.CanCancel, FallbackValue=False}" Style="{DynamicResource DangerButton}" Content="Cancel" Padding="10,5" Margin="0,0,0,6" />
                         </WrapPanel>
                     </Grid>
 
@@ -269,7 +269,9 @@
                                 <Run Text=" · Verified=" /><Run Text="{Binding InspectedStep.Verified, Mode=OneWay}" />
                             </TextBlock>
                             <TextBlock Text="{Binding InspectedStep.ArgumentsPreview, Mode=OneWay}" Style="{DynamicResource CodeTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                            <TextBlock Text="{Binding InspectedStep.OutputPreview, Mode=OneWay}" Style="{DynamicResource CodeTextStyle}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0" MaxHeight="72" />
+                            <ScrollViewer MaxHeight="96" VerticalScrollBarVisibility="Auto" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding InspectedStep.OutputPreview, Mode=OneWay}" Style="{DynamicResource CodeTextStyle}" Foreground="{DynamicResource AccentTextBrush}" TextWrapping="Wrap" />
+                            </ScrollViewer>
                         </StackPanel>
                     </Border>
                 </Grid>

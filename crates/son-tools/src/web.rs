@@ -1,3 +1,14 @@
+//! Internet-gated, SSRF-hardened HTTP web search, page reader, weather, and news client.
+//!
+//! Role in SON: Used by `son-core` web tools (`web_search`, `read_webpage`, `get_weather`,
+//! `get_news`) to retrieve external web content safely.
+//! Invariants:
+//! - Every method fails closed with `WebError::InternetDisabled` when `internet_enabled` is false.
+//! - `validate_public_url` blocks non-HTTP(S) schemes, internal hostnames (`.local`, `.internal`,
+//!   `localhost`), and private/loopback/link-local/CGNAT/IMDS IP ranges — both before sending
+//!   and on the final post-redirect URL (`resp.url()`).
+//! - All fetched HTML/weather text is extracted and fenced via `wrap_untrusted_content`.
+
 use reqwest::Client;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
@@ -7,6 +18,7 @@ use std::time::Duration;
 use thiserror::Error;
 use url::Url;
 
+/// Errors raised by `WebClient` and `validate_public_url`.
 #[derive(Debug, Error)]
 pub enum WebError {
     #[error("Internet access is disabled by policy or configuration.")]
@@ -19,6 +31,7 @@ pub enum WebError {
     Http(#[from] reqwest::Error),
 }
 
+/// Parsed search hit returned by DuckDuckGo HTML scraping.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebSearchHit {
     pub title: String,
@@ -26,6 +39,7 @@ pub struct WebSearchHit {
     pub snippet: String,
 }
 
+/// Returns `true` for private, loopback, link-local, CGNAT, IMDS, or unspecified IP addresses.
 fn is_forbidden_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -90,6 +104,7 @@ pub fn validate_public_url(raw_url: &str, resolve_dns: bool) -> Result<Url, WebE
             });
         }
     } else if resolve_dns {
+        // Optionally resolve DNS upfront to catch domain names pointing at internal/IMDS IPs.
         let port = parsed.port_or_known_default().unwrap_or(443);
         let addrs = (host, port)
             .to_socket_addrs()
@@ -110,6 +125,7 @@ pub fn validate_public_url(raw_url: &str, resolve_dns: bool) -> Result<Url, WebE
     Ok(parsed)
 }
 
+/// Bounded `reqwest` client enforcing SON's internet toggle, SSRF rules, and untrusted fencing.
 #[derive(Debug, Clone)]
 pub struct WebClient {
     http: Client,
@@ -133,6 +149,7 @@ impl WebClient {
         }
     }
 
+    /// Fetches a public URL, re-checks the post-redirect URL for SSRF, extracts text, and fences it.
     pub async fn fetch_page_text(
         &self,
         raw_url: &str,
@@ -143,6 +160,7 @@ impl WebClient {
         }
         let validated = validate_public_url(raw_url, true)?;
         let resp = self.http.get(validated.clone()).send().await?;
+        // Re-validate final URL after HTTP redirects (up to 3 hops) to block redirect-to-localhost SSRF.
         let final_url = resp.url().to_string();
         validate_public_url(&final_url, false)?;
 
@@ -158,6 +176,7 @@ impl WebClient {
         ))
     }
 
+    /// Queries DuckDuckGo's lightweight HTML endpoint and parses up to `max_results` hits.
     pub async fn search_duckduckgo(
         &self,
         query: &str,
@@ -176,6 +195,7 @@ impl WebClient {
         Ok(parse_ddg_html(&body, max_results.clamp(1, 10)))
     }
 
+    /// Fetches current weather from `wttr.in`, falling back to fenced raw text if JSON parsing fails.
     pub async fn get_weather(&self, city: &str) -> Result<String, WebError> {
         if !self.internet_enabled {
             return Err(WebError::InternetDisabled);
@@ -246,6 +266,7 @@ impl WebClient {
     }
 }
 
+/// Extracts readable heading, paragraph, and list text from HTML, falling back to full DOM text.
 fn extract_readable_text(html: &str) -> String {
     let doc = Html::parse_document(html);
     let mut parts = Vec::new();
@@ -271,6 +292,7 @@ fn extract_readable_text(html: &str) -> String {
     parts.join("\n")
 }
 
+/// Extracts `(title, url, snippet)` entries from DuckDuckGo HTML `.result` cards.
 fn parse_ddg_html(html: &str, limit: usize) -> Vec<WebSearchHit> {
     let doc = Html::parse_document(html);
     let Ok(result_sel) = Selector::parse(".result") else {

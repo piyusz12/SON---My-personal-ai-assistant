@@ -3,6 +3,23 @@
 //! Preserves exact backward compatibility with `core/config.py`, `data/app_settings.json`,
 //! and `SON_*` / `OLLAMA_HOST` environment variable overrides while keeping plaintext
 //! secrets out of configuration files.
+//!
+//! Role in SON architecture:
+//! - Single source of truth for workspace paths, model identifiers, GPU/VRAM ceilings,
+//!   voice/vision toggles, IPC endpoints, and adaptive performance policy thresholds.
+//! - Consumed by `son-backend`, `son-runtime`, `son-models`, `son-core`, and `son-ipc`.
+//!
+//! Load precedence (lowest to highest):
+//! 1. Built-in defaults (`Default` impls tuned for Ryzen 7 7840HS + RTX 4060 8GB + 16GB RAM)
+//! 2. `config/son.toml` (if present; scanned for forbidden plaintext secrets first)
+//! 3. `data/app_settings.json` (shared settings written by the C# WPF desktop frontend)
+//! 4. Process environment variables (`OLLAMA_HOST`, `SON_MAIN_MODEL`, `SON_RUNTIME_MODE`, etc.)
+//!
+//! Crucial invariants:
+//! - Plaintext secret keys (`api_key`, `password`, etc.) anywhere outside `[secret_refs]`
+//!   are rejected with `ConfigError::PlaintextSecretForbidden`.
+//! - Hardware ceilings (`max_util_percent`, `max_vram_percent`) cannot exceed 95.0%.
+//! - Network bindings (`ws_host`, `ipc_pipe_name`) are restricted to loopback / local pipe.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -60,6 +77,7 @@ pub enum RuntimeMode {
 }
 
 impl RuntimeMode {
+    /// Parse a user/config string into `RuntimeMode`, tolerating hyphens and casing.
     pub fn from_str_lossy(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
             "auto" => Some(Self::Auto),
@@ -198,6 +216,7 @@ pub struct PathsConfig {
     pub memory_dir: PathBuf,
     pub screenshots_dir: PathBuf,
     pub skills_dir: PathBuf,
+    pub python_dir: PathBuf,
 }
 
 impl PathsConfig {
@@ -211,6 +230,7 @@ impl PathsConfig {
             memory_dir: root_dir.join("memory"),
             screenshots_dir: root_dir.join("screenshots"),
             skills_dir: root_dir.join("skills"),
+            python_dir: root_dir.join("python"),
             root_dir,
         }
     }
@@ -408,6 +428,33 @@ pub struct MigrationFlags {
     pub enable_rust_ipc: bool,
 }
 
+/// Optional Python AI/ML and document worker runtime configuration (`config/son.toml [python]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PythonExtensionConfig {
+    pub enabled: bool,
+    pub configured_executable: Option<String>,
+    pub allow_system_python_fallback: bool,
+    pub max_concurrent_workers: usize,
+    pub idle_shutdown_secs: u64,
+    pub default_timeout_ms: u64,
+    pub default_memory_budget_mb: u64,
+}
+
+impl Default for PythonExtensionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            configured_executable: None,
+            allow_system_python_fallback: false,
+            max_concurrent_workers: 2,
+            idle_shutdown_secs: 120,
+            default_timeout_ms: 30_000,
+            default_memory_budget_mb: 512,
+        }
+    }
+}
+
 /// Reference to an environment secret (never stores the raw secret itself).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SecretRef {
@@ -441,6 +488,7 @@ struct TomlFileSchema {
     pub runtime: RuntimeSettings,
     pub performance: PerformancePolicyConfig,
     pub migration: MigrationFlags,
+    pub python: PythonExtensionConfig,
     pub secret_refs: BTreeMap<String, String>,
 }
 
@@ -466,6 +514,7 @@ pub struct SonConfig {
     pub runtime: RuntimeSettings,
     pub performance: PerformancePolicyConfig,
     pub migration: MigrationFlags,
+    pub python: PythonExtensionConfig,
     pub secret_refs: BTreeMap<String, SecretRef>,
 }
 
@@ -482,6 +531,8 @@ impl SonConfig {
         let paths = PathsConfig::from_root(root_dir);
         let toml_path = paths.config_dir.join("son.toml");
 
+        // Load optional `config/son.toml` as raw TOML first so plaintext secret inspection
+        // runs before strongly-typed serde deserialization can ignore unknown keys.
         let mut schema = if toml_path.exists() {
             let raw = fs::read_to_string(&toml_path).map_err(|source| ConfigError::Io {
                 path: toml_path.clone(),
@@ -529,6 +580,7 @@ impl SonConfig {
         // Standard environment variable overrides (matching core/config.py)
         apply_env_overrides(&mut schema);
 
+        // Secret aliases only name environment variables; values are resolved lazily via `SecretRef::resolve`.
         let mut secret_refs = BTreeMap::new();
         secret_refs.insert("ipc_token".to_string(), SecretRef::new("SON_IPC_TOKEN"));
         secret_refs.insert("e2b_api_key".to_string(), SecretRef::new("E2B_API_KEY"));
@@ -545,6 +597,7 @@ impl SonConfig {
             runtime: schema.runtime,
             performance: schema.performance,
             migration: schema.migration,
+            python: schema.python,
             secret_refs,
         };
 
@@ -566,6 +619,7 @@ impl SonConfig {
                 message: "must be at least 256 tokens".to_string(),
             });
         }
+        // Guard hardware safety caps: never allow GPU compute or VRAM budgets above 95%.
         if self.gpu.max_util_percent <= 0.0 || self.gpu.max_util_percent > 95.0 {
             return Err(ConfigError::Validation {
                 field: "gpu.max_util_percent",
@@ -584,6 +638,7 @@ impl SonConfig {
                 ),
             });
         }
+        // Guard local attack surface: pipe must stay in `\\.\pipe\` and WebSocket on loopback only.
         if !self.runtime.ipc_pipe_name.starts_with(r"\\.\pipe\") {
             return Err(ConfigError::Validation {
                 field: "runtime.ipc_pipe_name",
@@ -655,6 +710,7 @@ impl SonConfig {
                 message: "must be in 500..=120000 ms".to_string(),
             });
         }
+        // Pressure thresholds must be strictly monotonic so governor transitions stay unambiguous.
         let t = &self.performance.resource_pressure_thresholds;
         if !(t.elevated_ram_percent < t.high_ram_percent
             && t.high_ram_percent < t.critical_ram_percent
@@ -677,6 +733,7 @@ impl SonConfig {
     }
 }
 
+// Resolve workspace root: explicit `SON_ROOT_DIR` -> cwd containing solution/Cargo -> `C:\AI\SON` -> cwd.
 fn detect_root_dir() -> PathBuf {
     if let Ok(explicit) = env::var("SON_ROOT_DIR") {
         let p = PathBuf::from(explicit);
@@ -744,8 +801,28 @@ fn apply_env_overrides(schema: &mut TomlFileSchema) {
             schema.performance.runtime_mode = mode;
         }
     }
+    if let Ok(v) = env::var("SON_PYTHON_EXE") {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            schema.python.configured_executable = Some(trimmed.to_string());
+        }
+    }
+    if let Ok(v) = env::var("SON_PYTHON_ENABLED") {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "no" | "off" => schema.python.enabled = false,
+            "1" | "true" | "yes" | "on" => schema.python.enabled = true,
+            _ => {}
+        }
+    }
+    if let Ok(v) = env::var("SON_PYTHON_MAX_CONCURRENCY") {
+        if let Ok(parsed) = v.trim().parse::<usize>() {
+            schema.python.max_concurrent_workers = parsed.clamp(1, 8);
+        }
+    }
 }
 
+// Recursively reject forbidden plaintext secret keys anywhere in the TOML tree,
+// except inside the top-level `secret_refs` table where env var names are stored.
 fn reject_plaintext_secrets(value: &toml::Value) -> Result<(), ConfigError> {
     const FORBIDDEN_KEYS: &[&str] = &[
         "api_key",

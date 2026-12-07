@@ -1,3 +1,9 @@
+//! Win32 UTF-16 system clipboard reader and writer.
+//!
+//! Bridges SON directly to `user32` clipboard APIs (`OpenClipboard`,
+//! `GetClipboardData`, `SetClipboardData`) using `CF_UNICODETEXT` and properly
+//! paired `GlobalLock`/`GlobalUnlock`/`CloseClipboard` handle lifetimes.
+
 use thiserror::Error;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
@@ -7,6 +13,7 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 
 const CF_UNICODETEXT: u32 = 13;
 
+/// Errors returned when opening or mutating the Windows clipboard.
 #[derive(Debug, Error)]
 pub enum ClipboardError {
     #[error("Clipboard open failed: {0}")]
@@ -21,6 +28,7 @@ pub enum ClipboardError {
 pub struct ClipboardController;
 
 impl ClipboardController {
+    /// Read current `CF_UNICODETEXT` contents from the Windows clipboard, or empty string if absent.
     pub fn get_text() -> Result<String, ClipboardError> {
         // SAFETY: Opens clipboard, locks valid global UTF-16 handle, unlocks and closes before returning.
         unsafe {
@@ -36,6 +44,7 @@ impl ClipboardController {
                 if ptr.is_null() {
                     return Ok(String::new());
                 }
+                // Scan until null terminator with a 1M UTF-16 unit safety cap against malformed buffers.
                 let mut len = 0usize;
                 while *ptr.add(len) != 0 && len < 1_000_000 {
                     len += 1;
@@ -45,11 +54,13 @@ impl ClipboardController {
                 let _ = GlobalUnlock(HGLOBAL(handle.0));
                 Ok(text)
             })();
+            // Always release the global clipboard lock even if reading failed.
             let _ = CloseClipboard();
             result
         }
     }
 
+    /// Replace the Windows clipboard contents with UTF-16 encoded `text`.
     pub fn set_text(text: &str) -> Result<(), ClipboardError> {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         wide.push(0);
@@ -70,6 +81,7 @@ impl ClipboardController {
                 }
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
                 let _ = GlobalUnlock(hmem);
+                // Once `SetClipboardData` succeeds, Windows owns `hmem`; caller must not free it.
                 SetClipboardData(CF_UNICODETEXT, Some(HANDLE(hmem.0)))
                     .map_err(|e| ClipboardError::OperationFailed(e.to_string()))?;
                 Ok(())

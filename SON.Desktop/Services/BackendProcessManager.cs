@@ -1,4 +1,10 @@
 // SON.Desktop/Services/BackendProcessManager.cs — Native Rust Backend Lifecycle Supervisor
+//
+// Architectural role in SON.Desktop:
+//   - Ensures `son-backend.exe` is running and authenticated before ViewModels issue IPC calls.
+//   - Serializes start/stop transitions with a SemaphoreSlim so concurrent callers do not spawn duplicate backends.
+//   - Generates an ephemeral per-launch IPC auth token, passes it via environment + token file, and binds the child
+//     process to a Windows Job Object (`ChildProcessTracker`) so no orphaned backend remains if the UI crashes.
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -8,6 +14,10 @@ using System.Threading.Tasks;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// Supervises the native Rust backend executable lifecycle, authentication handshake,
+    /// stdout/stderr streaming, and Windows Job Object process-tree cleanup.
+    /// </summary>
     public class BackendProcessManager : IBackendProcessManager
     {
         private readonly IIpcClient _ipcClient;
@@ -24,11 +34,18 @@ namespace SON.Desktop.Services
         public event EventHandler<string>? ErrorReceived;
         public event EventHandler<int>? BackendExited;
 
+        /// <summary>
+        /// Initializes the supervisor with the shared <see cref="IIpcClient"/> used for pipe probing and handshake.
+        /// </summary>
         public BackendProcessManager(IIpcClient ipcClient)
         {
             _ipcClient = ipcClient;
         }
 
+        /// <summary>
+        /// Ensures an authenticated backend session is available: first probes an existing pipe, replaces stale
+        /// unauthorized instances if needed, or launches <c>son-backend.exe</c> and polls with adaptive backoff.
+        /// </summary>
         public async Task<bool> EnsureBackendRunningAsync(CancellationToken cancellationToken = default)
         {
             await _lock.WaitAsync(cancellationToken);
@@ -97,6 +114,7 @@ namespace SON.Desktop.Services
                 startInfo.EnvironmentVariables["SON_ROOT_DIR"] = projectRoot;
                 startInfo.EnvironmentVariables["SON_IPC_TOKEN"] = ephemeralIpcToken;
 
+                try { _backendProcess?.Dispose(); } catch { }
                 _backendProcess = new Process { StartInfo = startInfo, EnableRaisingEvents = true };
                 _intentionalStop = false;
                 _backendProcess.OutputDataReceived += (s, e) =>
@@ -137,8 +155,14 @@ namespace SON.Desktop.Services
                     await Task.Delay(retryDelaysMs[attempt], cancellationToken);
                     if (await _ipcClient.ConnectAsync(cancellationToken))
                     {
-                        await _ipcClient.HandshakeAsync("usr_primary", cancellationToken);
-                        return true;
+                        var hs = await _ipcClient.HandshakeAsync("usr_primary", cancellationToken);
+                        if (hs != null && string.Equals(hs.Status, "AUTHENTICATED", StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                        LastError = hs?.Error ?? "Backend handshake did not authenticate cleanly.";
+                        await _ipcClient.DisconnectAsync();
+                        return false;
                     }
                 }
 
@@ -156,6 +180,9 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Intentionally disconnects IPC and kills the spawned backend process tree.
+        /// </summary>
         public async Task StopBackendAsync()
         {
             await _lock.WaitAsync();
@@ -188,6 +215,9 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Resolves <c>son-backend.exe</c> from the deployed app directory or local Cargo release/debug targets.
+        /// </summary>
         private static string FindRustBackendExecutable()
         {
             string[] candidates = new[]
@@ -210,6 +240,9 @@ namespace SON.Desktop.Services
                 Path.Combine(AppContext.BaseDirectory, "son-backend.exe"));
         }
 
+        /// <summary>
+        /// Synchronously stops the managed backend and releases synchronization primitives on app exit.
+        /// </summary>
         public void Dispose()
         {
             if (_disposed) return;
@@ -223,6 +256,10 @@ namespace SON.Desktop.Services
         }
     }
 
+    /// <summary>
+    /// Windows Job Object wrapper configured with <c>JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE</c>
+    /// so child backend processes terminate automatically if the WPF process exits abnormally.
+    /// </summary>
     internal static class ChildProcessTracker
     {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]

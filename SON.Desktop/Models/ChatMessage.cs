@@ -1,4 +1,9 @@
 // SON.Desktop/Models/ChatMessage.cs — Rich Chat Conversation, Markdown Segment & Tool Transparency Models
+//
+// Architectural role in SON.Desktop:
+//   - Observable models backing ChatViewModel and ChatView: ConversationThread, ChatMessage, and ChatContentSegment.
+//   - Automatically parses fenced Markdown code blocks (```lang ... ```) whenever ChatMessage.Text changes so
+//     the XAML ItemsControl can render prose and syntax-styled code cards distinctly.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -7,6 +12,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SON.Desktop.Models
 {
+    /// <summary>
+    /// Represents either a prose block or a fenced code block extracted from an assistant response.
+    /// </summary>
     public class ChatContentSegment
     {
         public bool IsCodeBlock { get; set; }
@@ -14,6 +22,9 @@ namespace SON.Desktop.Models
         public string Content { get; set; } = string.Empty;
     }
 
+    /// <summary>
+    /// Observable chat conversation thread holding its ordered message transcript and metadata.
+    /// </summary>
     public partial class ConversationThread : ObservableObject
     {
         public string ConversationId { get; set; } = $"conv_{Guid.NewGuid():N}"[..16];
@@ -35,6 +46,9 @@ namespace SON.Desktop.Models
         public string UpdatedAtText => UpdatedAt.ToString("MMM d, HH:mm");
     }
 
+    /// <summary>
+    /// Observable single chat message with loading phase, tool execution traces, approval badge, and parsed segments.
+    /// </summary>
     public partial class ChatMessage : ObservableObject
     {
         private static readonly Regex FencedCodeRegex = new(
@@ -52,6 +66,7 @@ namespace SON.Desktop.Models
         public DateTime Timestamp { get; set; } = DateTime.Now;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(IsAssistant))]
         private bool isUser = true;
 
         public bool IsAssistant => !IsUser;
@@ -69,12 +84,35 @@ namespace SON.Desktop.Models
         private string? error;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasTools))]
         private List<ToolResultItem> toolResults = new();
 
         public bool HasTools => ToolResults != null && ToolResults.Count > 0;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(HasPendingApproval))]
         private string? pendingApprovalId;
+
+        [ObservableProperty]
+        private string providerBadge = string.Empty;
+
+        [ObservableProperty]
+        private string agentModeLabel = string.Empty;
+
+        [ObservableProperty]
+        private string costLabel = string.Empty;
+
+        [ObservableProperty]
+        private bool requiresCloudConfirmation = false;
+
+        [ObservableProperty]
+        private string cloudConfirmationSummary = string.Empty;
+
+        [ObservableProperty]
+        private string? cloudConfirmationProviderId;
+
+        [ObservableProperty]
+        private string? originalPromptForConfirmation;
 
         public bool HasPendingApproval => !string.IsNullOrEmpty(PendingApprovalId);
 
@@ -91,6 +129,9 @@ namespace SON.Desktop.Models
             OnPropertyChanged(nameof(Segments));
         }
 
+        /// <summary>
+        /// Splits raw Markdown text into alternating prose and fenced code <see cref="ChatContentSegment"/> items.
+        /// </summary>
         public static List<ChatContentSegment> ParseContentSegments(string? raw)
         {
             var result = new List<ChatContentSegment>();

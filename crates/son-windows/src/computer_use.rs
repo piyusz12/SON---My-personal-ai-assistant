@@ -1,3 +1,10 @@
+//! Unified Windows desktop computer-use orchestrator for SON.
+//!
+//! Combines `WindowManager` (Win32), `UiaClient` (COM STA UI Automation),
+//! `NativeProcessManager` (allowlisted launcher), `ScreenInputController`
+//! (bounds-checked `SendInput` + GDI capture), and `NativeOcr` (WinRT OCR fallback)
+//! with deterministic post-action readback verification.
+
 use crate::input::{CaptureEnvironmentReport, ScreenInputController};
 use crate::ocr::NativeOcr;
 use crate::process::NativeProcessManager;
@@ -10,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
+/// Errors returned by desktop inspection, application launch, UIA interaction, or verification.
 #[derive(Debug, Error)]
 pub enum ComputerUseError {
     #[error("Application or window unavailable: {0}")]
@@ -28,6 +36,7 @@ pub enum ComputerUseError {
     Io(#[from] std::io::Error),
 }
 
+/// Execution tier used to fulfill a Windows computer-use action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdapterTier {
@@ -37,6 +46,7 @@ pub enum AdapterTier {
     VisualFallback,
 }
 
+/// Installation and automation-readiness probe for a known desktop application.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApplicationCapability {
     pub app_key: String,
@@ -49,6 +59,7 @@ pub struct ApplicationCapability {
     pub supports_text_read: bool,
 }
 
+/// Combined Win32 window metadata, UIA element tree, and desktop capture readiness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowInspectionReport {
     pub window: WindowInfo,
@@ -58,6 +69,7 @@ pub struct WindowInspectionReport {
     pub capture_environment: CaptureEnvironmentReport,
 }
 
+/// Verified result of a click, text-entry, or text-read operation on a target window.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WindowsActionOutcome {
     pub verified: bool,
@@ -89,6 +101,7 @@ impl WindowsComputerUse {
         }
     }
 
+    /// Check installation status, running window counts, and adapter tiers for core desktop apps.
     pub fn probe_installed_applications(&self) -> Vec<ApplicationCapability> {
         let windows = WindowManager::list_open_windows("");
         let sys_root = env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
@@ -168,10 +181,12 @@ impl WindowsComputerUse {
             .collect()
     }
 
+    /// List visible top-level windows matching `query`.
     pub fn list_windows(&self, query: &str) -> Vec<WindowInfo> {
         WindowManager::list_open_windows(query)
     }
 
+    /// Inspect a matching window's Win32 bounds, UIA element tree, and capture environment.
     pub fn inspect_window(
         &self,
         window_query: &str,
@@ -195,6 +210,7 @@ impl WindowsComputerUse {
         })
     }
 
+    /// Launch an allowlisted app and wait up to 6s for its top-level window to appear.
     pub fn launch_application(
         &self,
         app_name: &str,
@@ -219,6 +235,7 @@ impl WindowsComputerUse {
             .launch_application(app_name, args)
             .map_err(|e| ComputerUseError::PermissionDenied(e.to_string()))?;
 
+        // Poll briefly for the spawned PID (or UWP resolved PID) to register a visible window.
         let needle = window_hint.unwrap_or(app_name);
         let deadline = Instant::now() + Duration::from_secs(6);
         let mut found_win = None;
@@ -239,6 +256,7 @@ impl WindowsComputerUse {
         Ok((pid, found_win))
     }
 
+    /// Bring a matching window to focus via Win32 `SetForegroundWindow`, falling back to UIA `SetFocus`.
     pub fn activate_window(&self, query: &str) -> Result<WindowInfo, ComputerUseError> {
         match WindowManager::activate_window(query) {
             Ok(w) => Ok(w),
@@ -364,6 +382,8 @@ impl WindowsComputerUse {
         let win = WindowManager::find_best_window(window_query)
             .map_err(|e| ComputerUseError::Unavailable(e.to_string()))?;
 
+        // Cascade from semantic UIA ValuePattern -> direct Win32 WM_CHAR -> focus + Unicode SendInput,
+        // then confirm the text actually landed via UIA readback.
         let mut adapter = AdapterTier::WindowsUia;
         if self
             .uia
@@ -417,6 +437,7 @@ impl WindowsComputerUse {
         })
     }
 
+    /// Read visible text from a control via UIA first, falling back to GDI capture + WinRT OCR.
     pub fn read_visible_text(
         &self,
         window_query: &str,
@@ -463,11 +484,15 @@ impl WindowsComputerUse {
         })
     }
 
+    /// Capture a window's pixels to a `SafeFilesystem`-validated JPEG file path.
     pub fn capture_window_to_file(
         &self,
         window_query: &str,
         output_path: &Path,
     ) -> Result<(WindowInfo, PathBuf, usize), ComputerUseError> {
+        let safe_out =
+            crate::filesystem::SafeFilesystem::validate_path(&output_path.to_string_lossy(), true)
+                .map_err(|e| ComputerUseError::VerificationFailed(e.to_string()))?;
         let env_rep = ScreenInputController::check_capture_environment();
         if !env_rep.interactive {
             return Err(ComputerUseError::Unavailable(format!(
@@ -479,10 +504,10 @@ impl WindowsComputerUse {
             .map_err(|e| ComputerUseError::Unavailable(e.to_string()))?;
         let cap = ScreenInputController::capture_window_jpeg(win.hwnd, 85)
             .map_err(|e| ComputerUseError::VerificationFailed(e.to_string()))?;
-        if let Some(parent) = output_path.parent() {
+        if let Some(parent) = safe_out.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(output_path, &cap.jpeg_bytes)?;
-        Ok((win, output_path.to_path_buf(), cap.jpeg_bytes.len()))
+        fs::write(&safe_out, &cap.jpeg_bytes)?;
+        Ok((win, safe_out, cap.jpeg_bytes.len()))
     }
 }

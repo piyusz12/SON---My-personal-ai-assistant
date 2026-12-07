@@ -1,9 +1,15 @@
+// SON.Desktop/Models/SystemHealthModels.cs — Typed DTOs for SON V4.5 Self-Healing Health & Diagnostics
+//
+// Architectural role in SON.Desktop:
+//   - Maps backend health snapshots, subsystem liveness/readiness, circuit breakers, supervised background tasks,
+//     structured diagnostic logs, and redacted support-bundle previews for SystemHealthViewModel.
 using System;
 using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 namespace SON.Desktop.Models
 {
+    /// <summary>Liveness, readiness, latency, and recovery state of an individual backend subsystem.</summary>
     public class ComponentHealthDto
     {
         [JsonPropertyName("component_id")]
@@ -62,6 +68,7 @@ namespace SON.Desktop.Models
         public string LatestFailureDisplay => string.IsNullOrWhiteSpace(LatestFailure) ? "None" : LatestFailure!;
     }
 
+    /// <summary>Aggregated health snapshot keyed by component ID.</summary>
     public class HealthSnapshotInnerDto
     {
         [JsonPropertyName("status")]
@@ -74,6 +81,7 @@ namespace SON.Desktop.Models
         public Dictionary<string, ComponentHealthDto> Components { get; set; } = new();
     }
 
+    /// <summary>Circuit breaker state protecting a flaky or overloaded backend dependency.</summary>
     public class CircuitBreakerDto
     {
         [JsonPropertyName("component")]
@@ -98,6 +106,7 @@ namespace SON.Desktop.Models
         public string LastErrorClass { get; set; } = "none";
     }
 
+    /// <summary>Status of an internal backend supervised background worker.</summary>
     public class SupervisedTaskDto
     {
         [JsonPropertyName("task_id")]
@@ -119,6 +128,7 @@ namespace SON.Desktop.Models
         public bool ManualRestartRequired { get; set; }
     }
 
+    /// <summary>Single structured diagnostic trace entry emitted by the backend.</summary>
     public class DiagnosticRecordDto
     {
         [JsonPropertyName("seq")]
@@ -159,6 +169,7 @@ namespace SON.Desktop.Models
             : "--:--:--";
     }
 
+    /// <summary>Diagnostic counters and bounded recent record list from <c>system.diagnostics</c>.</summary>
     public class DiagnosticsSnapshotDto
     {
         [JsonPropertyName("total_recorded")]
@@ -180,6 +191,7 @@ namespace SON.Desktop.Models
         public List<DiagnosticRecordDto> Records { get; set; } = new();
     }
 
+    /// <summary>Point-in-time host and backend process resource consumption sample.</summary>
     public class ResourceSampleDto
     {
         [JsonPropertyName("cpu_percent")]
@@ -204,6 +216,7 @@ namespace SON.Desktop.Models
         public int ActiveModelResidency { get; set; }
     }
 
+    /// <summary>Full system health report returned by <c>system.health</c>.</summary>
     public class SystemHealthResponseDto
     {
         [JsonPropertyName("overall_status")]
@@ -234,6 +247,7 @@ namespace SON.Desktop.Models
         public int IpcConnections { get; set; }
     }
 
+    /// <summary>Manifest entry and SHA-256 hash for a file included in a support bundle.</summary>
     public class BundleFileChecksumDto
     {
         [JsonPropertyName("file")]
@@ -246,6 +260,7 @@ namespace SON.Desktop.Models
         public string Sha256 { get; set; } = string.Empty;
     }
 
+    /// <summary>Redaction summary and manifest preview returned before exporting a diagnostic support bundle.</summary>
     public class DiagnosticBundlePreviewDto
     {
         [JsonPropertyName("requires_user_inspection")]

@@ -1,3 +1,19 @@
+//! Timezone-aware, DST-safe routine scheduling and bounded missed-run reconciliation.
+//!
+//! # Role in SON
+//! Provides deterministic time abstractions (`TimeSource`, `SystemTimeSource`, `MockClock`),
+//! Windows-to-IANA timezone resolution (`resolve_timezone`), trigger validation (`validate_trigger`),
+//! next-occurrence calculation (`compute_next_run`), and restart/missed-run reconciliation
+//! (`reconcile_schedule_due`).
+//!
+//! # Scheduling & DST Invariants
+//! - Calendar triggers store wall-clock `hour:minute` + IANA `Tz` rather than fixed UTC offsets
+//!   so recurring schedules stay anchored to local time across DST transitions.
+//! - Ambiguous fall-back hours honor `DstAmbiguousPolicy`; nonexistent spring-forward hours honor
+//!   `DstNonexistentPolicy` (scanning up to 180 minutes forward when `ShiftForward` is set).
+//! - Missed-run catch-up is strictly bounded (`MAX_BOUNDED_CATCHUP = 5`, scan loop capped at
+//!   1000 ticks) so long offline periods never unleash an unbounded storm of stale runs.
+
 use crate::error::AutomationError;
 use crate::model::{
     BackgroundRoutineRecord, DstAmbiguousPolicy, DstNonexistentPolicy, MissedRunPolicy,
@@ -11,12 +27,15 @@ use chrono_tz::Tz;
 use parking_lot::Mutex;
 use std::fmt::Debug;
 
+/// Hard upper limit on catch-up runs fired after downtime when `MissedRunPolicy::BoundedCatchUp` is used.
 pub const MAX_BOUNDED_CATCHUP: u32 = 5;
 
+/// Abstraction over wall-clock UTC time, allowing deterministic simulation via `MockClock`.
 pub trait TimeSource: Send + Sync + Debug {
     fn now_utc(&self) -> DateTime<Utc>;
 }
 
+/// Production `TimeSource` backed by `chrono::Utc::now()`.
 #[derive(Debug, Default)]
 pub struct SystemTimeSource;
 
@@ -26,6 +45,7 @@ impl TimeSource for SystemTimeSource {
     }
 }
 
+/// Deterministic mutable clock used in tests and schedule simulations.
 #[derive(Debug)]
 pub struct MockClock {
     now: Mutex<DateTime<Utc>>,
@@ -58,6 +78,7 @@ pub fn host_iana_timezone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".to_string())
 }
 
+/// Map common Windows timezone display names to canonical IANA `Tz` identifiers.
 pub fn windows_tz_to_iana(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "utc" | "coordinated universal time" => Some("UTC"),
@@ -75,6 +96,7 @@ pub fn windows_tz_to_iana(raw: &str) -> Option<&'static str> {
     }
 }
 
+/// Resolve `"Local"`, a Windows timezone name, or an IANA identifier into `(Tz, canonical_name, note)`.
 pub fn resolve_timezone(raw: &str) -> Result<(Tz, String, String), AutomationError> {
     let trimmed = raw.trim();
     let candidate = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("local") {
@@ -97,6 +119,7 @@ pub fn resolve_timezone(raw: &str) -> Result<(Tz, String, String), AutomationErr
     Ok((tz, candidate, note))
 }
 
+/// Convert a wall-clock `NaiveDateTime` in `tz` to UTC while applying explicit DST ambiguity/gap policies.
 pub fn resolve_local_datetime(
     tz: Tz,
     ndt: NaiveDateTime,
@@ -174,6 +197,7 @@ pub fn describe_dst_behavior(trigger: &TriggerDefinition, tz_name: &str) -> Stri
     }
 }
 
+/// Validate trigger syntax, bounds (e.g., no wildcard process names, recursion depth <= 3), and timezone.
 pub fn validate_trigger(
     trigger: &TriggerDefinition,
     timezone: &str,
@@ -411,6 +435,7 @@ pub fn compute_next_run(
             let after_local_date = after_utc.with_timezone(&tz).date_naive();
             let first_date = start_d.map_or(after_local_date, |sd| sd.max(after_local_date));
 
+            // Search up to 400 days forward to cover sparse weekly intervals or leap/DST boundaries.
             for offset in 0..=400 {
                 let Some(day) = first_date.checked_add_days(chrono::Days::new(offset)) else {
                     break;
@@ -447,6 +472,7 @@ pub fn compute_next_run(
     }
 }
 
+/// Due occurrences, skipped-run count, and updated `next_run_at_utc` computed by `reconcile_schedule_due`.
 #[derive(Debug, Clone)]
 pub struct ReconcileOutcome {
     pub due_timestamps_utc: Vec<DateTime<Utc>>,

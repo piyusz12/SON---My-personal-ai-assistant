@@ -1,4 +1,9 @@
 // SON.Desktop/Services/TrayService.cs — System Tray Host & User Lifecycle Controls
+//
+// Architectural role in SON.Desktop:
+//   - Hosts the Windows Forms NotifyIcon tray icon and context menu so MainWindow can hide to the tray
+//     while scheduled automation routines continue running in the background.
+//   - Emits lifecycle events wired in App.xaml.cs (global pause/resume/stop IPC) and MainWindow.xaml.cs (restore/exit).
 using System;
 using System.Drawing;
 using System.Windows;
@@ -6,6 +11,9 @@ using Forms = System.Windows.Forms;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// System tray icon host providing quick automation controls, balloon notifications, and explicit app exit.
+    /// </summary>
     public sealed class TrayService : IDisposable
     {
         private Forms.NotifyIcon? _notifyIcon;
@@ -20,6 +28,7 @@ namespace SON.Desktop.Services
         public event Action? StopActiveRunsRequested;
         public event Action? ExitCompletelyRequested;
 
+        /// <summary>Creates the Windows tray icon and context menu, degrading silently in headless sessions.</summary>
         public void InitializeTray()
         {
             if (!OperatingSystem.IsWindows() || _notifyIcon != null) return;
@@ -61,12 +70,14 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>Marks an intentional user exit so <see cref="Views.MainWindow"/> closes instead of hiding to tray.</summary>
         public void RequestCompleteExit()
         {
             IsExitRequested = true;
             ExitCompletelyRequested?.Invoke();
         }
 
+        /// <summary>Displays a Windows tray balloon notification if the tray icon is initialized.</summary>
         public void ShowNotification(string title, string body, bool isErrorOrWarning = false)
         {
             if (_notifyIcon == null) return;

@@ -1,3 +1,12 @@
+//! Workspace source file scanner, line-window chunker, and mtime-validated cache (`CodebaseIndexer`).
+//!
+//! Role in SON: Owned by `MemoryManager` to split supported workspace source files into
+//! overlapping 80-line `CodeChunk` segments for semantic indexing or code context retrieval.
+//! Invariants:
+//! - Skips build/VCS directories (`IGNORED_DIRS`) and files larger than 512 KiB.
+//! - Cache entries are validated against `(mtime_nanos, file_len)` before reusing chunks.
+//! - Chunk IDs are deterministic SHA-256 hashes of `(path, start_line)`.
+
 use crate::cache::ByteBoundedLruCache;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +31,7 @@ const SUPPORTED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "cs", "xaml", "py", "json", "md", "yaml", "yml", "ps1", "bat",
 ];
 
+/// A 1-indexed overlapping line window extracted from a workspace source file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CodeChunk {
     pub id: String,
@@ -31,6 +41,7 @@ pub struct CodeChunk {
     pub content: String,
 }
 
+/// Cached chunk list tagged with file metadata for staleness detection.
 #[derive(Debug, Clone)]
 struct CachedCodeChunks {
     mtime_nanos: u128,
@@ -57,6 +68,7 @@ impl CodebaseIndexer {
         }
     }
 
+    /// Walks `root` up to `max_files` supported files, returning cached or freshly chunked segments.
     pub fn scan_workspace(&self, root: impl AsRef<Path>, max_files: usize) -> Vec<CodeChunk> {
         let root_path = root.as_ref();
         let mut chunks = Vec::new();
@@ -86,11 +98,13 @@ impl CodebaseIndexer {
         chunks
     }
 
+    /// Reads and splits a single file into 80-line chunks (with 10-line overlap), using the LRU cache if unchanged.
     pub fn chunk_file(&self, path: &Path) -> Vec<CodeChunk> {
         let Ok(meta) = fs::metadata(path) else {
             return Vec::new();
         };
         let file_len = meta.len();
+        // Skip large/generated artifacts (> 512 KiB) to avoid blowing cache or embedding budgets.
         if file_len > 512 * 1024 {
             return Vec::new();
         }
@@ -101,6 +115,7 @@ impl CodebaseIndexer {
             .map_or(0, |d| d.as_nanos());
 
         let path_str = path.display().to_string();
+        // Fast path: reuse cached chunks when both modification timestamp and byte length match.
         if let Some(cached) = self.cache.get(&path_str) {
             if cached.mtime_nanos == mtime_nanos && cached.file_len == file_len {
                 return cached.chunks;
@@ -114,6 +129,7 @@ impl CodebaseIndexer {
         }
         let lines: Vec<&str> = raw.lines().collect();
         let mut chunks = Vec::new();
+        // Slide an 80-line window with 10-line overlap so symbols spanning boundaries stay searchable.
         let chunk_lines = 80usize;
         let overlap = 10usize;
         let mut start = 0usize;

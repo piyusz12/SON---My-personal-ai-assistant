@@ -1,3 +1,13 @@
+//! Sanitized diagnostic support bundle preview and `.zip` exporter.
+//!
+//! Role in SON: Called by `ProtocolDispatcher` (`diagnostics.preview_bundle` and
+//! `diagnostics.export_bundle`) to assemble system health, telemetry, circuit breakers,
+//! and config metadata into a checksummed archive while explicitly excluding user secrets
+//! and personal data (`excluded_categories()`).
+//! Invariants:
+//! - Target paths are validated through `SafeFilesystem::validate_path` and restricted to `.zip`.
+//! - Exports emit both an audit trail entry (`DIAGNOSTIC_BUNDLE_EXPORTED`) and a diagnostic event.
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,6 +23,7 @@ use std::path::PathBuf;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
+/// SHA-256 integrity entry for a single JSON file inside a diagnostic bundle.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BundleFileChecksum {
     pub file: String,
@@ -20,6 +31,7 @@ pub struct BundleFileChecksum {
     pub sha256: String,
 }
 
+/// Top-level `manifest.json` written into exported diagnostic `.zip` archives.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagnosticBundleManifest {
     pub schema_version: String,
@@ -32,6 +44,7 @@ pub struct DiagnosticBundleManifest {
     pub files: Vec<BundleFileChecksum>,
 }
 
+/// User-facing preview returned before writing a diagnostic bundle to disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiagnosticBundlePreview {
     pub requires_user_inspection: bool,
@@ -52,6 +65,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     s
 }
 
+/// Explicit list of sensitive data categories omitted from support bundles.
 fn excluded_categories() -> Vec<String> {
     vec![
         "user_memory".to_string(),
@@ -66,6 +80,7 @@ fn excluded_categories() -> Vec<String> {
     ]
 }
 
+/// Collects sanitized runtime snapshots from `SonOrchestrator` and computes per-file SHA-256 digests.
 async fn collect_bundle_payloads(
     orch: &SonOrchestrator,
 ) -> (Vec<(String, Vec<u8>)>, DiagnosticBundleManifest) {
@@ -78,6 +93,7 @@ async fn collect_bundle_payloads(
     let stages = orch.supervision.startup_stages();
     let shutdown_steps = orch.supervision.shutdown_steps();
     let mm_snap = orch.model_manager.snapshot();
+    let py_snap = orch.python_runtime.snapshot();
     let sys_snap = SystemMonitor::snapshot();
     let struct_health = orch.memory.structured.check_health().ok();
     let vec_health = orch.memory.vectors.check_health().ok();
@@ -109,6 +125,7 @@ async fn collect_bundle_payloads(
         "max_ipc_message_bytes": orch.config.runtime.max_ipc_message_bytes,
         "performance_policy": orch.governor.policy(),
         "uia_worker": "son-uia-sta",
+        "python_runtime": py_snap,
     });
 
     let resource_summary = json!({
@@ -168,6 +185,7 @@ async fn collect_bundle_payloads(
     (entries, manifest)
 }
 
+/// Builds a non-destructive preview of the diagnostic bundle for user confirmation in the UI.
 pub async fn preview_support_bundle(orch: &SonOrchestrator) -> DiagnosticBundlePreview {
     let (_entries, manifest) = collect_bundle_payloads(orch).await;
     let total_bytes: usize = manifest.files.iter().map(|f| f.bytes).sum();
@@ -182,11 +200,13 @@ pub async fn preview_support_bundle(orch: &SonOrchestrator) -> DiagnosticBundleP
     }
 }
 
+/// Writes the sanitized diagnostic bundle and `manifest.json` to a validated `.zip` path on disk.
 pub async fn export_support_bundle(
     orch: &SonOrchestrator,
     dest_path: &str,
     correlation_id: Option<&str>,
 ) -> Result<Value, String> {
+    // Reject traversal or disallowed destinations via SafeFilesystem before touching disk.
     let clean_path: PathBuf =
         SafeFilesystem::validate_path(dest_path, true).map_err(|e| e.to_string())?;
     if clean_path

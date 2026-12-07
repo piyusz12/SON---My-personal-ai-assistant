@@ -1,3 +1,12 @@
+//! MCP server configuration persistence, validation, and child environment sanitization.
+//!
+//! Role in SON: Loaded by `MCPManager` from `config/mcp_servers.json` to configure
+//! `stdio` subprocesses and remote `streamable_http` / `sse` MCP servers.
+//! Invariants:
+//! - Server IDs must be non-empty ASCII alphanumeric/underscore/hyphen strings.
+//! - `build_sanitized_env` exposes only `SAFE_CHILD_ENV_VARS` plus explicit `environment_refs`
+//!   so host API keys and ambient secrets do not leak into third-party stdio MCP children.
+
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -23,6 +32,7 @@ pub const SAFE_CHILD_ENV_VARS: &[&str] = &[
     "LC_ALL",
 ];
 
+/// Wire transport used to connect to an external MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransportType {
@@ -31,6 +41,7 @@ pub enum TransportType {
     Sse,
 }
 
+/// Configuration record for a single MCP server entry in `config/mcp_servers.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MCPServerConfig {
     pub id: String,
@@ -83,6 +94,7 @@ fn default_backoff_base() -> f64 {
 }
 
 impl MCPServerConfig {
+    /// Validates server ID characters and transport-specific required fields (`command` or `url`).
     pub fn validate(&self) -> Result<(), String> {
         let clean_id = self.id.trim();
         if clean_id.is_empty()
@@ -153,6 +165,7 @@ impl MCPConfigManager {
         mgr
     }
 
+    /// Reloads `config/mcp_servers.json`, silently skipping malformed or invalid server entries.
     pub fn reload(&mut self) {
         let Ok(raw) = fs::read_to_string(&self.config_path) else {
             self.servers.clear();
@@ -168,6 +181,7 @@ impl MCPConfigManager {
         }
     }
 
+    /// Persists the current in-memory server map to `config/mcp_servers.json`.
     pub fn save(&self) -> std::io::Result<()> {
         if let Some(parent) = self.config_path.parent() {
             fs::create_dir_all(parent)?;

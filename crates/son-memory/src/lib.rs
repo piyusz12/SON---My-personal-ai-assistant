@@ -1,3 +1,13 @@
+//! SON three-layer memory subsystem (`son-memory`).
+//!
+//! Organizes persistence and retrieval into:
+//! - L1 RAM (`ram`): bounded recent conversation turns and `history.jsonl` journal.
+//! - L2 Structured (`structured`): SQLite WAL database for preferences, facts, contacts, and episodic events.
+//! - L3 Vector (`vector`): SQLite WAL + read-pooled exact cosine similarity store with legacy Chroma read-only support.
+//! - Codebase indexing & caching (`indexer`, `cache`): mtime-validated workspace chunking over a byte-bounded LRU cache.
+//!
+//! All layers are coordinated by `MemoryManager` (`manager`).
+
 pub mod cache;
 pub mod indexer;
 pub mod manager;

@@ -1,0 +1,89 @@
+<UserControl x:Class="SON.Desktop.Views.ConnectorsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:models="clr-namespace:SON.Desktop.Models"
+             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
+    <Grid Margin="24,18,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
+            <Grid>
+                <StackPanel>
+                    <TextBlock Text="External Service Connectors" Style="{DynamicResource PageTitleTextStyle}" />
+                    <TextBlock Text="Connect external apps via OAuth 2.0 PKCE or personal tokens stored per profile in Windows DPAPI. Write operations remain approval-gated."
+                               Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
+                </StackPanel>
+                <Button Command="{Binding RefreshConnectorsCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="0.9*" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="1.3*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
+                <StackPanel>
+                    <TextBlock Text="AVAILABLE CONNECTORS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <ListBox ItemsSource="{Binding Connectors}" SelectedItem="{Binding SelectedConnector, Mode=TwoWay}" Background="Transparent" BorderThickness="0">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type models:ConnectorSummaryDto}">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,6">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                                        <TextBlock Text="{Binding StatusBadge}" Style="{DynamicResource MetadataTextStyle}" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="CREDENTIALS, PERMISSIONS &amp; OAUTH PKCE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <CheckBox Content="Read-Only Mode (blocks all create/write calls at execution time)" IsChecked="{Binding ReadOnlyMode}" Margin="0,0,0,10" />
+
+                        <TextBlock Text="OAuth Client ID (for PKCE flow)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding ClientIdInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+
+                        <WrapPanel Margin="0,0,0,14">
+                            <Button Content="Save Permissions" Command="{Binding SaveConnectorPermissionsCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,8,6" />
+                            <Button Content="Start OAuth PKCE" Command="{Binding StartOAuthPkceCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
+                            <Button Content="Test Connection" Command="{Binding TestConnectionCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,8,6" />
+                            <Button Content="Disconnect &amp; Revoke" Command="{Binding DisconnectCommand}" Style="{DynamicResource DangerButton}" Margin="0,0,0,6" />
+                        </WrapPanel>
+
+                        <TextBlock Text="OAuth Authorization Code (if completing PKCE manually)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <Grid Margin="0,0,0,14">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox Grid.Column="0" Text="{Binding OauthCodeInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0" />
+                            <Button Grid.Column="1" Content="Exchange Code" Command="{Binding CompleteOAuthCodeCommand}" Style="{DynamicResource SecondaryButton}" />
+                        </Grid>
+
+                        <TextBlock Text="Or Store Direct Personal Access Token (DPAPI encrypted)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding PersonalTokenInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <TextBlock Text="Optional Account Label (e.g., github-handle or email)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding AccountLabelInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
+                        <Button Content="Store Encrypted Token" Command="{Binding SavePersonalTokenCommand}" Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Style="{DynamicResource MetadataTextStyle}" Margin="0,10,0,0" />
+    </Grid>
+</UserControl>

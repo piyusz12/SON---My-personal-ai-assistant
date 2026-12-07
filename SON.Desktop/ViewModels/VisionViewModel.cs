@@ -1,4 +1,10 @@
 // SON.Desktop/ViewModels/VisionViewModel.cs — Screen & Visual AI Analysis Workspace
+//
+// Architectural role in SON.Desktop:
+//   - Captures the primary display via IScreenCaptureService (native GDI BitBlt), renders an in-memory
+//     BitmapSource preview (cleared on OnNavigatedFrom), and sends saved PNG captures to `vision_analyze`.
+//   - Exposes explicit hardware camera privacy lock controls (`camera_status`, `camera_enable/disable`)
+//     so camera access remains locked by default.
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -12,6 +18,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for on-demand screen capture, OCR/error/general visual analysis, and camera privacy lock toggles.
+    /// </summary>
     public partial class VisionViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -53,6 +62,7 @@ namespace SON.Desktop.ViewModels
             _screenCaptureService = screenCaptureService;
         }
 
+        /// <summary>Refreshes hardware camera privacy lock state when opening Vision.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -60,6 +70,7 @@ namespace SON.Desktop.ViewModels
             _ = RefreshCameraPrivacyStateAsync();
         }
 
+        /// <summary>Clears the in-memory screen preview bitmap when leaving Vision.</summary>
         public override void OnNavigatedFrom()
         {
             base.OnNavigatedFrom();
@@ -91,6 +102,7 @@ namespace SON.Desktop.ViewModels
                 : "Camera Disabled (Privacy Locked) — Local Only";
         }
 
+        /// <summary>Unlocks or locks hardware camera access on the backend via <c>camera_enable</c>/<c>camera_disable</c>.</summary>
         [RelayCommand]
         public async Task ToggleCameraPrivacyAsync()
         {
@@ -110,14 +122,24 @@ namespace SON.Desktop.ViewModels
             }
         }
 
-        private BitmapSource? CapturePrimaryScreen()
+        private BitmapSource? CapturePrimaryScreen(out string? savedPath)
         {
+            savedPath = null;
             try
             {
                 var bsrc = _screenCaptureService.CapturePrimaryDisplay();
                 if (bsrc != null)
                 {
-                    _screenCaptureService.CaptureAndSaveDisplay();
+                    string dir = SonPaths.ScreenshotsDirectory;
+                    System.IO.Directory.CreateDirectory(dir);
+                    string path = System.IO.Path.Combine(dir, "latest_capture.png");
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bsrc));
+                    using (var fs = new System.IO.FileStream(path, System.IO.FileMode.Create, System.IO.FileAccess.Write))
+                    {
+                        encoder.Save(fs);
+                    }
+                    savedPath = path;
                 }
                 return bsrc;
             }
@@ -128,6 +150,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Captures the primary display, writes <c>latest_capture.png</c>, and runs local vision analysis.</summary>
         [RelayCommand]
         public async Task CaptureAndAnalyzeAsync(string mode)
         {
@@ -137,13 +160,17 @@ namespace SON.Desktop.ViewModels
 
             try
             {
-                // 1. Capture real primary screen pixels
-                var screenBmp = CapturePrimaryScreen();
-                if (screenBmp != null)
+                // 1. Capture real primary screen pixels once (and save to latest_capture.png)
+                var screenBmp = CapturePrimaryScreen(out var savedPath);
+                if (screenBmp == null || string.IsNullOrEmpty(savedPath))
                 {
-                    ScreenPreviewImage = screenBmp;
-                    ScreenResolutionText = $"Captured Primary Display ({screenBmp.PixelWidth}x{screenBmp.PixelHeight})";
+                    StatusMessage = "Screen capture unavailable.";
+                    AnalysisResult = "Could not capture the primary display in the current session.";
+                    return;
                 }
+
+                ScreenPreviewImage = screenBmp;
+                ScreenResolutionText = $"Captured Primary Display ({screenBmp.PixelWidth}x{screenBmp.PixelHeight})";
 
                 StatusMessage = $"Analyzing captured screen with local vision model...";
 
@@ -159,7 +186,6 @@ namespace SON.Desktop.ViewModels
 
                 if (_ipcClient.IsConnected)
                 {
-                    string savedPath = System.IO.Path.Combine(SonPaths.ScreenshotsDirectory, "latest_capture.png");
                     var visionResp = await _ipcClient.AnalyzeVisionAsync(savedPath, query, mode);
                     if (!string.IsNullOrEmpty(visionResp))
                     {
@@ -171,8 +197,8 @@ namespace SON.Desktop.ViewModels
 
                 // Production fallback when backend is offline
                 AnalysisResult = $"Backend Offline: Could not reach SON Rust orchestrator.\n" +
-                                 $"• Screenshot successfully captured to: {System.IO.Path.Combine(SonPaths.ScreenshotsDirectory, "latest_capture.png")}\n" +
-                                 $"• Resolution: {screenBmp?.PixelWidth}x{screenBmp?.PixelHeight}\n" +
+                                 $"• Screenshot successfully captured to: {savedPath}\n" +
+                                 $"• Resolution: {screenBmp.PixelWidth}x{screenBmp.PixelHeight}\n" +
                                  $"• Start the SON backend service to enable full vision model inference.";
                 StatusMessage = "Backend disconnected.";
             }

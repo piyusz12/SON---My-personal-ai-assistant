@@ -1,3 +1,9 @@
+//! Offline voice pipeline crate for SON: WASAPI audio I/O, VAD, STT, and TTS.
+//!
+//! Bridges SON to Windows WASAPI capture/playback (`cpal`), low-latency RMS
+//! voice activity detection, offline speech recognition (`whisper-cli.exe` /
+//! Windows `System.Speech`), and neural/SAPI speech synthesis with barge-in.
+
 pub mod audio;
 pub mod manager;
 pub mod stt;

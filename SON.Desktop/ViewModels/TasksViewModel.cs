@@ -1,4 +1,8 @@
 // SON.Desktop/ViewModels/TasksViewModel.cs — Multi-Step Agent Execution Workspace
+//
+// Architectural role in SON.Desktop:
+//   - Auxiliary/legacy quick task monitor that runs a 3-step preflight -> `task_execute` -> audit-checkpoint sequence
+//     and persists the resulting step list in `agent_tasks.json`.
 using System;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -12,6 +16,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for running and persisting quick multi-step agent task traces.
+    /// </summary>
     public partial class TasksViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -82,6 +89,7 @@ namespace SON.Desktop.ViewModels
             catch { }
         }
 
+        /// <summary>Executes a quick 3-step preflight, backend command, and verification sequence for <see cref="NewGoalInput"/>.</summary>
         [RelayCommand]
         public async Task ExecuteNewTaskAsync()
         {

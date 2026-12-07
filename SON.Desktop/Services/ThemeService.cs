@@ -1,4 +1,9 @@
 // SON.Desktop/Services/ThemeService.cs — Runtime Light/Dark Theme, Font Scale & Reduced-Motion Manager
+//
+// Architectural role in SON.Desktop:
+//   - Persists visual preferences (`Theme`, `ReducedMotion`, `FontScale`, `SidebarCollapsed`) in `app_settings.json`.
+//   - Hot-swaps `Tokens.Dark.xaml` / `Tokens.Light.xaml` in Application.Current.Resources and recalculates
+//     dynamic font-size resource tokens, notifying MainWindow to sync DWM window frame colors.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -8,6 +13,9 @@ using System.Windows;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// Manages theme tokens, typography scaling, reduced-motion accessibility, and persisted shell layout state.
+    /// </summary>
     public interface IThemeService
     {
         string CurrentTheme { get; }
@@ -26,6 +34,9 @@ namespace SON.Desktop.Services
         void SetSidebarCollapsed(bool collapsed);
     }
 
+    /// <summary>
+    /// Disk-backed <see cref="IThemeService"/> implementation applying runtime WPF resource dictionary swaps.
+    /// </summary>
     public class ThemeService : IThemeService
     {
         private const string DarkThemeName = "Obsidian Dark";
@@ -81,6 +92,7 @@ namespace SON.Desktop.Services
             return "Standard";
         }
 
+        /// <summary>Applies persisted theme and font scale resources during application startup.</summary>
         public void ApplySavedPreferences()
         {
             ApplyThemeToApplication(_currentTheme);
@@ -119,6 +131,7 @@ namespace SON.Desktop.Services
             SaveToDisk();
         }
 
+        /// <summary>Replaces the active token ResourceDictionary in <c>Application.Current.Resources</c>.</summary>
         private void ApplyThemeToApplication(string normalizedTheme)
         {
             var app = Application.Current;
@@ -157,6 +170,7 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>Scales dynamic typography resource values (<c>FontSizePageTitle</c>, etc.) based on user preference.</summary>
         private void ApplyFontScaleToApplication(string fontScale)
         {
             var app = Application.Current;

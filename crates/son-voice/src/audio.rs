@@ -1,3 +1,9 @@
+//! WASAPI audio device enumeration, stream recovery, capture, and interruptible playback.
+//!
+//! Uses `cpal` on Windows WASAPI to list endpoints (with a 10s cache to avoid
+//! redundant COM device polling), record VAD-endpointed microphone utterances,
+//! resample mono `i16` streams to 16 kHz for STT, and stream interruptible TTS audio.
+
 use crate::vad::{EnergyVad, VadDecision};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
@@ -14,6 +20,7 @@ type AudioDeviceCache = Mutex<Option<(Instant, Vec<AudioDeviceSummary>)>>;
 
 static AUDIO_DEVICE_CACHE: LazyLock<AudioDeviceCache> = LazyLock::new(|| Mutex::new(None));
 
+/// Result of forcing a WASAPI endpoint cache refresh and re-enumeration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AudioRecoveryReport {
     pub input_count: usize,
@@ -21,6 +28,7 @@ pub struct AudioRecoveryReport {
     pub recovered: bool,
 }
 
+/// Clear the cached WASAPI endpoint list so the next query re-scans hardware devices.
 pub fn invalidate_audio_device_cache() {
     if let Ok(mut guard) = AUDIO_DEVICE_CACHE.lock() {
         *guard = None;
@@ -40,6 +48,7 @@ pub fn recover_audio_devices() -> Result<AudioRecoveryReport, AudioError> {
     })
 }
 
+/// Errors produced by WASAPI host discovery or `cpal` stream setup/playback.
 #[derive(Debug, Error)]
 pub enum AudioError {
     #[error("No audio host or device available: {0}")]
@@ -49,6 +58,7 @@ pub enum AudioError {
     StreamError(String),
 }
 
+/// Summary of a discovered Windows audio input or output endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AudioDeviceSummary {
     pub name: String,
@@ -176,6 +186,7 @@ pub fn record_utterance_pcm_i16(
     )
 }
 
+/// Record microphone audio from an optional preferred device with fallback to the system default.
 pub fn record_utterance_pcm_i16_on_device(
     preferred_device: Option<&str>,
     max_duration: Duration,
@@ -184,6 +195,8 @@ pub fn record_utterance_pcm_i16_on_device(
     stop_flag: &AtomicBool,
 ) -> Result<(Vec<i16>, u32), AudioError> {
     let host = cpal::default_host();
+    // Match preferred device case-insensitively; if unplugged or missing, fall back
+    // seamlessly to the default WASAPI input endpoint for stream recovery.
     let device = preferred_device
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -206,6 +219,7 @@ pub fn record_utterance_pcm_i16_on_device(
     let sample_fmt = supported.sample_format();
     let cfg = supported.config();
 
+    // Cap buffered audio at 60 seconds to prevent unbounded memory growth if silence never triggers.
     let max_samples = (sample_rate as usize).saturating_mul(MAX_RECORDED_AUDIO_SECS);
     let buf = Arc::new(Mutex::new(Vec::<i16>::with_capacity(
         sample_rate as usize * 4,
@@ -228,6 +242,7 @@ pub fn record_utterance_pcm_i16_on_device(
                         if guard.len() >= max_samples {
                             break;
                         }
+                        // Downmix multi-channel WASAPI frames to mono i16 in the audio callback.
                         let sum: f32 = frame.iter().copied().sum();
                         let mono = (sum / channels as f32).clamp(-1.0, 1.0);
                         guard.push((mono * f32::from(i16::MAX)) as i16);
@@ -274,6 +289,7 @@ pub fn record_utterance_pcm_i16_on_device(
     let mut last_speech = Instant::now();
     let mut scanned = 0usize;
 
+    // Poll newly captured 320-sample (~20ms at 16 kHz) chunks through EnergyVad for endpointing.
     while started.elapsed() < max_duration && !stop_flag.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(40));
         if let Ok(guard) = buf.lock() {
@@ -291,6 +307,7 @@ pub fn record_utterance_pcm_i16_on_device(
         }
     }
 
+    // Drop the WASAPI input stream before cloning the buffer so the hardware callback stops writing.
     drop(stream);
     let raw = buf.lock().map(|g| g.clone()).unwrap_or_default();
     let resampled = resample_i16_mono(&raw, sample_rate, 16_000);
@@ -306,6 +323,7 @@ pub fn play_pcm_i16_interruptible(
     play_pcm_i16_interruptible_on_device(None, samples, sample_rate, cancel_flag)
 }
 
+/// Play mono i16 PCM audio on an optional preferred output device, returning `true` if interrupted.
 pub fn play_pcm_i16_interruptible_on_device(
     preferred_device: Option<&str>,
     samples: &[i16],
@@ -316,6 +334,7 @@ pub fn play_pcm_i16_interruptible_on_device(
         return Ok(false);
     }
     let host = cpal::default_host();
+    // Attempt preferred speaker/headset lookup first and recover to default output if absent.
     let device = preferred_device
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -338,6 +357,7 @@ pub fn play_pcm_i16_interruptible_on_device(
     let sample_fmt = supported.sample_format();
     let cfg = supported.config();
 
+    // Resample to the WASAPI endpoint's native rate and share via lock-free atomic cursor.
     let prepared = resample_i16_mono(samples, sample_rate, out_rate);
     let total_len = prepared.len();
     let shared = Arc::new(prepared);
@@ -366,6 +386,7 @@ pub fn play_pcm_i16_interruptible_on_device(
                         d_ref.store(true, Ordering::Release);
                         0.0
                     };
+                    // Duplicate the mono sample across all output channels (e.g., stereo L/R).
                     for ch in frame {
                         *ch = v;
                     }
@@ -388,6 +409,7 @@ pub fn play_pcm_i16_interruptible_on_device(
                         d_ref.store(true, Ordering::Release);
                         0
                     };
+                    // Duplicate the mono sample across all output channels (e.g., stereo L/R).
                     for ch in frame {
                         *ch = v;
                     }
@@ -409,6 +431,7 @@ pub fn play_pcm_i16_interruptible_on_device(
         .play()
         .map_err(|e| AudioError::StreamError(e.to_string()))?;
 
+    // Bound wait by expected playback duration + 250ms slack so stalled audio drivers cannot hang.
     let expected_ms = ((total_len as u64 * 1000) / u64::from(out_rate.max(1))) + 250;
     let started = Instant::now();
     let mut cancelled = false;

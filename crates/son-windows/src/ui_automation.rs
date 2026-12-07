@@ -1,3 +1,9 @@
+//! COM Single-Threaded Apartment (STA) Windows UI Automation (`IUIAutomation`) client.
+//!
+//! Runs all UIA COM calls on a dedicated supervised STA worker thread equipped with
+//! a Win32 message pump (`GetMessageW`/`DispatchMessageW`), bounded 10s operation
+//! timeouts, and automatic single-worker respawn on hangs or disconnects.
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
@@ -27,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WM_APP_DISPATCH_UIA: u32 = WM_APP + 1;
 const UIA_OP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Errors returned by window/element lookup, unsupported UIA patterns, or COM timeouts.
 #[derive(Debug, Error)]
 pub enum UiaError {
     #[error("No UI window matched query '{0}'.")]
@@ -42,6 +49,7 @@ pub enum UiaError {
     Com(String),
 }
 
+/// Screen-space bounding rectangle of an inspected UI Automation element.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BoundingBox {
     pub left: i32,
@@ -50,6 +58,7 @@ pub struct BoundingBox {
     pub bottom: i32,
 }
 
+/// Serializable snapshot of a UI Automation element and its supported control patterns.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UIElement {
     pub automation_id: String,
@@ -114,6 +123,7 @@ struct UiaWorkerHandle {
     join: Option<thread::JoinHandle<()>>,
 }
 
+/// Liveness and recovery metrics for the supervised UIA COM STA worker thread.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UiaHealthReport {
     pub worker_thread_id: u32,
@@ -167,6 +177,7 @@ impl UiaClient {
         &SHARED_UIA_CLIENT
     }
 
+    /// Spawn a dedicated `UiaClient` backed by its own owned COM STA worker thread.
     pub fn new() -> Self {
         Self::new_internal(true)
     }
@@ -180,6 +191,7 @@ impl UiaClient {
         }
     }
 
+    /// Return current thread liveness, restart count, and consecutive timeout count.
     pub fn health_status(&self) -> UiaHealthReport {
         let guard = self.worker.lock();
         let alive = guard.thread_id != 0 && guard.join.as_ref().is_none_or(|h| !h.is_finished());
@@ -251,6 +263,7 @@ impl UiaClient {
                 res
             }
             Err(_) => {
+                // Reset the STA worker after two consecutive 10s timeouts to recover from wedged COM targets.
                 let n = self.consecutive_timeouts.fetch_add(1, Ordering::Relaxed) + 1;
                 if n >= 2 {
                     let _ = self.reset_worker();
@@ -262,6 +275,7 @@ impl UiaClient {
         }
     }
 
+    /// Enumerate up to `max_elements` (clamped 1..=300) descendants inside the matching window.
     pub fn inspect_window(
         &self,
         window_query: &str,
@@ -274,6 +288,7 @@ impl UiaClient {
         })
     }
 
+    /// Trigger `InvokePattern::Invoke()` on a matching control.
     pub fn invoke_element(
         &self,
         window_query: &str,
@@ -288,6 +303,7 @@ impl UiaClient {
         })
     }
 
+    /// Set a control's text via `ValuePattern::SetValue()`.
     pub fn set_element_value(
         &self,
         window_query: &str,
@@ -304,6 +320,7 @@ impl UiaClient {
         })
     }
 
+    /// Toggle a checkbox/switch control via `TogglePattern::Toggle()`.
     pub fn toggle_element(
         &self,
         window_query: &str,
@@ -318,6 +335,7 @@ impl UiaClient {
         })
     }
 
+    /// Select a list/tab/radio item via `SelectionItemPattern::Select()`.
     pub fn select_element(
         &self,
         window_query: &str,
@@ -332,6 +350,7 @@ impl UiaClient {
         })
     }
 
+    /// Move keyboard focus to a matching control (or first text control if unspecified) via `SetFocus()`.
     pub fn focus_element(
         &self,
         window_query: &str,
@@ -346,6 +365,7 @@ impl UiaClient {
         })
     }
 
+    /// Read text from a control via `TextPattern`, `ValuePattern`, or fallback `CurrentName`.
     pub fn read_element_text(
         &self,
         window_query: &str,
@@ -381,6 +401,7 @@ fn sta_worker_loop(rx: mpsc::Receiver<UiaCommand>, tid_tx: mpsc::Sender<u32>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut msg = MSG::default();
+        // `PeekMessageW` creates the thread's Win32 message queue before `PostThreadMessageW` can target it.
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         let _ = tid_tx.send(GetCurrentThreadId());
 
@@ -391,6 +412,7 @@ fn sta_worker_loop(rx: mpsc::Receiver<UiaCommand>, tid_tx: mpsc::Sender<u32>) {
             while let Ok(cmd) = rx.try_recv() {
                 process_uia_command(&uia, cmd);
             }
+            // Block in the STA message pump so COM marshaling and `WM_APP_DISPATCH_UIA` wakeups both work.
             let gm = GetMessageW(&mut msg, None, 0, 0);
             if gm.0 <= 0 {
                 break;
@@ -532,6 +554,7 @@ unsafe fn find_window_element(
     uia: &IUIAutomation,
     window_query: &str,
 ) -> Result<IUIAutomationElement, UiaError> {
+    // Prefer direct Win32 HWND resolution first; fall back to scanning UIA desktop children if needed.
     if let Ok(win_info) = crate::window::WindowManager::find_best_window(window_query) {
         if let Ok(elem) = uia.ElementFromHandle(HWND(win_info.hwnd as *mut c_void)) {
             return Ok(elem);
@@ -645,6 +668,7 @@ unsafe fn find_child_element(
 
     for i in 0..count {
         if let Ok(elem) = arr.GetElement(i) {
+            // Return immediately on exact match; keep the first case-insensitive/substring hit as fallback.
             if let Some(target_aid) = aid_filter {
                 let current_aid = elem
                     .CurrentAutomationId()

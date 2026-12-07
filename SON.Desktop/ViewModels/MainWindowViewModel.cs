@@ -1,4 +1,11 @@
 // SON.Desktop/ViewModels/MainWindowViewModel.cs — Unified V4.6 Three-Zone Shell ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Root ViewModel bound to MainWindow; orchestrates the three-zone shell (left navigation rail, active workspace,
+//     and collapsible right context panel), plus the Ctrl+K Command Palette, Notification Drawer, and Privacy popup.
+//   - Owns backend startup (`InitializeAsync`), unexpected exit auto-recovery with bounded retries (`HandleUnexpectedBackendExitAsync`),
+//     and periodic shell context polling (`StartShellContextPolling`) that keeps health/CPU/RAM/VRAM/approvals fresh.
+//   - Thread safety: background pollers and IPC/process events marshal state changes to the UI thread via UiThread.Run.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -12,6 +19,10 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// Shell-level ViewModel coordinating navigation, backend supervision, global polling,
+    /// command palette filtering, and notification/confirmation overlays.
+    /// </summary>
     public partial class MainWindowViewModel : ViewModelBase
     {
         private readonly INavigationService _navigationService;
@@ -45,7 +56,13 @@ namespace SON.Desktop.ViewModels
         private bool isConnected = false;
 
         [ObservableProperty]
-        private string activeUser = "Primary Owner";
+        private string activeUser = "Owner";
+
+        [ObservableProperty]
+        private string activeAssistantName = "Assistant";
+
+        [ObservableProperty]
+        private string activeOperatingModeBadge = "Local Only";
 
         [ObservableProperty]
         private string activeModel = "Unavailable";
@@ -105,6 +122,10 @@ namespace SON.Desktop.ViewModels
         private int _unexpectedExitCount;
         private DateTime _lastUnexpectedExitUtc = DateTime.MinValue;
 
+        /// <summary>
+        /// Wires navigation, IPC connection state, backend exit recovery, notification badge sync,
+        /// and the Ctrl+K command catalog.
+        /// </summary>
         public MainWindowViewModel(
             INavigationService navigationService,
             IIpcClient ipcClient,
@@ -172,6 +193,9 @@ namespace SON.Desktop.ViewModels
             InitializeCommandPaletteItems();
         }
 
+        /// <summary>
+        /// Updates the shell header title and subtitle whenever the active <see cref="NavigationPage"/> changes.
+        /// </summary>
         private void UpdatePageMetadata(NavigationPage page)
         {
             (ActivePageTitle, ActivePageSubtitle) = page switch
@@ -180,6 +204,12 @@ namespace SON.Desktop.ViewModels
                 NavigationPage.Chat => ("Chat", "Local conversation workspace with tool transparency and code blocks"),
                 NavigationPage.Voice => ("Voice", "Hands-free local WASAPI speech recognition and neural playback"),
                 NavigationPage.Memory => ("Memory", "Persistent structured SQLite knowledge and recalled facts"),
+                NavigationPage.Onboarding => ("Setup Wizard", "Personalize assistant identity, intelligence mode, and privacy"),
+                NavigationPage.AssistantIdentity => ("Assistant & Profiles", "Independent assistant profiles, naming, and personality customization"),
+                NavigationPage.Providers => ("AI Providers", "Local runtimes, cloud APIs, DPAPI BYOK keys, routing, and usage"),
+                NavigationPage.Connectors => ("Connectors", "External service integrations with OAuth PKCE & DPAPI token vault"),
+                NavigationPage.Skills => ("Skills", "Declarative SKILL.md modules and sandboxed extensions"),
+                NavigationPage.PrivacyPermissions => ("Privacy & Permissions", "Local vs cloud consent boundaries, redaction, and exports"),
                 NavigationPage.Workflows => ("Workflows", "Durable multi-step execution plans, approvals, and recovery"),
                 NavigationPage.ComputerUse => ("Computer Use", "Windows application inspection, UI Automation, and window capture"),
                 NavigationPage.BrowserSessions => ("Browser Sessions", "Isolated Chromium CDP sessions, tabs, and guarded page observation"),
@@ -197,6 +227,10 @@ namespace SON.Desktop.ViewModels
             };
         }
 
+        /// <summary>
+        /// Attempts bounded exponential-backoff recovery if <c>son-backend.exe</c> exits unexpectedly,
+        /// halting automatically on configuration errors (exit code 2) or after <see cref="MaxAutoRestartAttempts"/>.
+        /// </summary>
         private async Task HandleUnexpectedBackendExitAsync(int exitCode)
         {
             if (DateTime.UtcNow - _lastUnexpectedExitUtc > TimeSpan.FromMinutes(2))
@@ -208,19 +242,25 @@ namespace SON.Desktop.ViewModels
 
             if (exitCode == 2)
             {
-                ConnectionStatus = "Config Error";
-                StatusMessage = "SON backend exited with configuration error (code 2). Check settings or logs.";
-                _notificationCenter?.Push($"exit_cfg_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", "Recovery", "Error",
-                    "Backend Configuration Error", StatusMessage, false, NavigationPage.SystemHealth);
+                RunOnUi(() =>
+                {
+                    ConnectionStatus = "Config Error";
+                    StatusMessage = "SON backend exited with configuration error (code 2). Check settings or logs.";
+                    _notificationCenter?.Push($"exit_cfg_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", "Recovery", "Error",
+                        "Backend Configuration Error", StatusMessage, false, NavigationPage.SystemHealth);
+                });
                 return;
             }
 
             if (_unexpectedExitCount > MaxAutoRestartAttempts)
             {
-                ConnectionStatus = "Recovery Halted";
-                StatusMessage = $"SON backend exited repeatedly ({MaxAutoRestartAttempts} attempts). Review System Health before restarting.";
-                _notificationCenter?.Push($"exit_limit_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", "Recovery", "Error",
-                    "Backend Recovery Limit Reached", StatusMessage, false, NavigationPage.SystemHealth);
+                RunOnUi(() =>
+                {
+                    ConnectionStatus = "Recovery Halted";
+                    StatusMessage = $"SON backend exited repeatedly ({MaxAutoRestartAttempts} attempts). Review System Health before restarting.";
+                    _notificationCenter?.Push($"exit_limit_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", "Recovery", "Error",
+                        "Backend Recovery Limit Reached", StatusMessage, false, NavigationPage.SystemHealth);
+                });
                 return;
             }
 
@@ -231,21 +271,30 @@ namespace SON.Desktop.ViewModels
                 _ => 4000
             };
 
-            ConnectionStatus = $"Recovering ({_unexpectedExitCount}/{MaxAutoRestartAttempts})";
-            StatusMessage = $"Backend exited unexpectedly ({exitCode}); attempting recovery in {delayMs}ms...";
+            RunOnUi(() =>
+            {
+                ConnectionStatus = $"Recovering ({_unexpectedExitCount}/{MaxAutoRestartAttempts})";
+                StatusMessage = $"Backend exited unexpectedly ({exitCode}); attempting recovery in {delayMs}ms...";
+            });
             await Task.Delay(delayMs);
             bool recovered = await _backendProcessManager.EnsureBackendRunningAsync();
-            IsConnected = recovered;
-            ConnectionStatus = recovered ? "Online (Recovered)" : "Offline";
-            StatusMessage = recovered
-                ? "SON Rust backend automatically recovered."
-                : (_backendProcessManager.LastError ?? "Automatic backend recovery failed.");
-            _notificationCenter?.Push($"recovery_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", "Recovery",
-                recovered ? "Success" : "Error",
-                recovered ? "Backend Automatically Recovered" : "Backend Recovery Failed",
-                StatusMessage, false, NavigationPage.SystemHealth);
+            RunOnUi(() =>
+            {
+                IsConnected = recovered;
+                ConnectionStatus = recovered ? "Online (Recovered)" : "Offline";
+                StatusMessage = recovered
+                    ? "SON Rust backend automatically recovered."
+                    : (_backendProcessManager.LastError ?? "Automatic backend recovery failed.");
+                _notificationCenter?.Push($"recovery_{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}", "Recovery",
+                    recovered ? "Success" : "Error",
+                    recovered ? "Backend Automatically Recovered" : "Backend Recovery Failed",
+                    StatusMessage, false, NavigationPage.SystemHealth);
+            });
         }
 
+        /// <summary>
+        /// Populates the Ctrl+K Command Palette with all workspace routes and global shell actions.
+        /// </summary>
         private void InitializeCommandPaletteItems()
         {
             AllCommands.Clear();
@@ -255,6 +304,12 @@ namespace SON.Desktop.ViewModels
             AllCommands.Add(new CommandPaletteItem { Title = "Chat", Subtitle = "Conversational workspace & tool results", Category = "Primary", Shortcut = "Ctrl+2", IconKey = "GeometryChat", ExecuteAction = () => Navigate(NavigationPage.Chat) });
             AllCommands.Add(new CommandPaletteItem { Title = "Voice", Subtitle = "Local STT, TTS & microphone controls", Category = "Primary", Shortcut = "Ctrl+3", IconKey = "GeometryVoice", ExecuteAction = () => Navigate(NavigationPage.Voice) });
             AllCommands.Add(new CommandPaletteItem { Title = "Memory", Subtitle = "Persistent facts & search", Category = "Primary", Shortcut = "Ctrl+4", IconKey = "GeometryMemory", ExecuteAction = () => Navigate(NavigationPage.Memory) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Assistant & Profiles", Subtitle = "Switch profile, rename assistant & customize style", Category = "Personalization", Shortcut = "", IconKey = "GeometryHome", ExecuteAction = () => Navigate(NavigationPage.AssistantIdentity) });
+            AllCommands.Add(new CommandPaletteItem { Title = "AI Providers", Subtitle = "Ollama, OpenAI, Anthropic, Gemini & DPAPI keys", Category = "Personalization", Shortcut = "", IconKey = "GeometryModels", ExecuteAction = () => Navigate(NavigationPage.Providers) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Connectors", Subtitle = "GitHub, Google Calendar & OAuth permissions", Category = "Personalization", Shortcut = "", IconKey = "GeometryBrowser", ExecuteAction = () => Navigate(NavigationPage.Connectors) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Skills", Subtitle = "Manage declarative & Python skills", Category = "Personalization", Shortcut = "", IconKey = "GeometryTasks", ExecuteAction = () => Navigate(NavigationPage.Skills) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Privacy & Permissions", Subtitle = "Local/Cloud mode, redaction & profile export", Category = "Personalization", Shortcut = "", IconKey = "GeometrySecurity", ExecuteAction = () => Navigate(NavigationPage.PrivacyPermissions) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Setup Wizard", Subtitle = "Run personal assistant onboarding wizard", Category = "Personalization", Shortcut = "", IconKey = "GeometrySettings", ExecuteAction = () => Navigate(NavigationPage.Onboarding) });
 
             // Automation
             AllCommands.Add(new CommandPaletteItem { Title = "Workflows", Subtitle = "Durable multi-step execution & recovery", Category = "Automation", Shortcut = "Ctrl+5", IconKey = "GeometryWorkflows", ExecuteAction = () => Navigate(NavigationPage.Workflows) });
@@ -306,6 +361,10 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>
+        /// Navigates to Home, ensures the Rust backend is running and authenticated, performs an initial
+        /// shell context poll, and starts the adaptive background shell monitor loop.
+        /// </summary>
         public async Task InitializeAsync()
         {
             _navigationService.NavigateTo(NavigationPage.Home);
@@ -321,6 +380,26 @@ namespace SON.Desktop.ViewModels
                 {
                     ActiveModel = _ipcClient.ActiveModel;
                 }
+                var activeProf = await _ipcClient.GetActiveProfileAsync();
+                if (activeProf != null)
+                {
+                    RunOnUi(() =>
+                    {
+                        ActiveAssistantName = activeProf.Identity.Name;
+                        ActiveUser = activeProf.OwnerDisplayName;
+                        ActiveOperatingModeBadge = activeProf.OperatingMode switch
+                        {
+                            "cloud_powered" => "Cloud",
+                            "hybrid" => "Hybrid",
+                            _ => "Local Only"
+                        };
+                        WindowTitle = $"{activeProf.Identity.Name} — Personal AI Workspace";
+                        if (!activeProf.Onboarding.Completed && !activeProf.Onboarding.Skipped)
+                        {
+                            _navigationService.NavigateTo(NavigationPage.Onboarding);
+                        }
+                    });
+                }
                 await PollShellContextOnceAsync(CancellationToken.None);
             }
             else
@@ -334,6 +413,9 @@ namespace SON.Desktop.ViewModels
             StartShellContextPolling();
         }
 
+        /// <summary>
+        /// Polls system health, pending approvals, and routine notifications every 5s (or 12s while minimized).
+        /// </summary>
         private void StartShellContextPolling()
         {
             _shellMonitorCts?.Cancel();
@@ -366,6 +448,10 @@ namespace SON.Desktop.ViewModels
             }, ct);
         }
 
+        /// <summary>
+        /// Executes a parallel IPC fan-out (<c>system.health</c>, <c>approvals_list</c>, <c>automation.get_status</c>)
+        /// and reconciles the shell badges and notification drawer on the UI thread.
+        /// </summary>
         public async Task PollShellContextOnceAsync(CancellationToken ct = default)
         {
             if (!_ipcClient.IsConnected) return;
@@ -411,6 +497,7 @@ namespace SON.Desktop.ViewModels
 
                 if (approvals != null)
                 {
+                    _notificationCenter?.ReconcileActiveApprovals(approvals.Select(a => a.ApprovalId).ToList());
                     foreach (var a in approvals)
                     {
                         _notificationCenter?.Push(
@@ -453,6 +540,7 @@ namespace SON.Desktop.ViewModels
             });
         }
 
+        /// <summary>Navigates to <paramref name="page"/> and dismisses open transient overlays.</summary>
         [RelayCommand]
         public void Navigate(NavigationPage page)
         {
@@ -578,6 +666,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Manually restarts or re-authenticates the backend IPC session (bound to F5).</summary>
         [RelayCommand]
         private async Task ReconnectBackendAsync()
         {

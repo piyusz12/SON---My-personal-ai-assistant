@@ -1,3 +1,19 @@
+//! Stateful condition-based routine trigger evaluator (`ConditionMonitor`).
+//!
+//! # Role in SON
+//! Periodically evaluates declarative `ConditionRule` predicates (`AppNotRunning`,
+//! `FolderHasMatchingFiles`, `WorkflowFailedRecently`, `BrowserSessionFailed`,
+//! `LocalServiceUnavailable`, `ResourceThresholdExceeded`) with per-routine debouncing,
+//! rising-edge detection, hysteresis, and cooldown suppression.
+//!
+//! # Data Flow & Concurrency Invariants
+//! - State per `routine_id` (`ConditionTrackState`) is protected by a `Mutex<HashMap<...>>`.
+//! - Evaluation respects `cfg.eval_interval_seconds` (returning `Ok(None)` when polled early),
+//!   requires `cfg.debounce_count` consecutive true polls, fires only on a false->true edge unless
+//!   `cfg.notify_while_same_state` is set, and enforces `cfg.cooldown_seconds` between triggers.
+//! - `ResourceThresholdExceeded` applies `hysteresis_percent` when already active so oscillating
+//!   CPU/RAM/VRAM readings do not chatter around the threshold.
+
 use crate::error::AutomationError;
 use crate::model::{ConditionConfig, ConditionRule, ResourceMetricKind};
 use crate::store::AutomationStore;
@@ -10,6 +26,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
+// Per-routine debounce, edge-detection, and cooldown tracking state.
 #[derive(Debug, Clone)]
 struct ConditionTrackState {
     last_eval: DateTime<Utc>,
@@ -19,11 +36,13 @@ struct ConditionTrackState {
     counter: u64,
 }
 
+/// Evaluates declarative condition rules for routines with interval throttling, debounce, hysteresis, and cooldown.
 #[derive(Debug, Default)]
 pub struct ConditionMonitor {
     states: Mutex<HashMap<String, ConditionTrackState>>,
 }
 
+/// Result of a single condition evaluation pass (including non-triggering snapshots and source health).
 #[derive(Debug, Clone)]
 pub struct ConditionEvalOutcome {
     pub triggered: bool,
@@ -34,6 +53,7 @@ pub struct ConditionEvalOutcome {
 }
 
 impl ConditionMonitor {
+    /// Evaluate `rule` for `routine_id` if `eval_interval_seconds` has elapsed; returns `Ok(None)` if throttled.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_routine_condition(
         &self,
@@ -219,6 +239,7 @@ impl ConditionMonitor {
             }
         };
 
+        // Require N consecutive positive samples, rising-edge (unless notify_while_same_state), and cooldown expiry.
         if !matched {
             entry.active_true = false;
             entry.consecutive_true = 0;

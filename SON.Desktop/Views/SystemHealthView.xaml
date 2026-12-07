@@ -39,7 +39,8 @@
                     </ItemsControl>
                     <WrapPanel>
                         <CheckBox IsChecked="{Binding ConfirmBundleExport}" Content="I inspected included &amp; excluded categories and approve saving locally" VerticalAlignment="Center" Margin="0,0,14,6" />
-                        <Button Content="Save Bundle ZIP..." Command="{Binding ExportSupportBundleCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,0,6" />
+                        <Button Content="Save Bundle ZIP..." Command="{Binding ExportSupportBundleCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
+                        <Button Content="Close" Command="{Binding CloseBundlePreviewCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,0,6" />
                     </WrapPanel>
                 </StackPanel>
             </Border>

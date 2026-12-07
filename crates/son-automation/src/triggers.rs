@@ -1,3 +1,22 @@
+//! Event trigger normalization, symlink-safe filesystem containment, process probing, and internal-event matching.
+//!
+//! # Role in SON
+//! Translates raw OS filesystem notifications (`FilesystemTriggerTracker`), OS process snapshots
+//! (`ProcessTriggerMonitor`), and internal `EventBus` messages (`internal_event_matches_routine`)
+//! into deduplicated, policy-checked trigger events for `AutomationEngine`.
+//!
+//! # Security & Concurrency Invariants
+//! - `validate_monitored_file_path` rejects `..` parent traversal, symlink/Windows reparse-point
+//!   roots, target symlinks, and intermediate symlink directories before canonicalization, and
+//!   inspects ONLY file metadata (size/modified time)—never file contents.
+//! - `FilesystemTriggerTracker` debounces bursty OS events, deduplicates identical `(kind, path,
+//!   mtime, size)` tuples, and supports bounded directory rescans (`rescan_directory`) on watcher
+//!   overflow (`Flag::Rescan`).
+//! - `ProcessTriggerMonitor` forbids wildcard `*` process matching and emits rising/falling state
+//!   edges rather than firing continuously every poll.
+//! - `internal_event_matches_routine` enforces `allow_self_trigger` and `max_recursion_depth` to
+//!   prevent infinite feedback loops between routines.
+
 use crate::error::AutomationError;
 use crate::model::{FsEventKind, InternalTriggerKind, ProcessEventKind, TriggerDefinition};
 use chrono::{DateTime, Utc};
@@ -14,6 +33,7 @@ use sysinfo::System;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
+// Check symlink or Windows NTFS reparse point (junction/mount point) without following it.
 fn is_reparse_or_symlink(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
@@ -171,6 +191,7 @@ pub fn validate_monitored_file_path(
     Ok(resolved)
 }
 
+/// Canonicalized, metadata-only filesystem event ready for routine deduplication and dispatch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NormalizedFsEvent {
     pub kind: FsEventKind,
@@ -276,6 +297,7 @@ impl FilesystemTriggerTracker {
         Ok(None)
     }
 
+    /// Flush buffered events whose `debounce_ms` quiet window has elapsed for `routine_id`.
     pub fn drain_debounced(
         &self,
         routine_id: &str,
@@ -393,6 +415,7 @@ impl FilesystemTriggerTracker {
         Ok(discovered)
     }
 
+    /// Seed the initial directory snapshot when a filesystem routine is created so pre-existing files do not fire as Created.
     pub fn seed_existing_snapshot(
         &self,
         routine_id: &str,
@@ -413,13 +436,16 @@ impl FilesystemTriggerTracker {
     }
 }
 
+/// Abstraction over OS process enumeration (returning lowercase name + PID pairs).
 pub trait ProcessProbe: Send + Sync + std::fmt::Debug {
     fn running_processes(&self) -> Result<Vec<(String, u32)>, AutomationError>;
 }
 
+// Reused sysinfo::System instance to avoid reallocating process tables on every poll tick.
 static SHARED_AUTOMATION_PROC_SYS: LazyLock<Mutex<Option<System>>> =
     LazyLock::new(|| Mutex::new(None));
 
+/// Production `ProcessProbe` backed by a shared `sysinfo::System`.
 #[derive(Debug, Default)]
 pub struct SysinfoProcessProbe;
 
@@ -454,6 +480,7 @@ impl ProcessProbe for SysinfoProcessProbe {
     }
 }
 
+/// In-memory `ProcessProbe` double for deterministic process-trigger and condition tests.
 #[derive(Debug, Default)]
 pub struct MockProcessProbe {
     pub processes: Mutex<Vec<(String, u32)>>,
@@ -471,6 +498,7 @@ impl ProcessProbe for MockProcessProbe {
     }
 }
 
+/// State-edge event produced when a monitored process starts, stops, crashes, or is unavailable.
 #[derive(Debug, Clone)]
 pub struct ProcessTriggerEvent {
     pub process_name: String,
@@ -479,6 +507,7 @@ pub struct ProcessTriggerEvent {
     pub event_id: String,
 }
 
+/// Tracks previous PIDs per `(routine_id, process_name)` to emit edge-triggered process events.
 #[derive(Debug, Default)]
 pub struct ProcessTriggerMonitor {
     /// `(routine_id, lower_process_name)` -> active PIDs seen last poll
@@ -590,6 +619,7 @@ pub fn map_son_event_to_internal_kind(ev: &SonEvent) -> Option<InternalTriggerKi
     }
 }
 
+/// Filter an internal `SonEvent` against a routine's `InternalEvent` trigger and recursion guard.
 pub fn internal_event_matches_routine(
     routine_id: &str,
     trigger: &TriggerDefinition,

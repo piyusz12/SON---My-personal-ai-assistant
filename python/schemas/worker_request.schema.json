@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SON WorkerRequest v1.0",
+  "type": "object",
+  "required": [
+    "protocol_version",
+    "request_id",
+    "worker_id",
+    "operation",
+    "correlation_id",
+    "deadline_ms",
+    "arguments",
+    "resource_budget",
+    "capability_permissions"
+  ],
+  "properties": {
+    "protocol_version": { "const": "1.0" },
+    "request_id": { "type": "string", "minLength": 1 },
+    "worker_id": { "type": "string", "minLength": 1 },
+    "operation": { "type": "string", "minLength": 1 },
+    "correlation_id": { "type": "string" },
+    "deadline_ms": { "type": "integer", "minimum": 1 },
+    "arguments": { "type": "object" },
+    "resource_budget": { "type": "object" },
+    "capability_permissions": { "type": "object" }
+  }
+}

@@ -1,3 +1,8 @@
+//! Real-time Windows hardware, power, disk, and multi-monitor display telemetry.
+//!
+//! Bridges SON to `sysinfo` (using a persistent shared `System` instance for
+//! accurate CPU usage deltas) and Win32 `GetSystemMetrics` / `GetSystemPowerStatus`.
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -8,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
+/// Host battery presence, charge percentage, and AC power status.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BatteryInfo {
     pub present: bool,
@@ -15,6 +21,7 @@ pub struct BatteryInfo {
     pub ac_connected: bool,
 }
 
+/// Primary and multi-monitor virtual desktop pixel dimensions from `GetSystemMetrics`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DisplayMetrics {
     pub primary_width: i32,
@@ -25,6 +32,7 @@ pub struct DisplayMetrics {
     pub virtual_height: i32,
 }
 
+/// Mounted filesystem capacity snapshot in GiB.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiskSnapshot {
     pub mount: String,
@@ -32,6 +40,7 @@ pub struct DiskSnapshot {
     pub available_gb: f64,
 }
 
+/// Aggregate host telemetry snapshot covering CPU, RAM, battery, displays, and disks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SystemSnapshot {
     pub cpu_percent: f32,
@@ -74,6 +83,7 @@ impl SystemMonitor {
             None => (0.0, 0, 0, 0),
         }
     }
+    /// Query primary and multi-monitor virtual desktop geometry via Win32 `GetSystemMetrics`.
     pub fn display_metrics() -> DisplayMetrics {
         // SAFETY: `GetSystemMetrics` reads read-only OS display configuration integers.
         unsafe {
@@ -88,10 +98,12 @@ impl SystemMonitor {
         }
     }
 
+    /// Query host battery and AC adapter state via Win32 `GetSystemPowerStatus`.
     pub fn battery_info() -> BatteryInfo {
         let mut status = SYSTEM_POWER_STATUS::default();
         // SAFETY: `status` points to a valid stack-allocated `SYSTEM_POWER_STATUS`.
         let ok = unsafe { GetSystemPowerStatus(&mut status).is_ok() };
+        // `BatteryFlag == 128` indicates no system battery is installed (e.g., desktop PC).
         if !ok || status.BatteryFlag == 128 {
             return BatteryInfo {
                 present: false,
@@ -101,11 +113,13 @@ impl SystemMonitor {
         }
         BatteryInfo {
             present: true,
+            // Win32 reports 255 when battery charge percentage is unknown; accept only 0..=100.
             percent: (status.BatteryLifePercent <= 100).then_some(status.BatteryLifePercent),
             ac_connected: status.ACLineStatus == 1,
         }
     }
 
+    /// Collect a combined snapshot of CPU, RAM, battery, display bounds, and mounted disks.
     pub fn snapshot() -> SystemSnapshot {
         let (cpu_percent, cpu_logical_cores, ram_used_bytes, ram_total_bytes) =
             Self::cpu_and_memory();

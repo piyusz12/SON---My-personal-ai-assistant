@@ -101,6 +101,8 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ComboBox ItemsSource="{Binding AgentModes}" SelectedItem="{Binding SelectedAgentMode, Mode=TwoWay}"
+                                  Width="115" Margin="0,0,8,0" ToolTip="Agent task execution mode" AutomationProperties.Name="Select Agent Mode" />
                         <ComboBox ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel, Mode=TwoWay}"
                                   Width="165" Margin="0,0,8,0" ToolTip="Active conversation model" AutomationProperties.Name="Select Chat Model" />
                         <Button Command="{Binding StopGenerationCommand}"
@@ -156,8 +158,10 @@
                                             <Grid Margin="0,0,0,8">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                     <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
-                                                        <TextBlock Text="SON" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" />
+                                                        <TextBlock Text="{Binding Sender}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" />
                                                     </Border>
+                                                    <TextBlock Text="{Binding ProviderBadge}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding CostLabel}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding ActivityPhase}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding DurationLabel}" Style="{DynamicResource MetadataTextStyle}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding FormattedTime}" Style="{DynamicResource MetadataTextStyle}" VerticalAlignment="Center" />
@@ -229,6 +233,19 @@
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
 
+                                            <!-- Cloud Privacy Confirmation Card -->
+                                            <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,8,0,0"
+                                                    Visibility="{Binding RequiresCloudConfirmation, Converter={StaticResource BoolToVisibility}}">
+                                                <StackPanel>
+                                                    <TextBlock Text="Cloud Privacy Confirmation Required" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                                    <TextBlock Text="{Binding CloudConfirmationSummary}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                                    <Button Content="Confirm &amp; Send to Cloud Provider"
+                                                            Command="{Binding DataContext.ConfirmCloudSendCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" />
+                                                </StackPanel>
+                                            </Border>
+
                                             <!-- Turn Error Banner -->
                                             <Border Style="{DynamicResource ErrorBannerContainer}" Margin="0,8,0,0"
                                                     Visibility="{Binding Error, Converter={StaticResource NotNullToVisibility}}">
@@ -250,7 +267,7 @@
                                 BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" HorizontalAlignment="Center" Margin="0,0,0,12">
                             <Path Data="{StaticResource GeometryChat}" Width="20" Height="20" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
                         </Border>
-                        <TextBlock Text="SON Workspace Ready" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,4" />
+                        <TextBlock Text="Workspace Ready" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,4" />
                         <TextBlock Text="Local-first AI with persistent memory, tools, workflows, and Windows automation."
                                    Style="{DynamicResource SecondaryTextStyle}" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,18" />
                         <UniformGrid Columns="2">

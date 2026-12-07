@@ -1,3 +1,18 @@
+//! Fail-safe bounded diagnostic ring buffer, secret scrubbing, and rotating JSONL sink.
+//!
+//! Role in SON architecture:
+//! - Captures structured `DiagnosticRecord` events across `son-runtime`, `son-core`,
+//!   and `son-ipc` for live health inspection (`diagnostics` IPC action) and post-mortem
+//!   analysis (`logs/diagnostics_v45.jsonl`).
+//! - Defines `OperationErrorClass`, which drives retry vs. halt decisions in
+//!   `RuntimeSupervisor`, `CircuitBreakerRegistry`, and `ModelResourceManager`.
+//!
+//! Crucial invariants:
+//! - All recorded messages and correlation IDs pass through `scrub_sensitive_text`
+//!   before entering memory or disk.
+//! - Disk write errors never panic or block callers; failures flip `sink_healthy` to
+//!   `false` while keeping the in-memory ring buffer operational.
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -11,6 +26,7 @@ const MAX_DIAGNOSTIC_MESSAGE_CHARS: usize = 512;
 const DEFAULT_DIAGNOSTIC_CAPACITY: usize = 500;
 const DEFAULT_SLOW_OP_MS: f64 = 1000.0;
 
+/// Severity level attached to a `DiagnosticRecord`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticSeverity {
@@ -21,6 +37,7 @@ pub enum DiagnosticSeverity {
     Critical,
 }
 
+/// Canonical error taxonomy guiding bounded retries, circuit breakers, and user-action halts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationErrorClass {
@@ -51,6 +68,7 @@ impl OperationErrorClass {
         }
     }
 
+    /// True when automatic retries cannot fix the fault and user action is required.
     pub fn requires_user_action(self) -> bool {
         matches!(
             self,
@@ -62,6 +80,7 @@ impl OperationErrorClass {
     }
 }
 
+/// High-level diagnostic event category for filtering and counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DiagnosticCategory {
@@ -75,6 +94,7 @@ pub enum DiagnosticCategory {
     Lifecycle,
 }
 
+/// One structured diagnostic entry stored in the ring buffer and JSONL log.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiagnosticRecord {
     pub seq: u64,
@@ -95,6 +115,7 @@ pub struct DiagnosticRecord {
     pub message: String,
 }
 
+/// Point-in-time diagnostic counters and filtered recent records for IPC/UI inspection.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiagnosticsSnapshot {
     pub total_recorded: u64,
@@ -122,6 +143,7 @@ pub fn scrub_sensitive_text(raw: &str) -> String {
         return "[REDACTED_PRIVATE_KEY]".to_string();
     }
 
+    // Check prefixes/tokens for common API key formats and key=value / key:value secret pairs.
     let mut out = String::with_capacity(trimmed.len().min(MAX_DIAGNOSTIC_MESSAGE_CHARS));
     for (idx, word) in trimmed.split_whitespace().enumerate() {
         if idx > 0 {
@@ -266,6 +288,7 @@ impl DiagnosticBuffer {
         }
     }
 
+    /// Record a diagnostic event, auto-promoting slow `Operation` events to `SlowOperation` (`Warn`).
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &self,
@@ -286,6 +309,7 @@ impl DiagnosticBuffer {
         let result_s = result.into();
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
 
+        // Auto-promote slow normal operations so latency spikes surface in warnings/snapshots.
         if duration_ms >= self.slow_threshold_ms && category == DiagnosticCategory::Operation {
             category = DiagnosticCategory::SlowOperation;
         }
@@ -325,6 +349,7 @@ impl DiagnosticBuffer {
             message: scrub_sensitive_text(message.as_ref()),
         };
 
+        // Lock scope covers only in-memory ring-buffer mutation; file I/O runs after unlock.
         {
             let mut st = self.state.lock();
             if rec.category == DiagnosticCategory::Error
@@ -352,6 +377,7 @@ impl DiagnosticBuffer {
         *c
     }
 
+    // Best-effort append to `diagnostics_v45.jsonl` with simple 5 MiB single-backup rotation.
     fn try_append_log(&self, rec: &DiagnosticRecord) {
         let dir_opt = self.log_dir.lock().clone();
         let Some(dir) = dir_opt else {
@@ -378,6 +404,7 @@ impl DiagnosticBuffer {
         }
     }
 
+    /// Return up to `limit` newest-first records matching optional category/component filters.
     pub fn snapshot(
         &self,
         limit: usize,

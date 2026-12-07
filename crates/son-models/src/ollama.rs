@@ -1,3 +1,23 @@
+//! Resilient async Ollama REST client (`/api/chat`, `/api/embed`, `/api/tags`, `/api/show`).
+//!
+//! Role in SON architecture:
+//! - Executes local chat, NDJSON token streaming, vision probes, and batched embeddings
+//!   on behalf of `ModelResourceManager`, `SonOrchestrator` (`son-core`), `SonVision`,
+//!   and `WorkflowEngine`.
+//!
+//! Inputs/outputs:
+//! - Accepts `ChatRequest` / model + input slices and emits `ChatResponse`, `StreamChunk`,
+//!   `ModelMetadata`, `VisionProbeResult`, or `Vec<Vec<f32>>` embeddings.
+//!
+//! Crucial invariants:
+//! - `embed` deduplicates intra-batch duplicates AND coalesces concurrent cross-task
+//!   cache misses via `inflight_embeds` (`tokio::sync::watch`) with an RAII `InflightCleanup`
+//!   guard so canceled leaders never strand follower tasks.
+//! - Cache keys include `(model, revision, api_version, normalize, sha256(text))` so
+//!   model updates via `set_model_revision` never serve stale embeddings.
+//! - `post_json_with_retry` skips retry backoff on 4xx/OOM/not-found errors and on
+//!   immediate loopback connection-refused errors.
+
 use futures_util::StreamExt;
 use lru::LruCache;
 use parking_lot::Mutex;
@@ -19,6 +39,7 @@ const EMBED_CACHE_CAPACITY: usize = 1024;
 const MAX_CACHED_EMBED_TEXT_BYTES: usize = 256 * 1024;
 const EMBED_API_VERSION: &str = "api/embed/v1";
 
+/// Typed failures raised while communicating with the local Ollama server.
 #[derive(Debug, Error)]
 pub enum OllamaError {
     #[error("Ollama host unreachable: {0}")]
@@ -42,13 +63,39 @@ pub struct OllamaToolCall {
     pub function: OllamaToolFunction,
 }
 
+fn de_null_string<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_null_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Single message turn in an Ollama `/api/chat` conversation (supports optional images and tool calls).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
+    #[serde(default, deserialize_with = "de_null_string")]
     pub role: String,
+    #[serde(default, deserialize_with = "de_null_string")]
     pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "de_null_vec"
+    )]
     pub images: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "de_null_vec"
+    )]
     pub tool_calls: Vec<OllamaToolCall>,
 }
 
@@ -90,6 +137,7 @@ impl ChatMessage {
     }
 }
 
+/// Parameters for a single Ollama `/api/chat` or streaming invocation.
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
     pub model: String,
@@ -100,6 +148,7 @@ pub struct ChatRequest {
     pub think: Option<bool>,
 }
 
+/// Completed chat response including measured time-to-first-token (`ttft_ms`) and total latency.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatResponse {
     pub model: String,
@@ -108,6 +157,7 @@ pub struct ChatResponse {
     pub total_ms: f64,
 }
 
+/// Incremental token delta emitted over an `mpsc::Sender` during `chat_stream`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamChunk {
     pub token: String,
@@ -136,6 +186,7 @@ pub struct VisionProbeResult {
     pub rejected_models: Vec<RejectedModel>,
 }
 
+/// Counters tracking LRU hits, misses, evictions, and cross-task coalesced misses.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EmbedCacheStats {
     pub hits: u64,
@@ -209,6 +260,7 @@ impl OllamaClient {
         }
     }
 
+    /// Record a model revision identifier so future `embed` cache lookups isolate revisions.
     pub fn set_model_revision(&self, model: &str, revision: impl Into<String>) {
         self.model_revisions
             .lock()
@@ -229,6 +281,7 @@ impl OllamaClient {
         stats
     }
 
+    /// Cached `/api/tags` probe avoiding repeated HTTP pings within `HEALTH_CACHE_TTL_SECS`.
     pub async fn is_healthy(&self) -> bool {
         {
             let guard = self.health_cache.lock();
@@ -249,6 +302,7 @@ impl OllamaClient {
         ok
     }
 
+    /// Fetch installed model names from `/api/tags` and refresh both health and models caches.
     pub async fn list_models(&self) -> Result<Vec<String>, OllamaError> {
         let resp = self
             .http
@@ -295,6 +349,7 @@ impl OllamaClient {
                 }
             }
         }
+        // Short-circuit if a recent probe already proved Ollama unreachable within the TTL window.
         if let Some((ts, false)) = *self.health_cache.lock() {
             if ts.elapsed().as_secs_f64() < MODELS_CACHE_TTL_SECS {
                 return Err(OllamaError::Unreachable(
@@ -305,6 +360,7 @@ impl OllamaClient {
         self.list_models().await
     }
 
+    /// Query `/api/show` for architecture, capabilities, and context length metadata.
     pub async fn show_model(&self, model: &str) -> Result<ModelMetadata, OllamaError> {
         let resp = self
             .http
@@ -407,6 +463,7 @@ impl OllamaClient {
         })
     }
 
+    /// Compute embeddings with 3-tier deduplication: LRU cache hit, intra-batch dedup, and cross-task inflight coalescing.
     pub async fn embed(
         &self,
         model: &str,
@@ -431,6 +488,8 @@ impl OllamaClient {
         let mut leader_senders: Vec<Arc<InflightSender>> = Vec::new();
         let mut follower_waits: Vec<(Vec<usize>, InflightReceiver)> = Vec::new();
 
+        // Partition all requested inputs into cache hits, intra-batch duplicates,
+        // cross-task inflight followers, and new leader fetches under a brief lock.
         {
             let mut cache_state = self.embed_cache.lock();
             let mut inflight = self.inflight_embeds.lock();
@@ -448,8 +507,10 @@ impl OllamaClient {
                     cache_state.stats.hits += 1;
                     results[idx] = Some(vec_clone);
                 } else if let Some(&leader_idx) = unique_misses.get(&key) {
+                    // Coalesce duplicate input appearing earlier in the same `inputs` slice.
                     leader_slots[leader_idx].push(idx);
                 } else if let Some(tx) = inflight.get(&key) {
+                    // Coalesce with an identical miss already in flight from another async task.
                     cache_state.stats.inflight_coalesced += 1;
                     follower_waits.push((vec![idx], tx.subscribe()));
                 } else {
@@ -549,6 +610,23 @@ impl OllamaClient {
                 fetched.push(floats);
             }
 
+            if fetched.len() != guard.keys.len() {
+                let msg = format!(
+                    "Ollama returned {} embeddings for {} requested inputs",
+                    fetched.len(),
+                    guard.keys.len()
+                );
+                self.inflight_embeds
+                    .lock()
+                    .retain(|k, _| !guard.keys.contains(k));
+                for s in &guard.senders {
+                    let _ = s.send(Some(Err(msg.clone())));
+                }
+                guard.finished = true;
+                return Err(OllamaError::ApiError(502, msg));
+            }
+
+            // Populate LRU cache (bounded by text size) and wake all waiting followers/slots.
             {
                 let mut cache_state = self.embed_cache.lock();
                 let mut inflight = self.inflight_embeds.lock();
@@ -599,6 +677,7 @@ impl OllamaClient {
         Ok(results.into_iter().map(Option::unwrap_or_default).collect())
     }
 
+    /// Execute a non-streaming `/api/chat` call with bounded retry backoff.
     pub async fn chat(&self, req: &ChatRequest) -> Result<ChatResponse, OllamaError> {
         let start = Instant::now();
         let mut payload = json!({
@@ -619,12 +698,13 @@ impl OllamaClient {
 
         let body = self.post_json_with_retry("/api/chat", &payload).await?;
         let total_ms = start.elapsed().as_secs_f64() * 1000.0;
-        let msg: ChatMessage = serde_json::from_value(
-            body.get("message")
-                .cloned()
-                .unwrap_or_else(|| json!({"role": "assistant", "content": ""})),
-        )
-        .unwrap_or_else(|_| ChatMessage::assistant(""));
+        let raw_msg = body
+            .get("message")
+            .cloned()
+            .unwrap_or_else(|| json!({"role": "assistant", "content": ""}));
+        let msg: ChatMessage = serde_json::from_value(raw_msg).map_err(|e| {
+            OllamaError::ApiError(502, format!("Malformed chat message payload: {e}"))
+        })?;
 
         Ok(ChatResponse {
             model: req.model.clone(),
@@ -634,6 +714,7 @@ impl OllamaClient {
         })
     }
 
+    /// Stream NDJSON `/api/chat` chunks incrementally to `tx` while accumulating final response & tool calls.
     pub async fn chat_stream(
         &self,
         req: &ChatRequest,
@@ -678,6 +759,7 @@ impl OllamaClient {
         while let Some(chunk_res) = stream.next().await {
             let chunk = chunk_res?;
             buf.extend_from_slice(&chunk);
+            // Parse complete `\n`-delimited NDJSON lines accumulated across arbitrary TCP byte chunks.
             let mut cursor = 0usize;
             while let Some(rel_pos) = buf[cursor..].iter().position(|&b| b == b'\n') {
                 let end_pos = cursor + rel_pos;
@@ -760,6 +842,7 @@ impl OllamaClient {
                 Ok(resp) => {
                     let code = resp.status().as_u16();
                     let txt = resp.text().await.unwrap_or_default();
+                    // Fail fast on 4xx/OOM/missing-model errors rather than wasting retry backoff.
                     let non_retryable = code < 500
                         || txt.contains("unknown model architecture")
                         || txt.contains("out of memory")
@@ -827,5 +910,14 @@ mod tests {
             .embed("nomic", &["uncached".to_string()])
             .await
             .is_err());
+    }
+
+    #[test]
+    fn deserializes_null_content_and_tool_calls_in_chat_message() {
+        let json_str = r#"{"role":"assistant","content":null,"tool_calls":null}"#;
+        let msg: ChatMessage = serde_json::from_str(json_str).unwrap();
+        assert_eq!(msg.role, "assistant");
+        assert!(msg.content.is_empty());
+        assert!(msg.tool_calls.is_empty());
     }
 }

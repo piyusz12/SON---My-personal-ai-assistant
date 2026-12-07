@@ -891,5 +891,122 @@ namespace SON.Desktop.Tests
             Assert.Contains("Unauthorized", chatRes.Error);
             await serverTask;
         }
+
+        [Fact]
+        public async Task Test31_DebugRegressionChecks_Bindings_ConversationSwitch_And_Dtos()
+        {
+            // 1. ChatMessage raises HasTools when ToolResults updates
+            var msg = new ChatMessage { IsUser = false, Text = "Checking" };
+            bool hasToolsNotified = false;
+            msg.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(ChatMessage.HasTools)) hasToolsNotified = true;
+            };
+            msg.ToolResults = new List<ToolResultItem> { new() { ToolName = "open_website", Success = true, Output = "{}" } };
+            Assert.True(hasToolsNotified);
+            Assert.True(msg.HasTools);
+
+            // 2. ChatViewModel switches visible Messages when TwoWay ActiveConversation changes
+            var ipc = new MockIpcClient();
+            var chat = new ChatViewModel(ipc, null, null, Path.Combine(_tempRoot, "conv_switch.json"));
+            chat.NewConversation();
+            var second = chat.ActiveConversation!;
+            second.Messages.Add(new ChatMessage { IsUser = true, Text = "Thread Two Prompt" });
+            chat.SelectConversation(chat.Conversations.Last());
+            Assert.DoesNotContain(chat.Messages, m => m.Text == "Thread Two Prompt");
+            chat.ActiveConversation = second;
+            Assert.Contains(chat.Messages, m => m.Text == "Thread Two Prompt");
+
+            // 3. Pending approval casing matches Rust snake_case "pending_approval" without failing
+            var pendingIpc = new PendingApprovalMockIpc();
+            var chatPending = new ChatViewModel(pendingIpc, null, null, Path.Combine(_tempRoot, "conv_pending.json"));
+            chatPending.InputText = "delete something risky";
+            await chatPending.SendMessageCommand.ExecuteAsync(null);
+            var reply = chatPending.Messages.Last();
+            Assert.Equal("Waiting for approval", reply.ActivityPhase);
+            Assert.Null(reply.Error);
+
+            // 4. Rust DTO fields deserialize cleanly into AppCapabilityDto, WindowUiElementDto, PageObservationDto
+            var app = System.Text.Json.JsonSerializer.Deserialize<AppCapabilityDto>(
+                "{\"app_key\":\"vscode\",\"display_name\":\"VS Code\",\"installed\":true,\"primary_adapter\":\"uia_native\"}");
+            Assert.NotNull(app);
+            Assert.Equal("vscode", app!.AppId);
+            Assert.Equal("uia_native", app.RecommendedAdapter);
+
+            var elem = System.Text.Json.JsonSerializer.Deserialize<WindowUiElementDto>(
+                "{\"name\":\"Save\",\"control_type_id\":50000,\"class_name\":\"Button\",\"automation_id\":\"btnSave\"}");
+            Assert.NotNull(elem);
+            Assert.Equal("Button", elem!.ControlType);
+
+            var obs = new PageObservationDto { PromptInjectionDetected = true, CaptchaOrMfaDetected = null };
+            Assert.True(obs.HasSafetyWarning);
+
+            // 5. NotificationCenterService prunes resolved approvals
+            var notif = new NotificationCenterService();
+            notif.Push("approval_a1", "Approval", "Warning", "Approve tool", "args", true, NavigationPage.Security, "a1");
+            Assert.Equal(1, notif.PendingApprovalCount);
+            notif.ReconcileActiveApprovals(Array.Empty<string>());
+            Assert.Equal(0, notif.PendingApprovalCount);
+            Assert.Empty(notif.Notifications);
+        }
+
+        [Fact]
+        public async Task Test32_V47PythonExtensions_StatusStartStopInspectErrorsAndOfflineState()
+        {
+            var mock = new MockIpcClient();
+            var vm = new ModelsViewModel(mock);
+
+            // Scenario 42 & 43: Runtime status and worker availability display
+            await vm.RefreshAsync();
+            Assert.True(vm.PythonRuntimeAvailable);
+            Assert.Contains("3.14.3", vm.PythonVersionText);
+            Assert.Equal(2, vm.PythonWorkers.Count);
+
+            // Scenario 44: Start and Stop controls over IPC
+            await vm.StartPythonWorkerCommand.ExecuteAsync(vm.PythonWorkers[0]);
+            Assert.Contains("ready", vm.PythonWorkers[0].State);
+            await vm.StopPythonWorkerCommand.ExecuteAsync(vm.PythonWorkers[0]);
+            Assert.Contains("stopped", vm.PythonWorkers[0].State);
+
+            // Scenario 47: Worker inspection & environment check display
+            await vm.InspectPythonWorkerCommand.ExecuteAsync(vm.PythonWorkers[1]);
+            Assert.True(vm.IsWorkerDetailOpen);
+            Assert.Contains("ai_ml_worker", vm.SelectedWorkerDetailTitle);
+            await vm.CheckPythonEnvironmentCommand.ExecuteAsync(null);
+            Assert.Contains("pypdf", vm.PythonEnvSummaryText);
+
+            // Scenario 45: Error presentation surfaced cleanly in worker diagnostics
+            mock.MockPythonWorkerError = "Missing dependency or crash";
+            await vm.StartPythonWorkerCommand.ExecuteAsync(vm.PythonWorkers[0]);
+            Assert.Contains("Missing dependency", vm.PythonDiagnosticsText);
+            mock.MockPythonWorkerError = null;
+
+            // Scenario 46: Backend unavailable state degrades cleanly without throwing
+            mock.IsConnected = false;
+            await vm.RefreshAsync();
+            Assert.False(vm.PythonRuntimeAvailable);
+            Assert.Equal("Backend Offline", vm.PythonRuntimeBadge);
+
+            // Live WPF visual tree smoke test for updated ModelsView with Python section
+            RunOnSta(() =>
+            {
+                var view = new ModelsView { DataContext = vm };
+                view.Measure(new Size(1100, 900));
+                view.Arrange(new Rect(0, 0, 1100, 900));
+                view.UpdateLayout();
+            });
+        }
+
+        private sealed class PendingApprovalMockIpc : MockIpcClient
+        {
+            public override Task<ChatResult?> SendChatAsync(string prompt, string? conversationId = null, CancellationToken cancellationToken = default)
+                => Task.FromResult<ChatResult?>(new ChatResult
+                {
+                    Status = "pending_approval",
+                    Response = "Action `delete_path` requires your explicit approval (approval_id=appr_99).",
+                    Error = null,
+                    DurationMs = 5
+                });
+        }
     }
 }

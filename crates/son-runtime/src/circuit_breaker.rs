@@ -1,9 +1,27 @@
+//! Bounded per-component circuit breakers and idempotency-aware retry safety classifier.
+//!
+//! Role in SON architecture:
+//! - Protects `ollama`, `mcp`, `browser`, `vision_model`, and `optional_services` from
+//!   cascading retry storms when a local dependency is unavailable or failing.
+//! - Provides `classify_operation_safety` so callers never automatically retry
+//!   non-idempotent side-effecting operations or user-action errors.
+//!
+//! State machine (`CircuitState`):
+//! - `Closed` -> `Open` once `consecutive_failures >= failure_threshold` (or immediately on
+//!   a `HalfOpen` probe failure or `requires_user_action` fault).
+//! - `Open` -> `HalfOpen` after `cooldown_ms` elapses, allowing up to `half_open_max_probes`.
+//! - `HalfOpen` -> `Closed` on `record_success`.
+//!
+//! Crucial invariants:
+//! - Error reasons are scrubbed via `son_telemetry::scrub_sensitive_text` before storage.
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use son_telemetry::OperationErrorClass;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Three-state circuit breaker lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CircuitState {
@@ -12,6 +30,7 @@ pub enum CircuitState {
     HalfOpen,
 }
 
+/// Retry eligibility verdict combining `OperationErrorClass` with operation idempotency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RetrySafety {
@@ -50,6 +69,7 @@ pub fn classify_operation_safety(
     }
 }
 
+/// Threshold and cooldown settings for one component's circuit breaker.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CircuitBreakerConfig {
     pub failure_threshold: u32,
@@ -67,6 +87,7 @@ impl Default for CircuitBreakerConfig {
     }
 }
 
+/// Observable point-in-time state for a single component's circuit breaker.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CircuitBreakerSnapshot {
     pub component: String,
@@ -210,6 +231,7 @@ impl CircuitBreakerRegistry {
             CircuitState::Open => {
                 let elapsed = entry.opened_at.map_or(Duration::ZERO, |t| t.elapsed());
                 if elapsed >= Duration::from_millis(entry.config.cooldown_ms) {
+                    // Cooldown expired: allow this caller as the first HalfOpen probe.
                     entry.state = CircuitState::HalfOpen;
                     entry.half_open_probes = 1;
                     entry.last_transition_epoch = now_epoch_secs();
@@ -238,6 +260,7 @@ impl CircuitBreakerRegistry {
         }
     }
 
+    /// Record a successful call, resetting failure counters and closing the circuit.
     pub fn record_success(&self, component: &str) -> CircuitBreakerSnapshot {
         let mut map = self.breakers.lock();
         let entry = map
@@ -255,6 +278,7 @@ impl CircuitBreakerRegistry {
         entry.snapshot(component)
     }
 
+    /// Record a failure, tripping the breaker `Open` on threshold, `HalfOpen` failure, or user-action errors.
     pub fn record_failure(
         &self,
         component: &str,
@@ -285,6 +309,7 @@ impl CircuitBreakerRegistry {
         entry.snapshot(component)
     }
 
+    /// Immediately trip a component's circuit breaker `Open` (e.g. when supervisor exhausts retries).
     pub fn force_open(&self, component: &str, reason: impl Into<String>) -> CircuitBreakerSnapshot {
         let mut map = self.breakers.lock();
         let entry = map

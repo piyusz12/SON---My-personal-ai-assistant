@@ -1,3 +1,12 @@
+//! IPC sub-dispatcher for `workflow.*` durable workflow actions.
+//!
+//! Role in SON: Invoked by `ProtocolDispatcher::route_action` to create, plan, list,
+//! inspect, approve/reject, pause/resume, cancel, retry, and stream events for `orch.workflow`.
+//! Invariants:
+//! - Enforces `CURRENT_PLAN_SCHEMA_VERSION`, `MAX_OBJECTIVE_BYTES` (16 KiB), and `MAX_ID_LEN` (128).
+//! - Authorizes actors through `orch.identity` + `orch.policy` for state-mutating operations.
+//! - Supports optional `auto_plan` / `auto_execute` / `wait` orchestration flags.
+
 use serde_json::{json, Value};
 use son_core::SonOrchestrator;
 use son_workflow::{compute_progress, WorkflowPlan, WorkflowState, CURRENT_PLAN_SCHEMA_VERSION};
@@ -6,12 +15,14 @@ use std::sync::Arc;
 const MAX_OBJECTIVE_BYTES: usize = 16_384;
 const MAX_ID_LEN: usize = 128;
 
+/// Dispatches `workflow.*` IPC actions to `orch.workflow`.
 pub async fn dispatch_workflow_action(
     orch: &Arc<SonOrchestrator>,
     action: &str,
     payload: &Value,
     request_id: &str,
 ) -> Result<Value, String> {
+    // Reject mismatched workflow schema versions before parsing action-specific fields.
     if let Some(ver) = payload.get("schema_version").and_then(|v| v.as_str()) {
         if ver != CURRENT_PLAN_SCHEMA_VERSION {
             return Err(format!(
@@ -55,6 +66,7 @@ pub async fn dispatch_workflow_action(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
 
+            // Optionally chain planning and execution in one IPC call when auto_plan/auto_execute are set.
             if auto_plan {
                 let preferred_model = str_field(payload, "preferred_model");
                 let detail = orch
@@ -357,6 +369,7 @@ pub async fn dispatch_workflow_action(
     }
 }
 
+/// Formats a `WorkflowDetail` into the standard versioned workflow IPC response object.
 fn detail_payload(status: &str, detail: &son_workflow::WorkflowDetail, request_id: &str) -> Value {
     json!({
         "status": status,
@@ -374,6 +387,7 @@ fn str_field<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
     val.get(key).and_then(|v| v.as_str())
 }
 
+/// Extracts and length-checks a required workflow/step/approval ID from `val`.
 fn required_id<'a>(val: &'a Value, key: &str) -> Result<&'a str, String> {
     let raw = str_field(val, key)
         .map(str::trim)
@@ -385,6 +399,7 @@ fn required_id<'a>(val: &'a Value, key: &str) -> Result<&'a str, String> {
     Ok(raw)
 }
 
+/// Resolves the canonical actor ID and enforces policy authorization for workflow mutations.
 fn resolve_authorized_actor(orch: &SonOrchestrator, payload: &Value) -> Result<String, String> {
     let raw = str_field(payload, "decision_by")
         .or_else(|| str_field(payload, "actor"))
@@ -402,6 +417,7 @@ fn resolve_authorized_actor(orch: &SonOrchestrator, payload: &Value) -> Result<S
     Ok(canon)
 }
 
+/// Attaches to an existing session ID or creates a new desktop session when none is provided.
 fn resolve_or_create_session(
     orch: &SonOrchestrator,
     user_id: &str,

@@ -1,4 +1,11 @@
 // SON.Desktop/ViewModels/AutomationViewModel.cs — SON V4.2 Centralized Background Automation Center
+//
+// Architectural role in SON.Desktop:
+//   - Manages persistent scheduled and event-triggered routines (`routine.list/create/update/delete/duplicate/run_now`),
+//     global safety controls (`automation.pause_all/resume_all/stop_active`), routine approval queues,
+//     notification/quiet-hours preferences, and Windows login startup / tray persistence toggles.
+//   - Uses fingerprint strings (`_lastRoutinesFingerprint`, `_lastApprovalsFingerprint`, `_lastNotificationsFingerprint`)
+//     during 3s polling so WPF ListBox/Selection state is not reset unnecessarily when data is unchanged.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -13,6 +20,10 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for the Background Automation Center covering routine CRUD, trigger editors,
+    /// run/event history, pending routine approvals, and global scheduler safety switches.
+    /// </summary>
     public partial class AutomationViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -23,6 +34,7 @@ namespace SON.Desktop.ViewModels
         private string _lastRoutinesFingerprint = string.Empty;
         private string _lastApprovalsFingerprint = string.Empty;
         private string _lastNotificationsFingerprint = string.Empty;
+        private bool _preferencesLoadedOnce;
 
         [ObservableProperty] private BackgroundRoutineDto? selectedRoutine;
         [ObservableProperty] private bool isBusy = false;
@@ -128,12 +140,14 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Loads automation center status and begins 3s background polling.</summary>
         public override void OnNavigatedTo()
         {
             _ = RefreshCenterAsync();
             StartPolling();
         }
 
+        /// <summary>Stops automation polling when navigating away from the page.</summary>
         public override void OnNavigatedFrom()
         {
             _pollCts?.Cancel();
@@ -183,6 +197,10 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>
+        /// Fetches scheduler status, routines, and recent runs concurrently, updating observable collections
+        /// only when their content fingerprints change to preserve list selection and scroll position.
+        /// </summary>
         [RelayCommand]
         public async Task RefreshCenterAsync(CancellationToken ct = default)
         {
@@ -197,9 +215,16 @@ namespace SON.Desktop.ViewModels
                 return;
             }
 
-            var statusResp = await _ipcClient.GetAutomationCenterStatusAsync(ct);
-            var routines = await _ipcClient.ListBackgroundRoutinesAsync(ct);
-            var allRuns = await _ipcClient.GetRoutineRunsAsync(null, 50, ct);
+            var statusTask = _ipcClient.GetAutomationCenterStatusAsync(ct);
+            var routinesTask = _ipcClient.ListBackgroundRoutinesAsync(ct);
+            var allRunsTask = _ipcClient.GetRoutineRunsAsync(null, 50, ct);
+            await Task.WhenAll(statusTask, routinesTask, allRunsTask);
+            var statusResp = statusTask.Result;
+            var routines = routinesTask.Result;
+            var allRuns = allRunsTask.Result;
+
+            bool selectionChanged = false;
+            string? selectedId = null;
 
             RunOnUi(() =>
             {
@@ -233,14 +258,18 @@ namespace SON.Desktop.ViewModels
                         foreach (var n in statusResp.Notifications) Notifications.Add(n);
                     }
 
-                    var p = statusResp.NotificationPreferences;
-                    NotifyApprovals = p.NotifyApprovals;
-                    NotifyFailures = p.NotifyFailures;
-                    NotifyCompletions = p.NotifyCompletions;
-                    QuietHoursEnabled = p.QuietHoursEnabled;
-                    QuietStartHour = p.QuietStartHour;
-                    QuietEndHour = p.QuietEndHour;
-                    HideSensitiveOnLockScreen = p.HideSensitiveContentOnLockScreen;
+                    if (!_preferencesLoadedOnce)
+                    {
+                        _preferencesLoadedOnce = true;
+                        var p = statusResp.NotificationPreferences;
+                        NotifyApprovals = p.NotifyApprovals;
+                        NotifyFailures = p.NotifyFailures;
+                        NotifyCompletions = p.NotifyCompletions;
+                        QuietHoursEnabled = p.QuietHoursEnabled;
+                        QuietStartHour = p.QuietStartHour;
+                        QuietEndHour = p.QuietEndHour;
+                        HideSensitiveOnLockScreen = p.HideSensitiveContentOnLockScreen;
+                    }
                 }
 
                 string? prevId = SelectedRoutine?.RoutineId;
@@ -261,14 +290,17 @@ namespace SON.Desktop.ViewModels
                     foreach (var run in approvalRuns) PendingApprovals.Add(run);
                 }
 
-                SelectedRoutine = !string.IsNullOrEmpty(prevId)
+                var nextSelection = !string.IsNullOrEmpty(prevId)
                     ? Routines.FirstOrDefault(r => r.RoutineId == prevId) ?? Routines.FirstOrDefault()
                     : Routines.FirstOrDefault();
+                selectionChanged = !ReferenceEquals(SelectedRoutine, nextSelection);
+                SelectedRoutine = nextSelection;
+                selectedId = SelectedRoutine?.RoutineId;
             });
 
-            if (SelectedRoutine != null)
+            if (!selectionChanged && !string.IsNullOrEmpty(selectedId))
             {
-                await LoadSelectedRoutineHistoryAsync(SelectedRoutine.RoutineId, ct);
+                await LoadSelectedRoutineHistoryAsync(selectedId, ct);
             }
         }
 
@@ -318,6 +350,44 @@ namespace SON.Desktop.ViewModels
             NewObjectiveTemplate = SelectedRoutine.ObjectivePreview;
             NewTimezone = SelectedRoutine.Timezone;
             NewAutonomyProfile = SelectedRoutine.AutonomyProfile;
+            NewMonitorDir = SelectedRoutine.AllowedRoots.FirstOrDefault() ?? SonPaths.DataRoot;
+
+            if (SelectedRoutine.MissedRunPolicy.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                SelectedRoutine.MissedRunPolicy.TryGetProperty("policy", out var mp))
+            {
+                NewMissedRunPolicy = mp.GetString() ?? "skip";
+            }
+            if (SelectedRoutine.OverlapPolicy.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                SelectedRoutine.OverlapPolicy.TryGetProperty("policy", out var op))
+            {
+                NewOverlapPolicy = op.GetString() ?? "skip";
+            }
+            if (SelectedRoutine.Trigger.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                SelectedRoutine.Trigger.TryGetProperty("type", out var tp))
+            {
+                NewTriggerType = (tp.GetString() ?? "manual") switch
+                {
+                    "calendar" => "CalendarDaily",
+                    "interval" => "Interval",
+                    "one_time" => "OneTime",
+                    "filesystem" => "Filesystem",
+                    "process_exit" => "ProcessExit",
+                    "condition" => "Condition",
+                    _ => "Manual"
+                };
+                if (SelectedRoutine.Trigger.TryGetProperty("time_hhmm", out var hhmm) && !string.IsNullOrWhiteSpace(hhmm.GetString()))
+                {
+                    NewDailyTime = hhmm.GetString()!;
+                }
+                if (SelectedRoutine.Trigger.TryGetProperty("every_minutes", out var mins) && mins.TryGetInt32(out int mVal))
+                {
+                    NewIntervalMinutes = mVal;
+                }
+                if (SelectedRoutine.Trigger.TryGetProperty("process_name", out var proc) && !string.IsNullOrWhiteSpace(proc.GetString()))
+                {
+                    NewProcessFilter = proc.GetString()!;
+                }
+            }
             IsAddDialogOpen = true;
         }
 
@@ -327,6 +397,7 @@ namespace SON.Desktop.ViewModels
             IsAddDialogOpen = false;
         }
 
+        /// <summary>Creates a new routine or patches an existing routine from the editor dialog fields.</summary>
         [RelayCommand]
         public async Task SaveRoutineAsync()
         {
@@ -421,6 +492,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Builds the JSON-serializable trigger object matching the selected <see cref="NewTriggerType"/>.</summary>
         private object BuildTriggerPayload()
         {
             int hour = 8;
@@ -511,6 +583,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Prompts for confirmation and deletes the currently selected background routine.</summary>
         [RelayCommand]
         public async Task DeleteSelectedRoutineAsync()
         {

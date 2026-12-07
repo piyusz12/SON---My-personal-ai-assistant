@@ -1,3 +1,19 @@
+//! Workflow-scoped cryptographic approval binding and RBAC ticket minting.
+//!
+//! # Role in SON
+//! Bridges durable workflow approval records in `son_workflows.db` with `son-security`'s
+//! runtime `ApprovalManager` and `IdentityManager` so high-risk workflow steps still execute
+//! strictly through `SecurityPolicyEngine` and `ExecutionRouter` with zero privilege bypass.
+//!
+//! # Security Invariants
+//! - Each `WorkflowSecurityCoordinator` generates an ephemeral 256-bit `hmac_key` and unique
+//!   `boot_id` per backend process. Approvals from a prior boot cannot verify and are expired on
+//!   startup recovery.
+//! - `sign_binding` binds `(approval_id, workflow_id, step_id, tool_name, args_hash, user_id,
+//!   session_id, expires_at)` using HMAC-SHA256 and verifies in constant time via `subtle`.
+//! - Consumed, denied, expired, or argument-tampered approvals are rejected before minting a
+//!   single-use `ApprovalManager` execution ticket.
+
 use crate::error::WorkflowError;
 use crate::model::{now_epoch_secs, now_iso, WorkflowApprovalRecord, WorkflowStepRecord};
 use hmac::{Hmac, KeyInit, Mac};
@@ -68,6 +84,7 @@ impl WorkflowSecurityCoordinator {
         &self.boot_id
     }
 
+    /// Compute the HMAC-SHA256 hex digest binding an approval to its exact workflow, step, tool, arguments, actor, and expiry.
     #[allow(clippy::too_many_arguments)]
     pub fn sign_binding(
         &self,
@@ -90,6 +107,7 @@ impl WorkflowSecurityCoordinator {
         hex_lower(&mac.finalize().into_bytes())
     }
 
+    /// Create and audit-log a new `PENDING` workflow approval record bound to the current `boot_id`.
     pub fn issue_approval_record(
         &self,
         workflow_id: &str,
@@ -155,6 +173,7 @@ impl WorkflowSecurityCoordinator {
         }
     }
 
+    /// Verify boot lifetime, status, TTL expiry, identity/step binding, argument hash, and constant-time HMAC tag.
     pub fn verify_approval_binding(
         &self,
         record: &WorkflowApprovalRecord,

@@ -1,3 +1,19 @@
+//! Adaptive Resource Governor regulating concurrency, batching, polling, and model loads.
+//!
+//! Role in SON architecture:
+//! - Evaluates live CPU, RAM, VRAM, battery/AC state, and active workload counters
+//!   against `PerformancePolicyConfig` (`son-config`) to compute `EffectiveRuntimeLimits`.
+//! - Consumed by `ModelResourceManager` (`son-models`), `SonOrchestrator` (`son-core`),
+//!   and `AutomationEngine` (`son-automation`) to shed background work under pressure
+//!   and gate idle-time maintenance (WAL checkpoints, screenshot pruning).
+//!
+//! Crucial invariants:
+//! - In `RuntimeMode::Auto`, running on battery power switches `effective_mode` to
+//!   `BatterySaver` when `battery_aware_execution` is enabled.
+//! - Pressure throttling (`Elevated` -> `High` -> `Critical`) always overrides mode
+//!   settings downward, disabling non-essential heavy model loads and new browser
+//!   sessions at `Critical`.
+
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use son_config::{PerformancePolicyConfig, RuntimeMode};
@@ -175,6 +191,7 @@ impl AdaptiveResourceGovernor {
         self.active_model_residency.store(count, Ordering::Relaxed);
     }
 
+    /// Update live telemetry counters, preserving atomic workload gauges tracked separately.
     pub fn update_telemetry(&self, mut sample: ResourceTelemetrySample) -> EffectiveRuntimeLimits {
         sample.active_workflows = self.active_workflows.load(Ordering::Relaxed);
         sample.active_inference = self.active_inference.load(Ordering::Relaxed);
@@ -195,6 +212,7 @@ impl AdaptiveResourceGovernor {
         s
     }
 
+    /// Classify current hardware/queue saturation into `Normal`, `Elevated`, `High`, or `Critical`.
     pub fn classify_pressure(&self, sample: &ResourceTelemetrySample) -> ResourcePressureState {
         let pol = self.policy.read();
         let t = &pol.resource_pressure_thresholds;
@@ -223,12 +241,14 @@ impl AdaptiveResourceGovernor {
         }
     }
 
+    /// Resolve effective runtime mode, pressure state, concurrency ceilings, and idle eligibility.
     pub fn evaluate_current(&self) -> EffectiveRuntimeLimits {
         let sample = self.latest_sample();
         let pol = self.policy.read().clone();
         let pressure = self.classify_pressure(&sample);
         let idle_secs = self.idle_seconds();
 
+        // Step 1: resolve Auto mode from AC/battery state and current pressure.
         let effective_mode = match pol.runtime_mode {
             RuntimeMode::Auto => {
                 let low_battery = sample.battery_present
@@ -261,6 +281,7 @@ impl AdaptiveResourceGovernor {
         let mut allow_heavy_models = true;
         let mut allow_browsers = true;
 
+        // Step 2: compute baseline limits from the resolved runtime mode.
         match effective_mode {
             RuntimeMode::Performance => {
                 if pressure == ResourcePressureState::Normal {
@@ -325,6 +346,8 @@ impl AdaptiveResourceGovernor {
             }
         }
 
+        // Idle maintenance runs only when user has been inactive past threshold, no foreground
+        // workflows/inference are active, and hardware pressure is below High.
         let idle_maintenance_eligible = pol.idle_maintenance_policy.checkpoint_wal_on_idle
             && idle_secs >= pol.idle_maintenance_policy.idle_threshold_secs
             && sample.active_workflows == 0

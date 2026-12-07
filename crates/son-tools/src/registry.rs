@@ -1,3 +1,15 @@
+//! Defensive tool catalog, schema validator, and async handler dispatcher (`DefensiveToolRegistry`).
+//!
+//! Role in SON: Central source of truth for all built-in, skill-manifest, and MCP tools.
+//! Queried by `HostAgent` (`to_ollama_tools_arc`) to advertise schemas to the LLM and invoked
+//! by `ActionExecutor` (`dispatch`) after `SecurityPolicyEngine` authorization.
+//! Invariants:
+//! - Every `register` / `unregister` bumps an atomic `generation` counter so `ollama_schema_cache`
+//!   rebuilds tool schemas only when the catalog actually changes.
+//! - `validate_arguments` rejects non-object payloads, missing required keys, type mismatches,
+//!   and out-of-enum values before any handler runs.
+//! - `load_skill_manifests` preserves existing runtime handlers if manifests load after bootstrap.
+
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -15,6 +27,7 @@ pub type BoxToolFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Value, ToolRegistryError>> + Send + 'a>>;
 pub type ToolHandler = Arc<dyn Fn(Value) -> BoxToolFuture<'static> + Send + Sync>;
 
+/// Errors returned during tool lookup, argument validation, manifest loading, or handler execution.
 #[derive(Debug, Error)]
 pub enum ToolRegistryError {
     #[error("Security Error: tool '{0}' is not registered in DefensiveToolRegistry.")]
@@ -33,6 +46,7 @@ pub enum ToolRegistryError {
     ManifestError(String),
 }
 
+/// Logical capability group used for UI filtering and skill organization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCategory {
@@ -53,6 +67,7 @@ pub enum ToolCategory {
     General,
 }
 
+/// JSON Schema subset describing a single tool input parameter.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolParameterSpec {
     #[serde(rename = "type")]
@@ -67,6 +82,7 @@ pub struct ToolParameterSpec {
     pub items: Option<Value>,
 }
 
+/// Complete metadata, risk classification, and schema definition for a registered tool.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolDefinition {
     pub name: String,
@@ -84,6 +100,7 @@ pub struct ToolDefinition {
 }
 
 impl ToolDefinition {
+    /// Serializes this tool definition into the Ollama/OpenAI `function` JSON tool schema.
     pub fn to_ollama_schema(&self) -> Value {
         let mut properties = serde_json::Map::new();
         for (name, spec) in &self.parameters {
@@ -116,6 +133,7 @@ impl ToolDefinition {
         })
     }
 
+    /// Validates that `args` is a JSON object satisfying all `required`, type, and `enum` constraints.
     pub fn validate_arguments(&self, args: &Value) -> Result<Value, ToolRegistryError> {
         let obj = match args {
             Value::Null => serde_json::Map::new(),
@@ -180,6 +198,7 @@ fn matches_json_type(val: &Value, expected: &str) -> bool {
     }
 }
 
+/// Deserialized tool entry from a `skills/<name>/manifest.json` file.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillManifestTool {
     pub name: String,
@@ -210,6 +229,7 @@ fn default_timeout() -> f64 {
     15.0
 }
 
+/// Deserialized workspace skill bundle loaded from `skills/<name>/manifest.json`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SkillManifest {
     pub name: String,
@@ -251,6 +271,7 @@ impl DefensiveToolRegistry {
         Self::default()
     }
 
+    /// Registers or replaces a tool definition and optional async handler, bumping `generation`.
     pub fn register(&self, definition: ToolDefinition, handler: Option<ToolHandler>) {
         self.tools.insert(
             definition.name.clone(),
@@ -270,6 +291,19 @@ impl DefensiveToolRegistry {
         removed
     }
 
+    /// Toggles `definition.enabled` in-place while preserving bound async handlers and bumping `generation`.
+    pub fn set_enabled(&self, name: &str, enabled: bool) -> bool {
+        if let Some(mut entry) = self.tools.get_mut(name) {
+            if entry.definition.enabled != enabled {
+                entry.definition.enabled = enabled;
+                self.generation.fetch_add(1, Ordering::Release);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Removes all dynamic `mcp.*` tools belonging to `server_name` and bumps `generation`.
     pub fn unregister_mcp_server(&self, server_name: &str) -> usize {
         let keys: Vec<String> = self
             .tools
@@ -304,8 +338,10 @@ impl DefensiveToolRegistry {
         self.to_ollama_tools_arc().as_ref().clone()
     }
 
+    /// Returns the cached `Arc<Vec<Value>>` of enabled Ollama tool schemas, rebuilding on `generation` change.
     pub fn to_ollama_tools_arc(&self) -> Arc<Vec<Value>> {
         let gen = self.generation.load(Ordering::Acquire);
+        // Fast path: return cached schema slice without cloning when generation matches.
         if gen > 0 {
             if let Ok(guard) = self.ollama_schema_cache.read() {
                 if guard.0 == gen {
@@ -326,6 +362,7 @@ impl DefensiveToolRegistry {
         built
     }
 
+    /// Scans `skills_dir/*/manifest.json` and registers declared tools while keeping bound handlers.
     pub fn load_skill_manifests(&self, skills_dir: &Path) -> Result<usize, ToolRegistryError> {
         if !skills_dir.exists() {
             return Ok(0);
@@ -387,6 +424,7 @@ impl DefensiveToolRegistry {
         list
     }
 
+    /// Looks up `name`, checks `enabled`, validates arguments, and invokes the bound async handler.
     pub async fn dispatch(&self, name: &str, args: Value) -> Result<Value, ToolRegistryError> {
         let entry = self
             .tools

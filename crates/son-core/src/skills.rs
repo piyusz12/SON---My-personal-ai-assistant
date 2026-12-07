@@ -1,0 +1,334 @@
+//! Profile-scoped declarative & Python-worker Skill discovery, validation, and toggle lifecycle (`Phase 7`).
+//!
+//! Skills customize workflows, prompt guidance, or sandboxed Python worker actions while
+//! strictly obeying `SecurityPolicyEngine` risk tiers and approval gates.
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillKind {
+    DeclarativePrompt,
+    PythonWorker,
+    ToolBundle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct V5SkillRecord {
+    pub skill_id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: SkillKind,
+    pub source_scope: String,
+    pub path: String,
+    pub enabled: bool,
+    pub triggers: Vec<String>,
+    pub permissions: Vec<String>,
+    pub instructions: String,
+    pub worker_id: Option<String>,
+}
+
+impl Default for V5SkillRecord {
+    fn default() -> Self {
+        Self {
+            skill_id: String::new(),
+            name: String::new(),
+            description: String::new(),
+            kind: SkillKind::DeclarativePrompt,
+            source_scope: "profile".to_string(),
+            path: String::new(),
+            enabled: true,
+            triggers: Vec::new(),
+            permissions: Vec::new(),
+            instructions: String::new(),
+            worker_id: None,
+        }
+    }
+}
+
+/// Manages skill discovery, validation, enable/disable persistence, and trigger matching per user profile.
+#[derive(Debug)]
+pub struct SkillsManager {
+    profile_skills_dir: PathBuf,
+    workspace_skills_dir: PathBuf,
+    state_path: PathBuf,
+    disabled_ids: Mutex<BTreeSet<String>>,
+}
+
+impl SkillsManager {
+    pub fn open(profile_root: &Path, workspace_skills_dir: &Path) -> Self {
+        let profile_skills_dir = profile_root.join("skills");
+        let _ = fs::create_dir_all(&profile_skills_dir);
+        let state_path = profile_skills_dir.join("disabled_skills.json");
+        let disabled: BTreeSet<String> = if state_path.is_file() {
+            fs::read_to_string(&state_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<BTreeSet<String>>(&s).ok())
+                .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
+        Self {
+            profile_skills_dir,
+            workspace_skills_dir: workspace_skills_dir.to_path_buf(),
+            state_path,
+            disabled_ids: Mutex::new(disabled),
+        }
+    }
+
+    pub fn list_skills(&self) -> Vec<V5SkillRecord> {
+        let disabled = self.disabled_ids.lock().clone();
+        let mut out = Vec::new();
+        scan_dir_skills(&self.workspace_skills_dir, "workspace", &disabled, &mut out);
+        scan_dir_skills(&self.profile_skills_dir, "profile", &disabled, &mut out);
+        out.sort_by(|a, b| a.skill_id.cmp(&b.skill_id));
+        out
+    }
+
+    pub fn set_enabled(&self, skill_id: &str, enabled: bool) -> Result<bool, String> {
+        let mut disabled = self.disabled_ids.lock();
+        if enabled {
+            disabled.remove(skill_id);
+        } else {
+            disabled.insert(skill_id.to_string());
+        }
+        persist_disabled(&self.state_path, &disabled)?;
+        Ok(enabled)
+    }
+
+    pub fn install_declarative_skill(
+        &self,
+        skill_id: &str,
+        name: &str,
+        description: &str,
+        instructions: &str,
+        triggers: Vec<String>,
+        permissions: Vec<String>,
+    ) -> Result<V5SkillRecord, String> {
+        validate_skill_id(skill_id)?;
+        let dir = self.profile_skills_dir.join(skill_id);
+        fs::create_dir_all(&dir).map_err(|e| format!("Failed creating skill directory: {e}"))?;
+        let md_path = dir.join("SKILL.md");
+        let trig_csv = triggers.join(", ");
+        let perm_csv = permissions.join(", ");
+        let content = format!(
+            "---\nname: {}\ndescription: {}\ntriggers: [{}]\npermissions: [{}]\n---\n\n{}\n",
+            name.trim(),
+            description.trim(),
+            trig_csv,
+            perm_csv,
+            instructions.trim()
+        );
+        fs::write(&md_path, content).map_err(|e| format!("Failed writing SKILL.md: {e}"))?;
+        self.set_enabled(skill_id, true)?;
+        self.list_skills()
+            .into_iter()
+            .find(|s| s.skill_id == skill_id)
+            .ok_or_else(|| "Installed skill not readable after save".to_string())
+    }
+
+    pub fn delete_profile_skill(&self, skill_id: &str) -> Result<bool, String> {
+        validate_skill_id(skill_id)?;
+        let dir = self.profile_skills_dir.join(skill_id);
+        let json_path = self.profile_skills_dir.join(format!("{skill_id}.json"));
+        let mut removed = false;
+        if dir.is_dir() {
+            fs::remove_dir_all(&dir).map_err(|e| format!("Failed deleting skill dir: {e}"))?;
+            removed = true;
+        }
+        if json_path.is_file() {
+            fs::remove_file(&json_path).map_err(|e| format!("Failed deleting skill json: {e}"))?;
+            removed = true;
+        }
+        if removed {
+            let mut disabled = self.disabled_ids.lock();
+            disabled.remove(skill_id);
+            let _ = persist_disabled(&self.state_path, &disabled);
+        }
+        Ok(removed)
+    }
+
+    /// Returns instructions for enabled declarative skills whose triggers match `user_msg` (or have no trigger restriction).
+    pub fn active_prompt_instructions(&self, user_msg: &str) -> Vec<String> {
+        let lower = user_msg.to_ascii_lowercase();
+        self.list_skills()
+            .into_iter()
+            .filter(|s| s.enabled && !s.instructions.trim().is_empty())
+            .filter(|s| {
+                s.triggers.is_empty()
+                    || s.triggers
+                        .iter()
+                        .any(|t| !t.trim().is_empty() && lower.contains(&t.to_ascii_lowercase()))
+            })
+            .map(|s| format!("[Skill: {}]\n{}", s.name, s.instructions.trim()))
+            .take(5)
+            .collect()
+    }
+}
+
+fn validate_skill_id(skill_id: &str) -> Result<(), String> {
+    let trimmed = skill_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(
+            "skill_id must be 1..64 ASCII alphanumeric, hyphen, or underscore characters"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn scan_dir_skills(
+    base_dir: &Path,
+    scope: &str,
+    disabled: &BTreeSet<String>,
+    out: &mut Vec<V5SkillRecord>,
+) {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let md = path.join("SKILL.md");
+            if md.is_file() {
+                if let Some(id) = path.file_name().and_then(|n| n.to_str()) {
+                    if let Ok(raw) = fs::read_to_string(&md) {
+                        let rec =
+                            parse_skill_markdown(id, scope, &md, &raw, !disabled.contains(id));
+                        out.push(rec);
+                    }
+                }
+            }
+        } else if path.extension().and_then(|e| e.to_str()) == Some("json") {
+            let fname = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown");
+            if fname == "disabled_skills" {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let name = val
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(fname)
+                        .to_string();
+                    let description = val
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let triggers: Vec<String> = val
+                        .get("triggers")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let instructions = val
+                        .get("instructions")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    out.push(V5SkillRecord {
+                        skill_id: fname.to_string(),
+                        name,
+                        description,
+                        kind: SkillKind::ToolBundle,
+                        source_scope: scope.to_string(),
+                        path: path.to_string_lossy().to_string(),
+                        enabled: !disabled.contains(fname),
+                        triggers,
+                        permissions: Vec::new(),
+                        instructions,
+                        worker_id: None,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn parse_skill_markdown(
+    skill_id: &str,
+    scope: &str,
+    path: &Path,
+    raw: &str,
+    enabled: bool,
+) -> V5SkillRecord {
+    let mut name = skill_id.to_string();
+    let mut description = String::new();
+    let mut triggers = Vec::new();
+    let mut permissions = Vec::new();
+    let mut body = raw.to_string();
+
+    if let Some(rest) = raw.strip_prefix("---") {
+        if let Some(end_idx) = rest.find("---") {
+            let fm = &rest[..end_idx];
+            body = rest[end_idx + 3..].trim().to_string();
+            for line in fm.lines() {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim();
+                    match key.as_str() {
+                        "name" if !val.is_empty() => name = val.trim_matches('"').to_string(),
+                        "description" => description = val.trim_matches('"').to_string(),
+                        "triggers" => {
+                            triggers = parse_inline_list(val);
+                        }
+                        "permissions" => {
+                            permissions = parse_inline_list(val);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    V5SkillRecord {
+        skill_id: skill_id.to_string(),
+        name,
+        description,
+        kind: SkillKind::DeclarativePrompt,
+        source_scope: scope.to_string(),
+        path: path.to_string_lossy().to_string(),
+        enabled,
+        triggers,
+        permissions,
+        instructions: body,
+        worker_id: None,
+    }
+}
+
+fn parse_inline_list(raw: &str) -> Vec<String> {
+    raw.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn persist_disabled(path: &Path, disabled: &BTreeSet<String>) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating skills dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(disabled)
+        .map_err(|e| format!("Failed serializing disabled skills: {e}"))?;
+    fs::write(path, json).map_err(|e| format!("Failed writing disabled skills state: {e}"))
+}

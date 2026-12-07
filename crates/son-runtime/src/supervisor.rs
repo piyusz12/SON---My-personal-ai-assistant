@@ -1,3 +1,19 @@
+//! Structured startup readiness graph, bounded-restart task supervision, and graceful shutdown.
+//!
+//! Role in SON architecture:
+//! - Owns shared runtime singletons (`EventBus`, `HealthMonitor`, `PerformanceMetrics`,
+//!   `DiagnosticBuffer`, `CircuitBreakerRegistry`, `SupervisionRegistry`) and a Tokio
+//!   `JoinSet` of managed background tasks cancelled via one root `CancellationToken`.
+//! - Enforces prerequisite ordering across `StartupStage` milestones during boot.
+//!
+//! Crucial invariants:
+//! - `spawn_supervised` never retries `Permanent` or user-intervention errors (`Configuration`,
+//!   `Authentication`, `MissingDependency`); instead it marks the task `Disabled` and flags
+//!   `manual_restart_required`.
+//! - Transient faults use capped exponential backoff with deterministic jitter; exceeding
+//!   `max_restarts` trips the component's circuit breaker open.
+//! - `shutdown` cancels all child tokens and aborts stragglers if `grace_period` expires.
+
 use crate::circuit_breaker::CircuitBreakerRegistry;
 use crate::event_bus::{EventBus, EventType};
 use crate::health::{ComponentHealthState, HealthMonitor, ServiceStatus};
@@ -32,6 +48,7 @@ pub enum RuntimeError {
     ShutdownTimeout,
 }
 
+/// Ordered boot readiness milestones checked via `required_prerequisite`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartupStage {
@@ -57,6 +74,7 @@ impl StartupStage {
         }
     }
 
+    /// Returns the immediate prerequisite stage that must be completed before advancing to `self`.
     pub fn required_prerequisite(self) -> Option<Self> {
         match self {
             Self::CoreConfigLoaded => None,
@@ -70,6 +88,7 @@ impl StartupStage {
     }
 }
 
+/// Completion status of a single `StartupStage` in the boot graph.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StartupStageStatus {
     pub stage: StartupStage,
@@ -78,6 +97,7 @@ pub struct StartupStageStatus {
     pub details: String,
 }
 
+/// Lifecycle state machine for tasks managed by `RuntimeSupervisor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskLifecycleState {
@@ -92,6 +112,7 @@ pub enum TaskLifecycleState {
     Disabled,
 }
 
+/// Bounded exponential-backoff retry configuration for supervised tasks.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TaskRetryPolicy {
     pub max_restarts: u32,
@@ -113,6 +134,7 @@ impl Default for TaskRetryPolicy {
     }
 }
 
+/// Observable status record for a registered background task.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SupervisedTaskRecord {
     pub task_id: String,
@@ -131,6 +153,7 @@ pub struct SupervisedTaskRecord {
     pub retry_policy: TaskRetryPolicy,
 }
 
+/// Audit record of one phase during the graceful shutdown sequence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ShutdownStepRecord {
     pub step: String,
@@ -198,6 +221,7 @@ impl SupervisionRegistry {
         }
     }
 
+    /// Mark `stage` completed only if its `required_prerequisite` has already completed.
     pub fn advance_stage(
         &self,
         stage: StartupStage,
@@ -252,6 +276,7 @@ impl SupervisionRegistry {
         self.tasks.write().insert(id, rec);
     }
 
+    /// Update task lifecycle state, scrubbing any failure message and flagging manual intervention when required.
     pub fn update_task_state(
         &self,
         task_id: &str,
@@ -498,6 +523,7 @@ impl RuntimeSupervisor {
                         return (task_id, Ok(()));
                     }
                     Err((cls, msg)) => {
+                        // Halt immediately without retry on non-transient/user-action errors.
                         if cls.requires_user_action() || cls == OperationErrorClass::Permanent {
                             reg.update_task_state(
                                 task_id,
@@ -537,6 +563,7 @@ impl RuntimeSupervisor {
                         diag.increment_restart(task_id);
                         health.record_restart("background_supervisor");
 
+                        // Exhausted restart budget: trip circuit breaker open so callers fail fast.
                         if attempt > retry_policy.max_restarts {
                             cb.force_open(
                                 task_id,
@@ -565,6 +592,7 @@ impl RuntimeSupervisor {
                             return (task_id, Err(msg));
                         }
 
+                        // Capped exponential backoff (`base * 2^(attempt-1)`) + jitter, interruptible by shutdown.
                         let exp = retry_policy
                             .base_backoff_ms
                             .saturating_mul(1u64.checked_shl(attempt.saturating_sub(1).min(10)).unwrap_or(1024));
@@ -661,6 +689,7 @@ impl RuntimeSupervisor {
             }
         };
 
+        // Bound shutdown wait so a hung worker cannot block process exit indefinitely.
         if tokio::time::timeout(grace_period, drain).await.is_err() {
             self.tasks.abort_all();
             self.registry.record_shutdown_step(

@@ -1,4 +1,12 @@
 // SON.Desktop/Services/NamedPipeIpcClient.cs — High-Performance Named Pipe Client with Length Prefix Framing
+//
+// Architectural role in SON.Desktop:
+//   - Implements IIpcClient over a 4-slot NamedPipeClientStream pool (`son_desktop_ipc`) so background polling
+//     (telemetry, health, workflow events) does not block interactive chat or approval requests.
+//   - Wire framing: 4-byte big-endian unsigned length prefix + UTF-8 JSON envelope (`IpcMessageEnvelope`),
+//     rented via ArrayPool<byte>.Shared to minimize GC allocations on frequent polling ticks.
+//   - Thread safety: _poolGate bounds concurrency to PoolSize; each PipeSlot has its own IoLock SemaphoreSlim
+//     to guarantee strict request/response ordering per pipe stream.
 using System;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -12,6 +20,9 @@ using SON.Desktop.Models;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// Pooled Named Pipe IPC client communicating with the SON Rust backend via length-prefixed JSON envelopes.
+    /// </summary>
     public class NamedPipeIpcClient : IIpcClient
     {
         private readonly string _pipeName;
@@ -22,6 +33,10 @@ namespace SON.Desktop.Services
             PropertyNameCaseInsensitive = true,
         };
 
+        /// <summary>
+        /// Represents one physical Named Pipe connection in the pool along with its dedicated I/O lock
+        /// and reusable 4-byte response length header buffer.
+        /// </summary>
         private sealed class PipeSlot : IDisposable
         {
             public readonly SemaphoreSlim IoLock = new(1, 1);
@@ -38,7 +53,8 @@ namespace SON.Desktop.Services
                 Authenticated = false;
             }
 
-            public void Dispose()
+            /// <summary>Disposes all pooled pipe slots and the pool semaphore.</summary>
+        public void Dispose()
             {
                 ResetConnection();
                 IoLock.Dispose();
@@ -52,6 +68,9 @@ namespace SON.Desktop.Services
         private bool _disposed;
         private bool _wasConnected;
 
+        /// <summary>
+        /// Initializes a 4-slot IPC pipe pool targeting the specified local Windows Named Pipe name.
+        /// </summary>
         public NamedPipeIpcClient(string pipeName = "son_desktop_ipc")
         {
             _pipeName = pipeName;
@@ -69,6 +88,9 @@ namespace SON.Desktop.Services
 
         public event EventHandler<bool>? ConnectionChanged;
 
+        /// <summary>
+        /// Emits <see cref="ConnectionChanged"/> only when the primary connection state actually flips.
+        /// </summary>
         private void NotifyConnectionState(bool isConnected)
         {
             if (_wasConnected != isConnected)
@@ -78,6 +100,9 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Connects an individual <see cref="PipeSlot"/> stream with a bounded timeout, resetting on failure.
+        /// </summary>
         private async Task<bool> ConnectSlotAsync(PipeSlot slot, int timeoutMs, CancellationToken cancellationToken)
         {
             if (slot.IsConnected) return true;
@@ -100,6 +125,9 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Connects the primary pipe slot (<c>_slots[0]</c>) and notifies listeners of connection availability.
+        /// </summary>
         public async Task<bool> ConnectAsync(CancellationToken cancellationToken = default)
         {
             if (IsConnected) return true;
@@ -120,6 +148,9 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Acquires each slot lock in turn, closes all pooled pipe streams, and clears handshake state.
+        /// </summary>
         public async Task DisconnectAsync()
         {
             for (int i = 0; i < PoolSize; i++)
@@ -138,42 +169,94 @@ namespace SON.Desktop.Services
             NotifyConnectionState(false);
         }
 
+        /// <summary>
+        /// Reserves a pool slot: handshakes always use slot 0, while regular RPCs prefer an already-connected
+        /// idle slot (pass 0) before falling back to any idle or thread-hashed slot (pass 1).
+        /// </summary>
         private async Task<PipeSlot?> AcquireSlotAsync(bool preferPrimary, CancellationToken cancellationToken)
         {
             if (preferPrimary)
             {
                 await _poolGate.WaitAsync(cancellationToken);
-                await _slots[0].IoLock.WaitAsync(cancellationToken);
-                return _slots[0];
-            }
-
-            await _poolGate.WaitAsync(cancellationToken);
-            // First try grabbing any idle already-connected slot without waiting
-            for (int pass = 0; pass < 2; pass++)
-            {
-                for (int i = 0; i < PoolSize; i++)
+                try
                 {
-                    var candidate = _slots[i];
-                    if (pass == 0 && !candidate.IsConnected) continue;
-                    if (await candidate.IoLock.WaitAsync(0, cancellationToken))
-                    {
-                        return candidate;
-                    }
+                    await _slots[0].IoLock.WaitAsync(cancellationToken);
+                    return _slots[0];
+                }
+                catch
+                {
+                    _poolGate.Release();
+                    throw;
                 }
             }
 
-            // Fallback: await any slot deterministically
-            int idx = Environment.CurrentManagedThreadId & (PoolSize - 1);
-            await _slots[idx].IoLock.WaitAsync(cancellationToken);
-            return _slots[idx];
+            await _poolGate.WaitAsync(cancellationToken);
+            try
+            {
+                // First try grabbing any idle already-connected slot without waiting
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    for (int i = 0; i < PoolSize; i++)
+                    {
+                        var candidate = _slots[i];
+                        if (pass == 0 && !candidate.IsConnected) continue;
+                        if (await candidate.IoLock.WaitAsync(0, cancellationToken))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+
+                // Fallback: await any slot deterministically
+                int idx = Environment.CurrentManagedThreadId & (PoolSize - 1);
+                await _slots[idx].IoLock.WaitAsync(cancellationToken);
+                return _slots[idx];
+            }
+            catch
+            {
+                _poolGate.Release();
+                throw;
+            }
         }
 
+        /// <summary>
+        /// Checks whether an IPC response envelope carries a transport error or an ERROR/UNAUTHORIZED payload status.
+        /// </summary>
+        private static bool IsErrorEnvelope(IpcResponseEnvelope? resp, out string? errorMessage)
+        {
+            errorMessage = null;
+            if (resp == null) return true;
+            if (!string.IsNullOrEmpty(resp.Error))
+            {
+                errorMessage = resp.Error;
+                return true;
+            }
+            if (resp.Payload.ValueKind == JsonValueKind.Object &&
+                resp.Payload.TryGetProperty("status", out var st) &&
+                st.GetString() is "ERROR" or "UNAUTHORIZED")
+            {
+                errorMessage = resp.Payload.TryGetProperty("message", out var m)
+                    ? m.GetString() ?? st.GetString()
+                    : st.GetString();
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Releases the slot-level I/O lock and returns its permit to the pool semaphore.
+        /// </summary>
         private void ReleaseSlot(PipeSlot slot)
         {
             slot.IoLock.Release();
             _poolGate.Release();
         }
 
+        /// <summary>
+        /// Performs one atomic framed request/response exchange on an already-locked <see cref="PipeSlot"/>:
+        /// writes the framed request, reads the 4-byte big-endian length header, rents a pooled buffer for the
+        /// response body, and deserializes <see cref="IpcResponseEnvelope"/>.
+        /// </summary>
         private async Task<IpcResponseEnvelope?> ExchangeOnSlotAsync(
             PipeSlot slot,
             byte[] sendBuf,
@@ -230,6 +313,10 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Serializes an action + payload into a pooled byte buffer prefixed with a 4-byte big-endian length header.
+        /// Caller must return the rented buffer to <see cref="ArrayPool{T}.Shared"/>.
+        /// </summary>
         private static byte[] BuildFramedEnvelope(string action, object? payload, out int totalSendLen)
         {
             var envelope = new IpcMessageEnvelope
@@ -245,6 +332,10 @@ namespace SON.Desktop.Services
             return sendBuf;
         }
 
+        /// <summary>
+        /// Executes an IPC RPC call through the pipe pool, lazily connecting and authenticating secondary slots
+        /// once the primary handshake succeeds, and resetting broken slots on transport exceptions.
+        /// </summary>
         private async Task<IpcResponseEnvelope?> SendRequestAsync(string action, object? payload, CancellationToken cancellationToken = default)
         {
             bool isHandshake = string.Equals(action, "handshake", StringComparison.Ordinal);
@@ -326,6 +417,9 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Authenticates the primary session with the backend and caches session/user/model metadata.
+        /// </summary>
         public async Task<HandshakeResult?> HandshakeAsync(string requestedUser = "usr_primary", CancellationToken cancellationToken = default)
         {
             _requestedUser = string.IsNullOrWhiteSpace(requestedUser) ? "usr_primary" : requestedUser;
@@ -347,11 +441,27 @@ namespace SON.Desktop.Services
                     ActiveUserId = result.UserId;
                     ActiveModel = result.ActiveModel;
                 }
+                else
+                {
+                    _hasPrimaryHandshake = false;
+                    ActiveSessionId = null;
+                    ActiveUserId = null;
+                    if (result != null && string.IsNullOrEmpty(result.Error))
+                    {
+                        result.Error = resp.Error;
+                    }
+                }
                 return result;
             }
+            _hasPrimaryHandshake = false;
+            ActiveSessionId = null;
+            ActiveUserId = null;
             return null;
         }
 
+        /// <summary>
+        /// Sends a user prompt to the backend chat pipeline and returns the assistant reply or error details.
+        /// </summary>
         public async Task<ChatResult?> SendChatAsync(string prompt, string? conversationId = null, CancellationToken cancellationToken = default)
         {
             var payload = new ChatSendPayload
@@ -388,6 +498,9 @@ namespace SON.Desktop.Services
             return null;
         }
 
+        // --- Core Telemetry, Security, Memory, Vision, Voice & Model RPCs ---
+
+        /// <summary>Fetches live CPU/RAM/GPU/disk/uptime telemetry from the backend.</summary>
         public async Task<HardwareTelemetryResult?> GetTelemetryAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("hardware_telemetry", new { }, cancellationToken);
@@ -504,6 +617,10 @@ namespace SON.Desktop.Services
         public async Task<(bool Success, string Transcript, string Response)> VoiceListenAsync(int maxSeconds = 8, CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("voice_listen", new { max_secs = maxSeconds, auto_chat = true, speak_response = true }, cancellationToken);
+            if (IsErrorEnvelope(resp, out var errMsg))
+            {
+                return (false, string.Empty, errMsg ?? "Voice request failed.");
+            }
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
@@ -512,6 +629,10 @@ namespace SON.Desktop.Services
                 if (resp.Payload.TryGetProperty("chat", out var ch) && ch.ValueKind == JsonValueKind.Object && ch.TryGetProperty("response_text", out var rt))
                 {
                     reply = rt.GetString() ?? string.Empty;
+                }
+                else if (!ok && resp.Payload.TryGetProperty("message", out var msg))
+                {
+                    reply = msg.GetString() ?? string.Empty;
                 }
                 return (ok, transcript, reply);
             }
@@ -549,10 +670,13 @@ namespace SON.Desktop.Services
             return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
         }
 
+        // --- SON V4 Durable Workflow RPCs ---
+
+        /// <summary>Lists persisted workflows with optional state filtering.</summary>
         public async Task<WorkflowListResultDto?> ListWorkflowsAsync(string? stateFilter = null, int limit = 50, CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("workflow.list", new { schema_version = "1.0", state = stateFilter, limit }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try
                 {
@@ -668,10 +792,13 @@ namespace SON.Desktop.Services
             return new();
         }
 
+        // --- SON V4.1 Browser & Computer Use RPCs ---
+
+        /// <summary>Retrieves active browser sessions, window actions, and safety bounds for Computer Use.</summary>
         public async Task<ComputerUseStatusDto?> GetComputerUseStatusAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("computer.get_status", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try
                 {
@@ -744,10 +871,13 @@ namespace SON.Desktop.Services
             return null;
         }
 
+        // --- SON V4.2 Background Automation & Scheduler RPCs ---
+
+        /// <summary>Retrieves automation engine status, routines, active runs, and notification preferences.</summary>
         public async Task<AutomationStatusResponseDto?> GetAutomationCenterStatusAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("automation.get_status", new { schema_version = "1.0", actor = ActiveUserId ?? "usr_primary" }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try { return resp.Payload.Deserialize<AutomationStatusResponseDto>(JsonOptions); } catch { }
             }
@@ -848,10 +978,13 @@ namespace SON.Desktop.Services
             return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
         }
 
+        // --- SON V4.4 Adaptive Runtime & V4.5 Self-Healing Diagnostics RPCs ---
+
+        /// <summary>Retrieves current adaptive resource governor mode and runtime metrics.</summary>
         public async Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("runtime.get_status", new { }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try { return resp.Payload.Deserialize<RuntimeStatusDto>(JsonOptions); } catch { }
             }
@@ -861,7 +994,7 @@ namespace SON.Desktop.Services
         public async Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("runtime.set_mode", new { mode }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try { return resp.Payload.Deserialize<RuntimeStatusDto>(JsonOptions); } catch { }
             }
@@ -871,7 +1004,7 @@ namespace SON.Desktop.Services
         public async Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("system.health", new { }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try { return resp.Payload.Deserialize<SystemHealthResponseDto>(JsonOptions); } catch { }
             }
@@ -930,10 +1063,13 @@ namespace SON.Desktop.Services
             return (false, ExtractCommandOutcome(resp).Output, null, null);
         }
 
+        // --- SON V4.6 Model & Voice Hardware Discovery RPCs ---
+
+        /// <summary>Lists locally available LLM models and updates <see cref="ActiveModel"/>.</summary>
         public async Task<ModelListResultDto?> ListModelsAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("model_list", new { }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try
                 {
@@ -952,7 +1088,7 @@ namespace SON.Desktop.Services
         public async Task<VoiceDevicesResultDto?> GetVoiceDevicesAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("voice_devices", new { }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try { return resp.Payload.Deserialize<VoiceDevicesResultDto>(JsonOptions); } catch { }
             }
@@ -962,7 +1098,7 @@ namespace SON.Desktop.Services
         public async Task<SttCapabilitiesResultDto?> GetSttCapabilitiesAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("stt_capabilities", new { }, cancellationToken);
-            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 try { return resp.Payload.Deserialize<SttCapabilitiesResultDto>(JsonOptions); } catch { }
             }
@@ -999,6 +1135,86 @@ namespace SON.Desktop.Services
             return null;
         }
 
+        // --- SON V4.7 Python Extensions Runtime RPCs ---
+
+        public async Task<PythonRuntimeSnapshotDto?> GetPythonStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("python.status", new { }, cancellationToken);
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("snapshot", out var snap))
+            {
+                try { return snap.Deserialize<PythonRuntimeSnapshotDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<PythonRuntimeSnapshotDto?> RefreshPythonRuntimeAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("python.refresh", new { }, cancellationToken);
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("snapshot", out var snap))
+            {
+                try { return snap.Deserialize<PythonRuntimeSnapshotDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<(bool Success, PythonWorkerSummaryDto? Worker, string Message)> ControlPythonWorkerAsync(string workerId, string action, CancellationToken cancellationToken = default)
+        {
+            string ipcAction = action switch
+            {
+                "start" => "python.worker.start",
+                "stop" => "python.worker.stop",
+                "enable" => "python.worker.enable",
+                "disable" => "python.worker.disable",
+                _ => $"python.worker.{action}"
+            };
+            var resp = await SendRequestAsync(ipcAction, new { worker_id = workerId }, cancellationToken);
+            if (!IsErrorEnvelope(resp, out string? err) && resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                PythonWorkerSummaryDto? worker = null;
+                if (resp.Payload.TryGetProperty("worker", out var wEl))
+                {
+                    try { worker = wEl.Deserialize<PythonWorkerSummaryDto>(JsonOptions); } catch { }
+                }
+                return (true, worker, $"Worker '{workerId}' {action} succeeded.");
+            }
+            return (false, null, err ?? $"Worker '{workerId}' {action} failed.");
+        }
+
+        public async Task<PythonWorkerInspectDto?> InspectPythonWorkerAsync(string workerId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("python.worker.inspect", new { worker_id = workerId }, cancellationToken);
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<PythonWorkerInspectDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<PythonEnvironmentCheckDto?> CheckPythonEnvironmentAsync(string? workerId = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("python.env.check", new { worker_id = workerId }, cancellationToken);
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("environment", out var envEl))
+            {
+                try { return envEl.Deserialize<PythonEnvironmentCheckDto>(JsonOptions); } catch { }
+            }
+            return null;
+        }
+
+        public async Task<(string? SdkDocPath, string? ReadmePath)> GetPythonDocsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("python.docs.open", new { }, cancellationToken);
+            if (!IsErrorEnvelope(resp, out _) && resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                string? sdk = resp.Payload.TryGetProperty("sdk_doc_path", out var s) ? s.GetString() : null;
+                string? readme = resp.Payload.TryGetProperty("python_readme_path", out var r) ? r.GetString() : null;
+                return (sdk, readme);
+            }
+            return (null, null);
+        }
+
         private static BackgroundRoutineDto? ParseRoutine(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routine", out var r))
@@ -1017,6 +1233,7 @@ namespace SON.Desktop.Services
             return null;
         }
 
+        /// <summary>Extracts a <see cref="WorkflowDetailDto"/> or synthesizes an ERROR DTO from transport/payload errors.</summary>
         private static WorkflowDetailDto? ParseWorkflowDetail(IpcResponseEnvelope? resp)
         {
             if (resp == null) return null;
@@ -1044,6 +1261,7 @@ namespace SON.Desktop.Services
             return new WorkflowDetailDto { Status = "ERROR", ErrorMessage = resp.Error ?? "Failed to parse workflow response." };
         }
 
+        /// <summary>Extracts normalized <c>(Success, Output)</c> fields from legacy task/automation/recovery responses.</summary>
         private static (bool Success, string Output) ExtractCommandOutcome(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
@@ -1061,6 +1279,322 @@ namespace SON.Desktop.Services
             return (false, resp?.Error ?? "Backend IPC unavailable or rejected command.");
         }
 
+        // -------------------------------------------------------------------
+        // SON V5.0 Platform IPC Methods (Profiles, Providers, Connectors, Skills, Memory)
+        // -------------------------------------------------------------------
+
+        public async Task<ChatResult?> SendChatV5Async(
+            string prompt,
+            string? conversationId = null,
+            string? agentMode = null,
+            string? operatingMode = null,
+            string? providerId = null,
+            bool cloudConfirmed = false,
+            CancellationToken cancellationToken = default)
+        {
+            var payload = new ChatSendPayload
+            {
+                Prompt = prompt,
+                UserId = ActiveUserId ?? "usr_primary",
+                SessionId = ActiveSessionId,
+                ConversationId = conversationId ?? "conv_desktop",
+                AgentMode = agentMode,
+                OperatingMode = operatingMode,
+                ProviderId = providerId,
+                CloudConfirmed = cloudConfirmed ? true : null,
+            };
+            var resp = await SendRequestAsync("chat_send", payload, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                var result = resp.Payload.Deserialize<ChatResult>(JsonOptions);
+                if (result != null)
+                {
+                    if (string.IsNullOrEmpty(result.Error) && !string.IsNullOrEmpty(resp.Error))
+                        result.Error = resp.Error;
+                    return result;
+                }
+            }
+            return resp?.Error != null ? new ChatResult { Status = "error", Error = resp.Error } : null;
+        }
+
+        public async Task<ProfileListResultDto?> ListProfilesAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.list", new { }, cancellationToken);
+            return DeserializePayload<ProfileListResultDto>(resp);
+        }
+
+        public async Task<ProfileRecordDto?> GetActiveProfileAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.get_active", new { }, cancellationToken);
+            return DeserializeNested<ProfileRecordDto>(resp, "profile");
+        }
+
+        public async Task<ProfileRecordDto?> CreateProfileAsync(string assistantName, string ownerDisplayName, string preset, string operatingMode, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.create", new
+            {
+                assistant_name = assistantName,
+                owner_display_name = ownerDisplayName,
+                personality_preset = preset,
+                operating_mode = operatingMode,
+                activate = true
+            }, cancellationToken);
+            return DeserializeNested<ProfileRecordDto>(resp, "profile");
+        }
+
+        public async Task<ProfileRecordDto?> SwitchProfileAsync(string profileId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.switch", new { profile_id = profileId }, cancellationToken);
+            return DeserializeNested<ProfileRecordDto>(resp, "profile");
+        }
+
+        public async Task<ProfileRecordDto?> RenameAssistantAsync(string name, List<string>? aliases = null, string? profileId = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.rename_assistant", new
+            {
+                profile_id = profileId,
+                name,
+                aliases
+            }, cancellationToken);
+            return DeserializeNested<ProfileRecordDto>(resp, "profile");
+        }
+
+        public async Task<ProfileRecordDto?> UpdateOnboardingAsync(object payload, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("onboarding.update", payload, cancellationToken);
+            return DeserializeNested<ProfileRecordDto>(resp, "profile");
+        }
+
+        public async Task<ProfileRecordDto?> UpdatePrivacyAsync(object payload, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("privacy.update", payload, cancellationToken);
+            return DeserializeNested<ProfileRecordDto>(resp, "profile");
+        }
+
+        public async Task<(bool Success, string? ExportPath, string Message)> ExportProfileAsync(string? profileId = null, string? destinationPath = null, bool confirmed = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.export", new
+            {
+                profile_id = profileId,
+                destination_path = destinationPath,
+                confirmed
+            }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && IsSuccessStatus(resp))
+            {
+                string? exp = resp.Payload.TryGetProperty("export_path", out var p) ? p.GetString() : null;
+                return (true, exp, $"Exported non-secret profile to {exp}");
+            }
+            return (false, null, ExtractError(resp));
+        }
+
+        public async Task<(bool Success, string Message)> DeleteProfileAsync(string profileId, bool confirmed = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("profile.delete", new { profile_id = profileId, confirmed }, cancellationToken);
+            return IsSuccessStatus(resp)
+                ? (true, "Profile deleted cleanly.")
+                : (false, ExtractError(resp));
+        }
+
+        public async Task<ProviderListResultDto?> ListProvidersAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.list", new { }, cancellationToken);
+            return DeserializePayload<ProviderListResultDto>(resp);
+        }
+
+        public async Task<ProviderConfigDto?> UpsertProviderAsync(ProviderConfigDto config, string? apiKey = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.upsert", new { config, api_key = apiKey }, cancellationToken);
+            return DeserializeNested<ProviderConfigDto>(resp, "provider");
+        }
+
+        public async Task<bool> SetActiveProviderAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.set_active", new { provider_id = providerId }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<bool> SetTaskRouteAsync(string taskRole, string? providerId, string? model, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.set_task_route", new { task_role = taskRole, provider_id = providerId, model }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<ProviderHealthReportDto?> TestProviderAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.test", new { provider_id = providerId }, cancellationToken);
+            return DeserializeNested<ProviderHealthReportDto>(resp, "report");
+        }
+
+        public async Task<bool> ClearProviderKeyAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.clear_key", new { provider_id = providerId }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<bool> RemoveProviderAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("provider.remove", new { provider_id = providerId }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<List<ProviderUsageStatsDto>> GetUsageSnapshotAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("usage.snapshot", new { }, cancellationToken);
+            var list = new List<ProviderUsageStatsDto>();
+            if (resp?.Payload.ValueKind == JsonValueKind.Object &&
+                resp.Payload.TryGetProperty("usage", out var u) &&
+                u.TryGetProperty("providers", out var p) &&
+                p.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in p.EnumerateObject())
+                {
+                    try
+                    {
+                        var item = prop.Value.Deserialize<ProviderUsageStatsDto>(JsonOptions);
+                        if (item != null) list.Add(item);
+                    }
+                    catch { }
+                }
+            }
+            return list;
+        }
+
+        public async Task<List<ConnectorSummaryDto>> ListConnectorsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.list", new { }, cancellationToken);
+            return DeserializeNested<List<ConnectorSummaryDto>>(resp, "connectors") ?? new List<ConnectorSummaryDto>();
+        }
+
+        public async Task<ConnectorSummaryDto?> ConfigureConnectorAsync(ConnectorSummaryDto cfg, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.configure", new { config = cfg }, cancellationToken);
+            return DeserializeNested<ConnectorSummaryDto>(resp, "connector");
+        }
+
+        public async Task<OAuthPkceBeginDto?> BeginConnectorOAuthAsync(string connectorId, string? clientId, string redirectUri, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.oauth_begin", new { connector_id = connectorId, client_id = clientId, redirect_uri = redirectUri }, cancellationToken);
+            return DeserializeNested<OAuthPkceBeginDto>(resp, "pkce");
+        }
+
+        public async Task<ConnectorSummaryDto?> CompleteConnectorOAuthAsync(string connectorId, string? clientId, string code, string state, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.oauth_complete", new { connector_id = connectorId, client_id = clientId, code, state }, cancellationToken);
+            return DeserializeNested<ConnectorSummaryDto>(resp, "connector");
+        }
+
+        public async Task<ConnectorSummaryDto?> SetConnectorTokenAsync(string connectorId, string token, string? accountLabel = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.set_token", new { connector_id = connectorId, token, account_label = accountLabel }, cancellationToken);
+            return DeserializeNested<ConnectorSummaryDto>(resp, "connector");
+        }
+
+        public async Task<(bool Connected, string Message)> TestConnectorAsync(string connectorId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.test", new { connector_id = connectorId }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && IsSuccessStatus(resp))
+            {
+                string lbl = resp.Payload.TryGetProperty("result", out var r) && r.TryGetProperty("account_label", out var a)
+                    ? a.GetString() ?? "Connected"
+                    : "Connected";
+                return (true, $"Healthy ({lbl})");
+            }
+            return (false, ExtractError(resp));
+        }
+
+        public async Task<ConnectorSummaryDto?> DisconnectConnectorAsync(string connectorId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.disconnect", new { connector_id = connectorId }, cancellationToken);
+            return DeserializeNested<ConnectorSummaryDto>(resp, "connector");
+        }
+
+        public async Task<List<SkillRecordDto>> ListSkillsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("skill.list", new { }, cancellationToken);
+            return DeserializeNested<List<SkillRecordDto>>(resp, "skills") ?? new List<SkillRecordDto>();
+        }
+
+        public async Task<bool> SetSkillEnabledAsync(string skillId, bool enabled, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("skill.set_enabled", new { skill_id = skillId, enabled }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<SkillRecordDto?> InstallSkillAsync(string skillId, string name, string description, string instructions, List<string> triggers, List<string> permissions, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("skill.install", new
+            {
+                skill_id = skillId,
+                name,
+                description,
+                instructions,
+                triggers,
+                permissions
+            }, cancellationToken);
+            return DeserializeNested<SkillRecordDto>(resp, "skill");
+        }
+
+        public async Task<bool> DeleteSkillAsync(string skillId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("skill.delete", new { skill_id = skillId }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<bool> EditMemoryFactAsync(long id, string fact, string? category = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("memory.edit", new { id, fact, category }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<int> ClearMemoryCategoryAsync(string category, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("memory.clear_category", new { category }, cancellationToken);
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("deleted_count", out var c))
+            {
+                return c.GetInt32();
+            }
+            return 0;
+        }
+
+        public async Task<bool> SetMemoryEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("memory.set_enabled", new { enabled }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        private static T? DeserializePayload<T>(IpcResponseEnvelope? resp)
+        {
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                try { return resp.Payload.Deserialize<T>(JsonOptions); } catch { }
+            }
+            return default;
+        }
+
+        private static T? DeserializeNested<T>(IpcResponseEnvelope? resp, string propertyName)
+        {
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty(propertyName, out var el))
+            {
+                try { return el.Deserialize<T>(JsonOptions); } catch { }
+            }
+            return default;
+        }
+
+        private static bool IsSuccessStatus(IpcResponseEnvelope? resp) =>
+            resp?.Payload.ValueKind == JsonValueKind.Object &&
+            resp.Payload.TryGetProperty("status", out var st) &&
+            st.GetString() == "SUCCESS";
+
+        private static string ExtractError(IpcResponseEnvelope? resp)
+        {
+            if (resp == null) return "Backend IPC unavailable.";
+            if (!string.IsNullOrWhiteSpace(resp.Error)) return resp.Error;
+            if (resp.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("message", out var m))
+                return m.GetString() ?? "Operation failed.";
+            return "Operation failed.";
+        }
+
+        /// <summary>Disposes all pooled pipe slots and the pool semaphore.</summary>
         public void Dispose()
         {
             if (_disposed) return;

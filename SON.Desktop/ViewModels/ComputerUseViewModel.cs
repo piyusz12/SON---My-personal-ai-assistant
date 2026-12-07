@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/ComputerUseViewModel.cs — Windows Applications, UIA Inspection & Bounded Observation
+//
+// Architectural role in SON.Desktop:
+//   - Powers the Computer Use page for inspecting installed Windows apps, enumerating visible desktop windows,
+//     reading Win32 UI Automation element trees (`computer.inspect_window`), and performing on-demand
+//     window captures (`computer.capture`) decoded at a bounded width (`DecodePixelWidth = 760`).
 using System;
 using System.Collections.ObjectModel;
 using System.IO;
@@ -13,6 +18,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for discovering desktop applications, inspecting window UIA hierarchies, and previewing captures.
+    /// </summary>
     public partial class ComputerUseViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -34,18 +42,21 @@ namespace SON.Desktop.ViewModels
             _ipcClient = ipcClient;
         }
 
+        /// <summary>Refreshes detected apps and visible desktop windows when opening Computer Use.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
             _ = RefreshStatusAsync();
         }
 
+        /// <summary>Releases the bounded window-capture preview bitmap when leaving the page.</summary>
         public override void OnNavigatedFrom()
         {
             base.OnNavigatedFrom();
             ClearBoundedPreview();
         }
 
+        /// <summary>Queries <c>computer.get_status</c> to refresh application adapters and active windows.</summary>
         [RelayCommand]
         public async Task RefreshStatusAsync()
         {
@@ -87,6 +98,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Queries the UIA element tree for the selected window via <c>computer.inspect_window</c>.</summary>
         [RelayCommand]
         public async Task InspectWindowAsync(VisibleWindowDto? window)
         {
@@ -115,6 +127,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Captures a single screenshot of the target window and loads a memory-bounded preview.</summary>
         [RelayCommand]
         public async Task CaptureWindowOnceAsync(VisibleWindowDto? window)
         {

@@ -18,7 +18,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel>
                             <TextBlock Text="{Binding GreetingTitle}" Style="{DynamicResource PageTitleTextStyle}" />
-                            <TextBlock Text="Local personal AI workspace — private inference, durable workflows, and guarded Windows automation."
+                            <TextBlock Text="Personalized AI workspace — local or cloud inference, connected apps, persistent memory, and guarded automation."
                                        Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                         </StackPanel>
 
@@ -46,6 +46,10 @@
 
                     <!-- Status Metadata Strip -->
                     <WrapPanel Margin="0,0,0,14">
+                        <TextBlock Margin="0,0,18,4" FontSize="12">
+                            <Run Text="Mode: " Foreground="{DynamicResource TextMutedBrush}" />
+                            <Run Text="{Binding ActiveOperatingModeLabel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                        </TextBlock>
                         <TextBlock Margin="0,0,18,4" FontSize="12">
                             <Run Text="Model: " Foreground="{DynamicResource TextMutedBrush}" />
                             <Run Text="{Binding ActiveModel, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
@@ -78,7 +82,7 @@
                                         <KeyBinding Key="Return" Command="{Binding SubmitHeroPromptCommand}" />
                                     </TextBox.InputBindings>
                                 </TextBox>
-                                <TextBlock Text="Ask SON a question or start a task..."
+                                <TextBlock Text="Ask a question, delegate a task, or start a workflow..."
                                            Foreground="{DynamicResource TextMutedBrush}"
                                            Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"
                                            Visibility="{Binding HeroPromptText, Converter={StaticResource NullToVisibility}}" />
@@ -88,7 +92,7 @@
                                 <Path Data="{StaticResource GeometryVoice}" Width="14" Height="14" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
                             </Button>
                             <Button Grid.Column="3" Command="{Binding SubmitHeroPromptCommand}" Style="{StaticResource PrimaryButton}"
-                                    Content="Ask SON" Padding="14,6" />
+                                    Content="Ask Assistant" Padding="14,6" />
                         </Grid>
                     </Border>
                 </StackPanel>

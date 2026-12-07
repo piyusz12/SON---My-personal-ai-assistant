@@ -1,4 +1,10 @@
 // SON.Desktop/App.xaml.cs — Application Entry Point and DI Container Setup
+//
+// Architectural role in SON.Desktop:
+//   - Bootstraps the WPF application, directory layout (SonPaths), crash logging, and software-rendering fallback.
+//   - Configures the Microsoft.Extensions.DependencyInjection container for all Services, ViewModels, and top-level Windows.
+//   - Initializes the system tray (TrayService), wires global tray automation controls to IPC, and launches MainWindow
+//     (or starts minimized in the tray when launched with --tray) before kicking off MainWindowViewModel.InitializeAsync().
 using System;
 using System.IO;
 using System.Windows;
@@ -11,12 +17,19 @@ using SON.Desktop.Views;
 
 namespace SON.Desktop
 {
+    /// <summary>
+    /// WPF application entry point responsible for service registration, crash diagnostics,
+    /// tray-aware lifetime management, and startup orchestration.
+    /// </summary>
     public partial class App : Application
     {
         private IServiceProvider? _serviceProvider;
 
         private static string LogsDirectory => SonPaths.LogsDirectory;
 
+        /// <summary>
+        /// Appends a timestamped lifecycle milestone to <c>app_lifecycle.log</c> without throwing on I/O failure.
+        /// </summary>
         private static void SafeLogLifecycle(string message)
         {
             try
@@ -27,6 +40,9 @@ namespace SON.Desktop
             catch { }
         }
 
+        /// <summary>
+        /// Writes unhandled exception diagnostics to a crash file inside the SON logs directory.
+        /// </summary>
         private static void SafeWriteCrash(string filename, string content)
         {
             try
@@ -37,16 +53,25 @@ namespace SON.Desktop
             catch { }
         }
 
+        /// <summary>
+        /// Exposes the root DI service provider for views or helpers that cannot use constructor injection.
+        /// </summary>
         public static IServiceProvider Services { get; private set; } = null!;
 
+        /// <summary>
+        /// Initializes logging, GPU/software rendering fallback, DI services, theme preferences,
+        /// system tray integration, and the main window.
+        /// </summary>
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
             SonPaths.EnsureLayout();
 
+            // Keep the process alive in the tray when MainWindow is hidden; shutdown is triggered explicitly.
             this.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             SafeLogLifecycle("OnStartup started");
 
+            // Fall back to software rendering on Tier-0 graphics adapters to prevent blank WPF surfaces.
             try
             {
                 if ((RenderCapability.Tier >> 16) == 0)
@@ -62,6 +87,7 @@ namespace SON.Desktop
             this.DispatcherUnhandledException += (_, args) =>
             {
                 SafeWriteCrash("crash_dispatcher.log", args.Exception?.ToString() ?? "Unknown Dispatcher exception");
+                // Recover from UCEERR_RENDERTHREADFAILURE (0x88980406) by switching to software rendering.
                 if (args.Exception is System.Runtime.InteropServices.COMException comEx && (uint)comEx.ErrorCode == 0x88980406)
                 {
                     try
@@ -112,10 +138,14 @@ namespace SON.Desktop
                 mainWindow.Show();
             }
 
+            // Start backend initialization and IPC connection asynchronously once the UI is ready.
             SafeLogLifecycle("MainWindow shown successfully");
             _ = mainVm.InitializeAsync();
         }
 
+        /// <summary>
+        /// Registers singleton infrastructure services, page ViewModels, the navigation factory, and shell windows.
+        /// </summary>
         private static void ConfigureServices(IServiceCollection services)
         {
             // Core IPC, Theme, Notifications & Process Services
@@ -134,6 +164,12 @@ namespace SON.Desktop
             services.AddSingleton<ChatViewModel>();
             services.AddSingleton<VoiceViewModel>();
             services.AddSingleton<MemoryViewModel>();
+            services.AddSingleton<OnboardingViewModel>();
+            services.AddSingleton<AssistantIdentityViewModel>();
+            services.AddSingleton<ProvidersViewModel>();
+            services.AddSingleton<ConnectorsViewModel>();
+            services.AddSingleton<PrivacyPermissionsViewModel>();
+            services.AddSingleton<SkillsViewModel>();
             services.AddSingleton<WorkflowViewModel>();
             services.AddSingleton<ComputerUseViewModel>();
             services.AddSingleton<BrowserSessionsViewModel>();
@@ -158,6 +194,12 @@ namespace SON.Desktop
                     NavigationPage.Chat => sp.GetRequiredService<ChatViewModel>(),
                     NavigationPage.Voice => sp.GetRequiredService<VoiceViewModel>(),
                     NavigationPage.Memory => sp.GetRequiredService<MemoryViewModel>(),
+                    NavigationPage.Onboarding => sp.GetRequiredService<OnboardingViewModel>(),
+                    NavigationPage.AssistantIdentity => sp.GetRequiredService<AssistantIdentityViewModel>(),
+                    NavigationPage.Providers => sp.GetRequiredService<ProvidersViewModel>(),
+                    NavigationPage.Connectors => sp.GetRequiredService<ConnectorsViewModel>(),
+                    NavigationPage.PrivacyPermissions => sp.GetRequiredService<PrivacyPermissionsViewModel>(),
+                    NavigationPage.Skills => sp.GetRequiredService<SkillsViewModel>(),
                     NavigationPage.Workflows => sp.GetRequiredService<WorkflowViewModel>(),
                     NavigationPage.ComputerUse => sp.GetRequiredService<ComputerUseViewModel>(),
                     NavigationPage.BrowserSessions => sp.GetRequiredService<BrowserSessionsViewModel>(),
@@ -180,6 +222,9 @@ namespace SON.Desktop
             services.AddSingleton<MiniCompanionWindow>();
         }
 
+        /// <summary>
+        /// Disposes managed IPC, backend process, and tray resources during application shutdown.
+        /// </summary>
         protected override void OnExit(ExitEventArgs e)
         {
             SafeLogLifecycle($"OnExit called with exit code {e.ApplicationExitCode}");

@@ -1,3 +1,20 @@
+//! SQLite persistence layer (`WorkflowStore`) for SON V4 durable workflows.
+//!
+//! # Role in SON
+//! Manages all transactional reads/writes to `son_workflows.db`: workflow headers, DAG step
+//! records, append-only monotonically sequenced `workflow_events`, HMAC-bound `workflow_approvals`,
+//! and recovery `workflow_checkpoints`.
+//!
+//! # Persistence, Security & Concurrency Invariants
+//! - Configured with SQLite WAL mode, `PRAGMA foreign_keys = ON`, and `busy_timeout = 5000`;
+//!   access is serialized through a `parking_lot::Mutex<Connection>` so multi-step updates
+//!   (state transition + event append + checkpoint) commit atomically.
+//! - Secret redaction (`redact_secrets`) is applied before persisting plan arguments, step
+//!   outputs, event payloads, and checkpoint context; `args_hash` is computed from canonicalized
+//!   redacted arguments.
+//! - Invalid state/step transitions are rejected inside the transaction and logged as
+//!   `InvalidTransitionRejected` events before returning `WorkflowError`.
+
 use crate::error::WorkflowError;
 use crate::migrations::{run_migrations, schema_version};
 use crate::model::{
@@ -21,6 +38,7 @@ pub struct WorkflowStore {
 }
 
 impl WorkflowStore {
+    /// Open or create the workflow SQLite database, apply WAL pragmas, and run schema migrations.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, WorkflowError> {
         let path = db_path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
@@ -50,6 +68,7 @@ impl WorkflowStore {
         schema_version(&guard)
     }
 
+    /// Insert a new workflow header and append its initial `WorkflowCreated` event atomically.
     pub fn create_workflow(
         &self,
         record: &WorkflowRecord,
@@ -95,6 +114,7 @@ impl WorkflowStore {
         Ok(())
     }
 
+    /// Atomically validate and apply a workflow state transition, recording an event (or `InvalidTransitionRejected` on error).
     #[allow(clippy::too_many_arguments)]
     pub fn transition_workflow(
         &self,
@@ -163,6 +183,7 @@ impl WorkflowStore {
         Ok(updated)
     }
 
+    /// Replace workflow steps with a validated plan, bump revision on replan, redact secrets, and write a checkpoint.
     #[allow(clippy::too_many_arguments)]
     pub fn store_validated_plan(
         &self,
@@ -209,7 +230,7 @@ impl WorkflowStore {
         for (idx, step) in plan.steps.iter().enumerate() {
             let redacted_args = redact_secrets(&step.arguments);
             let args_json = serde_json::to_string(&redacted_args)?;
-            let args_hash = canonical_args_hash(&step.arguments);
+            let args_hash = canonical_args_hash(&redacted_args);
             let deps_json = serde_json::to_string(&step.dependencies)?;
             let cond_json = serde_json::to_string(&step.completion_condition)?;
             let initial_status = if step.requires_approval {
@@ -283,6 +304,7 @@ impl WorkflowStore {
         self.get_workflow_detail(workflow_id)
     }
 
+    /// Validate and persist a single step status transition plus optional redacted output and event.
     #[allow(clippy::too_many_arguments)]
     pub fn update_step_status(
         &self,
@@ -374,6 +396,7 @@ impl WorkflowStore {
         Ok(updated)
     }
 
+    /// Persist a new workflow-scoped approval record and emit `ApprovalRequested`.
     pub fn insert_approval_record(
         &self,
         rec: &WorkflowApprovalRecord,
@@ -426,6 +449,7 @@ impl WorkflowStore {
         Ok(())
     }
 
+    /// Resolve a `PENDING` approval record to `APPROVED` or `DENIED` and emit the matching event.
     pub fn resolve_approval_record(
         &self,
         approval_id: &str,
@@ -467,6 +491,7 @@ impl WorkflowStore {
         Ok(updated)
     }
 
+    /// Atomically mark an `APPROVED` approval as `CONSUMED` to enforce single-use replay protection.
     pub fn consume_approval_record(&self, approval_id: &str) -> Result<(), WorkflowError> {
         let mut guard = self.conn.lock();
         let tx = guard.transaction()?;
@@ -483,6 +508,7 @@ impl WorkflowStore {
         Ok(())
     }
 
+    /// Expire any `PENDING` or `APPROVED` approvals from an earlier `boot_id` or past `expires_at`.
     pub fn expire_stale_approvals(
         &self,
         workflow_id: &str,
@@ -502,6 +528,7 @@ impl WorkflowStore {
         Ok(count)
     }
 
+    /// Snapshot completed and in-flight step IDs alongside the latest event sequence into `workflow_checkpoints`.
     pub fn write_checkpoint(
         &self,
         workflow_id: &str,
@@ -541,6 +568,7 @@ impl WorkflowStore {
         Ok(cp)
     }
 
+    /// Append a redacted, monotonically sequenced event directly to `workflow_events`.
     pub fn record_event(
         &self,
         workflow_id: &str,
@@ -681,6 +709,7 @@ impl WorkflowStore {
         Ok(())
     }
 
+    /// Reset a `Failed` or `RecoveryRequired` step back to `Pending` for manual or automatic retry.
     pub fn reset_step_for_retry(
         &self,
         workflow_id: &str,
@@ -715,6 +744,30 @@ impl WorkflowStore {
         tx.commit()?;
         Ok(updated)
     }
+
+    /// Flag a step as requiring approval and move `Pending`/`Ready` steps to `WaitingApproval`.
+    pub fn set_step_requires_approval(
+        &self,
+        workflow_id: &str,
+        step_id: &str,
+    ) -> Result<WorkflowStepRecord, WorkflowError> {
+        let mut guard = self.conn.lock();
+        let tx = guard.transaction()?;
+        let step = get_step_tx(&tx, workflow_id, step_id)?;
+        let next_status = if step.status == StepStatus::Pending || step.status == StepStatus::Ready
+        {
+            StepStatus::WaitingApproval
+        } else {
+            step.status
+        };
+        tx.execute(
+            "UPDATE workflow_steps SET requires_approval = 1, status = ?1 WHERE workflow_id = ?2 AND step_id = ?3",
+            params![next_status.as_str(), workflow_id, step_id],
+        )?;
+        let updated = get_step_tx(&tx, workflow_id, step_id)?;
+        tx.commit()?;
+        Ok(updated)
+    }
 }
 
 fn redact_plan(plan: &WorkflowPlan) -> WorkflowPlan {
@@ -725,6 +778,7 @@ fn redact_plan(plan: &WorkflowPlan) -> WorkflowPlan {
     cloned
 }
 
+// Allocate the next per-workflow monotonic `seq`, redact payload secrets, and insert into `workflow_events`.
 fn append_event_tx(
     tx: &Transaction<'_>,
     workflow_id: &str,
@@ -758,6 +812,7 @@ fn append_event_tx(
     Ok(next_seq)
 }
 
+// Insert a point-in-time checkpoint row inside an active write transaction.
 #[allow(clippy::too_many_arguments)]
 fn insert_checkpoint_tx(
     tx: &Transaction<'_>,

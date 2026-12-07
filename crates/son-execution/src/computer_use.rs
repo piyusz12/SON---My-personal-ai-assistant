@@ -1,3 +1,14 @@
+//! Deterministic computer-use adapter selector and policy-gated dispatcher.
+//!
+//! Role in SON: Called by `son-core` / `HostAgent` when routing browser or desktop GUI
+//! actions. Picks between Browser CDP (`BrowserDomCdp`), Windows Native/UIA
+//! (`WindowsNativeAndUia`), or bounded screen visual fallback (`ScreenVisualFallback`) and
+//! dispatches solely through `ExecutionRouter`.
+//! Invariants:
+//! - `fallback_to_shell_permitted` is unconditionally `false` on every `AdapterRouteDecision`.
+//! - When no adapter matches (or no Chromium binary is found for `browser.launch`), `dispatch`
+//!   returns `ExecutionStatus::Unavailable` rather than falling back to shell commands.
+
 use crate::router::{ExecutionContext, ExecutionResult, ExecutionRouter, ExecutionStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,6 +18,7 @@ use son_windows::WindowsComputerUse;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Classification of the target surface for a computer-use tool invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUseTargetKind {
@@ -16,6 +28,7 @@ pub enum ComputerUseTargetKind {
     Unsupported,
 }
 
+/// Adapter chosen to execute a computer-use operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SelectedComputerUseAdapter {
@@ -25,6 +38,7 @@ pub enum SelectedComputerUseAdapter {
     NoneAvailable,
 }
 
+/// Explainable routing decision returned by `ComputerUseRouter::select_adapter`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdapterRouteDecision {
     pub target: String,
@@ -66,6 +80,7 @@ impl ComputerUseRouter {
         let lower_target = target_hint.trim().to_ascii_lowercase();
         let lower_tool = tool_name.trim().to_ascii_lowercase();
 
+        // Route web URLs, `browser.*` tools, and `brsess_*` session targets to isolated Chromium CDP.
         if lower_tool.starts_with("browser.")
             || lower_target.starts_with("http://")
             || lower_target.starts_with("https://")
@@ -89,6 +104,7 @@ impl ComputerUseRouter {
             };
         }
 
+        // Explicit screen capture/OCR/visual-grounding calls use the bounded visual adapter.
         if lower_tool == "computer.capture_screen"
             || lower_tool == "computer.read_screen"
             || lower_tool == "visual_interact"
@@ -103,6 +119,7 @@ impl ComputerUseRouter {
             };
         }
 
+        // Remaining `computer.*` and `uia_*` actions route to Windows Native + UI Automation APIs.
         if lower_tool.starts_with("computer.") || lower_tool.starts_with("uia_") {
             return AdapterRouteDecision {
                 target: target_hint.to_string(),
@@ -124,6 +141,7 @@ impl ComputerUseRouter {
         }
     }
 
+    /// Returns the list of detected Chromium-family browser kinds on the host.
     pub fn browser_kinds_available(&self) -> Vec<BrowserKind> {
         self.browser
             .installed_browsers()

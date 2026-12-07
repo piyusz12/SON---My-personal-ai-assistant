@@ -1,4 +1,11 @@
 // SON.Desktop/ViewModels/SettingsViewModel.cs — Structured 11-Category Preferences & Persistence ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Exposes user preferences across Appearance (theme, font scale, reduced motion via IThemeService),
+//     Runtime & Models (Ollama model selection, Adaptive Resource Governor mode via IPC), Windows startup/tray,
+//     storage paths, and capture-cache maintenance (gated by IConfirmationService).
+//   - Guards programmatic property hydration with `_isLoadingSettings` so loading from `app_settings.json`
+//     or backend IPC does not trigger redundant disk writes or IPC mutations.
 using System;
 using System.Collections.ObjectModel;
 using System.IO;
@@ -11,6 +18,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for categorized application settings, persisted JSON preferences, and runtime governor mode syncing.
+    /// </summary>
     public partial class SettingsViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -103,6 +113,7 @@ namespace SON.Desktop.ViewModels
             "BatterySaver",
         };
 
+        /// <summary>Loads settings from disk and initializes theme/tray state without firing change side effects.</summary>
         public SettingsViewModel(
             IIpcClient ipcClient,
             IThemeService? themeService = null,
@@ -223,6 +234,7 @@ namespace SON.Desktop.ViewModels
             _ => "Auto"
         };
 
+        /// <summary>Merges updated UI settings into <c>app_settings.json</c> while preserving unrelated keys.</summary>
         private void SaveSettings()
         {
             try
@@ -230,22 +242,36 @@ namespace SON.Desktop.ViewModels
                 string? dir = Path.GetDirectoryName(_settingsFilePath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
-                var json = JsonSerializer.Serialize(new
+                var map = new Dictionary<string, object?>(StringComparer.Ordinal);
+                if (File.Exists(_settingsFilePath))
                 {
-                    DefaultModel = SelectedModel,
-                    Theme = ThemeService.NormalizeThemeName(SelectedTheme),
-                    ReducedMotion = ReducedMotion,
-                    FontScale = ThemeService.NormalizeFontScale(SelectedFontScale),
-                    OllamaHost = OllamaHost,
-                    LaunchOnStartup = LaunchOnStartup,
-                    ContinueInTray = ContinueRunningInTray,
-                    RuntimeMode = NormalizeRuntimeModeKey(SelectedRuntimeMode)
-                }, new JsonSerializerOptions { WriteIndented = true });
+                    try
+                    {
+                        var existing = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(_settingsFilePath));
+                        if (existing != null)
+                        {
+                            foreach (var kv in existing) map[kv.Key] = kv.Value;
+                        }
+                    }
+                    catch { }
+                }
+
+                map["DefaultModel"] = SelectedModel;
+                map["Theme"] = ThemeService.NormalizeThemeName(SelectedTheme);
+                map["ReducedMotion"] = ReducedMotion;
+                map["FontScale"] = ThemeService.NormalizeFontScale(SelectedFontScale);
+                map["OllamaHost"] = OllamaHost;
+                map["LaunchOnStartup"] = LaunchOnStartup;
+                map["ContinueInTray"] = ContinueRunningInTray;
+                map["RuntimeMode"] = NormalizeRuntimeModeKey(SelectedRuntimeMode);
+
+                var json = JsonSerializer.Serialize(map, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(_settingsFilePath, json);
             }
             catch { }
         }
 
+        /// <summary>Reads persisted preferences from <c>app_settings.json</c> with safe defaults on missing/corrupt files.</summary>
         private void LoadSettings()
         {
             try
@@ -261,6 +287,8 @@ namespace SON.Desktop.ViewModels
                     ReducedMotion = rmp.GetBoolean();
                 if (root.TryGetProperty("FontScale", out var fsp) && fsp.GetString() is string fss)
                     SelectedFontScale = ThemeService.NormalizeFontScale(fss);
+                if (root.TryGetProperty("OllamaHost", out var ohp) && ohp.GetString() is string oh && !string.IsNullOrWhiteSpace(oh))
+                    OllamaHost = oh;
                 if (root.TryGetProperty("ContinueInTray", out var ctp) && (ctp.ValueKind == JsonValueKind.True || ctp.ValueKind == JsonValueKind.False))
                     ContinueRunningInTray = ctp.GetBoolean();
                 if (root.TryGetProperty("RuntimeMode", out var modeProp) && modeProp.GetString() is string rm && !string.IsNullOrWhiteSpace(rm))
@@ -269,6 +297,7 @@ namespace SON.Desktop.ViewModels
             catch { }
         }
 
+        /// <summary>Refreshes backend connection status, available models, and live runtime limits on navigation.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -287,36 +316,46 @@ namespace SON.Desktop.ViewModels
 
         private async Task RefreshLivePreferencesDataAsync()
         {
-            var models = await _ipcClient.ListModelsAsync();
-            if (models != null && models.Models.Count > 0)
+            try
             {
-                AvailableModels.Clear();
-                foreach (var m in models.Models) AvailableModels.Add(m);
-            }
+                var models = await _ipcClient.ListModelsAsync();
+                var st = await _ipcClient.GetRuntimeStatusAsync();
+                UiThread.Run(() =>
+                {
+                    if (models != null && models.Models.Count > 0)
+                    {
+                        AvailableModels.Clear();
+                        foreach (var m in models.Models) AvailableModels.Add(m);
+                    }
 
-            var st = await _ipcClient.GetRuntimeStatusAsync();
-            if (st != null)
-            {
-                _isLoadingSettings = true;
-                SelectedRuntimeMode = DisplayRuntimeModeKey(st.Limits.ConfiguredMode);
-                _isLoadingSettings = false;
-                RuntimeGovernorSummary = $"Mode: {st.Limits.EffectiveMode} (requested: {st.Limits.ConfiguredMode}) | Pressure: {st.Limits.PressureState} | Workflows<= {st.Limits.MaxConcurrentWorkflows} | Inference<= {st.Limits.MaxConcurrentInference}";
+                    if (st != null)
+                    {
+                        _isLoadingSettings = true;
+                        SelectedRuntimeMode = DisplayRuntimeModeKey(st.Limits.ConfiguredMode);
+                        _isLoadingSettings = false;
+                        RuntimeGovernorSummary = $"Mode: {st.Limits.EffectiveMode} (requested: {st.Limits.ConfiguredMode}) | Pressure: {st.Limits.PressureState} | Workflows<= {st.Limits.MaxConcurrentWorkflows} | Inference<= {st.Limits.MaxConcurrentInference}";
+                    }
+                });
             }
+            catch { }
         }
 
+        /// <summary>Runs an on-demand Named Pipe connection and handshake verification.</summary>
         [RelayCommand]
         public async Task TestConnectionAsync()
         {
             BackendStatus = "Testing Named Pipe IPC connection...";
             try
             {
-                if (!_ipcClient.IsConnected)
+                if (!_ipcClient.IsConnected && !await _ipcClient.ConnectAsync())
                 {
-                    await _ipcClient.ConnectAsync();
+                    BackendStatus = "Unavailable: Named Pipe backend did not respond.";
+                    return;
                 }
-                BackendStatus = _ipcClient.IsConnected
-                    ? "Verified: Native Rust Backend & PolicyEngine reachable."
-                    : "Unavailable: Named Pipe backend did not respond.";
+                var hs = await _ipcClient.HandshakeAsync();
+                BackendStatus = hs != null && string.Equals(hs.Status, "AUTHENTICATED", StringComparison.Ordinal)
+                    ? "Verified: Native Rust Backend & PolicyEngine authenticated."
+                    : $"Handshake Failed: {hs?.Error ?? hs?.Status ?? "Unauthorized"}";
             }
             catch (Exception ex)
             {
@@ -324,6 +363,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Prompts for confirmation and deletes cached PNG screenshots from <see cref="ScreenshotsDirectoryPath"/>.</summary>
         [RelayCommand]
         public async Task ClearCaptureCacheAsync()
         {

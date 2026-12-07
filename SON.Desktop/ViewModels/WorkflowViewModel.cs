@@ -1,4 +1,11 @@
 // SON.Desktop/ViewModels/WorkflowViewModel.cs — Autonomous Agent & Durable Workflow Workspace ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Drives the Workflows page for SON V4 durable multi-step plans: submission (`workflow.create`),
+//     filtering, step/checkpoint inspection, step-level approvals (`workflow.approve`/`reject`), pause/resume/cancel/retry/replan,
+//     and incremental event log streaming (`workflow.get_events` using `_lastEventSeq`).
+//   - Also hosts the embedded V4.1 Computer Use & Browser Session side panel (window UIA inspection, capture, and browser tabs).
+//   - Polls non-terminal workflows every 2s while active via OnNavigatedTo/OnNavigatedFrom.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -13,6 +20,10 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for managing durable multi-step workflows, approval gates, event logs,
+    /// and embedded browser/window computer-use inspection.
+    /// </summary>
     public partial class WorkflowViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -112,12 +123,14 @@ namespace SON.Desktop.ViewModels
             _ipcClient = ipcClient;
         }
 
+        /// <summary>Refreshes workflow list and computer-use status and starts 2s live polling when active.</summary>
         public override void OnNavigatedTo()
         {
             _ = RefreshDashboardAsync();
             StartPolling();
         }
 
+        /// <summary>Cancels background workflow polling when navigating away.</summary>
         public override void OnNavigatedFrom()
         {
             _pollCts?.Cancel();
@@ -125,6 +138,9 @@ namespace SON.Desktop.ViewModels
             _pollCts = null;
         }
 
+        /// <summary>
+        /// Polls the currently selected non-terminal workflow and dashboard list every 2 seconds.
+        /// </summary>
         private void StartPolling()
         {
             _pollCts?.Cancel();
@@ -261,6 +277,9 @@ namespace SON.Desktop.ViewModels
             ApplyDetailOnUi(detail, events);
         }
 
+        /// <summary>
+        /// Fetches the selected workflow's full detail and appends only new events since <c>_lastEventSeq</c>.
+        /// </summary>
         private async Task RefreshSelectedWorkflowAsync(CancellationToken ct)
         {
             var id = SelectedDetail?.Workflow.WorkflowId;
@@ -274,6 +293,9 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>
+        /// Projects a <see cref="WorkflowDetailDto"/> onto UI-bound observable collections on the Dispatcher thread.
+        /// </summary>
         private void ApplyDetailOnUi(WorkflowDetailDto detail, List<WorkflowEventDto>? events, bool appendEvents = false)
         {
             RunOnUi(() =>
@@ -327,6 +349,7 @@ namespace SON.Desktop.ViewModels
             });
         }
 
+        /// <summary>Creates, auto-plans, and optionally auto-executes a new durable workflow from <see cref="ObjectiveInput"/>.</summary>
         [RelayCommand]
         public async Task SubmitObjectiveAsync()
         {
@@ -375,6 +398,27 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>
+        /// Shared helper that applies the updated workflow state returned by approve/reject/pause/resume/cancel/retry/replan RPCs.
+        /// </summary>
+        private async Task ApplyTransitionResultAsync(WorkflowDetailDto? updated, string actionName)
+        {
+            if (updated == null)
+            {
+                RunOnUi(() => StatusBanner = $"{actionName} failed: backend returned no response.");
+                return;
+            }
+            if (!string.IsNullOrEmpty(updated.ErrorMessage) || string.IsNullOrEmpty(updated.Workflow.WorkflowId))
+            {
+                string err = string.IsNullOrEmpty(updated.ErrorMessage) ? "Operation rejected by workflow state machine." : updated.ErrorMessage!;
+                RunOnUi(() => StatusBanner = $"{actionName} rejected: {err}");
+                return;
+            }
+            var events = await _ipcClient.GetWorkflowEventsAsync(updated.Workflow.WorkflowId, 0);
+            ApplyDetailOnUi(updated, events);
+            await RefreshDashboardListOnlyAsync(CancellationToken.None);
+        }
+
         [RelayCommand]
         public async Task ApproveTicketAsync(WorkflowApprovalDto? approval)
         {
@@ -383,13 +427,9 @@ namespace SON.Desktop.ViewModels
             try
             {
                 var updated = await _ipcClient.ApproveWorkflowStepAsync(SelectedDetail.Workflow.WorkflowId, approval.ApprovalId, autoResume: true);
-                if (updated != null)
-                {
-                    var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                    ApplyDetailOnUi(updated, events);
-                    await RefreshDashboardListOnlyAsync(CancellationToken.None);
-                }
+                await ApplyTransitionResultAsync(updated, "Approve step");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Approve failed: {ex.Message}"); }
             finally
             {
                 IsBusy = false;
@@ -404,13 +444,9 @@ namespace SON.Desktop.ViewModels
             try
             {
                 var updated = await _ipcClient.RejectWorkflowStepAsync(SelectedDetail.Workflow.WorkflowId, approval.ApprovalId, "Rejected from WPF Workflow Gateway");
-                if (updated != null)
-                {
-                    var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                    ApplyDetailOnUi(updated, events);
-                    await RefreshDashboardListOnlyAsync(CancellationToken.None);
-                }
+                await ApplyTransitionResultAsync(updated, "Reject step");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Reject failed: {ex.Message}"); }
             finally
             {
                 IsBusy = false;
@@ -421,52 +457,56 @@ namespace SON.Desktop.ViewModels
         public async Task PauseSelectedAsync()
         {
             if (SelectedDetail == null) return;
-            var updated = await _ipcClient.PauseWorkflowAsync(SelectedDetail.Workflow.WorkflowId);
-            if (updated != null)
+            IsBusy = true;
+            try
             {
-                var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                ApplyDetailOnUi(updated, events);
-                await RefreshDashboardListOnlyAsync(CancellationToken.None);
+                var updated = await _ipcClient.PauseWorkflowAsync(SelectedDetail.Workflow.WorkflowId);
+                await ApplyTransitionResultAsync(updated, "Pause workflow");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Pause failed: {ex.Message}"); }
+            finally { IsBusy = false; }
         }
 
         [RelayCommand]
         public async Task ResumeSelectedAsync()
         {
             if (SelectedDetail == null) return;
-            var updated = await _ipcClient.ResumeWorkflowAsync(SelectedDetail.Workflow.WorkflowId);
-            if (updated != null)
+            IsBusy = true;
+            try
             {
-                var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                ApplyDetailOnUi(updated, events);
-                await RefreshDashboardListOnlyAsync(CancellationToken.None);
+                var updated = await _ipcClient.ResumeWorkflowAsync(SelectedDetail.Workflow.WorkflowId);
+                await ApplyTransitionResultAsync(updated, "Resume workflow");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Resume failed: {ex.Message}"); }
+            finally { IsBusy = false; }
         }
 
         [RelayCommand]
         public async Task CancelSelectedAsync()
         {
             if (SelectedDetail == null) return;
-            var updated = await _ipcClient.CancelWorkflowAsync(SelectedDetail.Workflow.WorkflowId);
-            if (updated != null)
+            IsBusy = true;
+            try
             {
-                var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                ApplyDetailOnUi(updated, events);
-                await RefreshDashboardListOnlyAsync(CancellationToken.None);
+                var updated = await _ipcClient.CancelWorkflowAsync(SelectedDetail.Workflow.WorkflowId);
+                await ApplyTransitionResultAsync(updated, "Cancel workflow");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Cancel failed: {ex.Message}"); }
+            finally { IsBusy = false; }
         }
 
         [RelayCommand]
         public async Task RetrySelectedStepAsync(WorkflowStepDto? step)
         {
             if (step == null || SelectedDetail == null) return;
-            var updated = await _ipcClient.RetryWorkflowStepAsync(SelectedDetail.Workflow.WorkflowId, step.StepId, autoResume: true);
-            if (updated != null)
+            IsBusy = true;
+            try
             {
-                var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                ApplyDetailOnUi(updated, events);
-                await RefreshDashboardListOnlyAsync(CancellationToken.None);
+                var updated = await _ipcClient.RetryWorkflowStepAsync(SelectedDetail.Workflow.WorkflowId, step.StepId, autoResume: true);
+                await ApplyTransitionResultAsync(updated, "Retry step");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Retry failed: {ex.Message}"); }
+            finally { IsBusy = false; }
         }
 
         [RelayCommand]
@@ -477,13 +517,9 @@ namespace SON.Desktop.ViewModels
             try
             {
                 var updated = await _ipcClient.PlanWorkflowAsync(SelectedDetail.Workflow.WorkflowId, autoExecute: AutoExecuteOnPlan, isRevision: true);
-                if (updated != null)
-                {
-                    var events = await _ipcClient.GetWorkflowEventsAsync(SelectedDetail.Workflow.WorkflowId, 0);
-                    ApplyDetailOnUi(updated, events);
-                    await RefreshDashboardListOnlyAsync(CancellationToken.None);
-                }
+                await ApplyTransitionResultAsync(updated, "Replan workflow");
             }
+            catch (Exception ex) { RunOnUi(() => StatusBanner = $"Replan failed: {ex.Message}"); }
             finally
             {
                 IsBusy = false;
@@ -631,6 +667,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Formats a concise summary of the target tool and arguments for a pending step approval card.</summary>
         private static string BuildApprovalTargetSummary(WorkflowApprovalDto approval, WorkflowStepDto? step)
         {
             if (step == null)

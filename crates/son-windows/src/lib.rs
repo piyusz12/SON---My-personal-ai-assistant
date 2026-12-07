@@ -3,12 +3,19 @@
 //! Replaces legacy Python Win32/psutil/subprocess/UIA/capture code (`tools/windows_control.py`,
 //! `core/execution/tier1_native`, `tier2_shell`, `tier3_uia`, `native_windows/`) with
 //! type-safe Rust wrappers around Windows APIs (`windows-rs`), `sysinfo`, and bounded executors.
+//!
+//! Covers CoreAudio volume (`audio_ctl`), Win32 clipboard (`clipboard`), WinRT OCR (`ocr`),
+//! GDI capture and `SendInput` (`input`), COM STA UI Automation (`ui_automation`), window
+//! lifecycle (`window`), high-level app automation (`computer_use`), jailed filesystem & OpenXML
+//! (`filesystem`), allowlisted processes/shell (`process`, `shell`), and telemetry (`monitoring`).
 
 pub mod audio_ctl;
 pub mod clipboard;
 pub mod computer_use;
+pub mod dpapi;
 pub mod filesystem;
 pub mod input;
+pub mod job_object;
 pub mod monitoring;
 pub mod ocr;
 pub mod process;
@@ -22,10 +29,12 @@ pub use computer_use::{
     AdapterTier, ApplicationCapability, ComputerUseError, WindowInspectionReport,
     WindowsActionOutcome, WindowsComputerUse,
 };
+pub use dpapi::{dpapi_protect, dpapi_unprotect, DpapiError, DpapiSecretVault};
 pub use filesystem::{FileEntry, FsError, OfficeDocFormat, SafeFilesystem};
 pub use input::{
     CaptureEnvironmentReport, CaptureResult, DesktopCaptureState, HotkeySpec, ScreenInputController,
 };
+pub use job_object::{JobObjectError, JobObjectLimits, JobObjectStatus, WinJobObject};
 pub use monitoring::{BatteryInfo, DisplayMetrics, SystemMonitor, SystemSnapshot};
 pub use ocr::{NativeOcr, OcrError};
 pub use process::{ExecutableEntry, NativeProcessManager, ProcessInfo};

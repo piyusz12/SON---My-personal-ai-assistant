@@ -1,4 +1,12 @@
+//! Pure-Rust RMS energy Voice Activity Detector (VAD) and speech segmenter.
+//!
+//! Operates on 16-bit mono PCM audio frames to detect speech onset with
+//! consecutive-frame hysteresis (filtering transient clicks) and segment long
+//! recordings into padded utterance slices for offline STT.
+
 use serde::{Deserialize, Serialize};
+
+/// Sample-indexed and millisecond-indexed bounds of a detected speech region.
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeechSegment {
@@ -34,6 +42,7 @@ pub fn segment_speech_pcm_i16(
         match dec {
             VadDecision::Speech => {
                 if active_start.is_none() {
+                    // Include one leading frame (20ms) so initial consonants are not clipped.
                     active_start = Some(offset.saturating_sub(frame_len));
                 }
                 last_voice_end = end;
@@ -43,6 +52,7 @@ pub fn segment_speech_pcm_i16(
                 if let Some(start_idx) = active_start {
                     silence_run += 1;
                     if silence_run >= silence_frames_limit {
+                        // Append one trailing frame (20ms) for smooth word endings before closing segment.
                         let pad_end = (last_voice_end + frame_len).min(samples.len());
                         segments.push(SpeechSegment {
                             start_sample: start_idx,
@@ -59,6 +69,7 @@ pub fn segment_speech_pcm_i16(
         offset = end;
     }
 
+    // Flush any active speech segment that continued until the end of the buffer.
     if let Some(start_idx) = active_start {
         let end_idx = last_voice_end.max(start_idx).min(samples.len());
         segments.push(SpeechSegment {
@@ -71,6 +82,7 @@ pub fn segment_speech_pcm_i16(
     segments
 }
 
+/// Frame-level classification emitted by `EnergyVad`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VadDecision {
     Silence,
@@ -92,6 +104,7 @@ impl Default for EnergyVad {
 }
 
 impl EnergyVad {
+    /// Create a VAD requiring `min_speech_frames` consecutive frames above `rms_threshold`.
     pub fn new(rms_threshold: f32, min_speech_frames: usize) -> Self {
         Self {
             rms_threshold: rms_threshold.max(0.001),
@@ -100,6 +113,7 @@ impl EnergyVad {
         }
     }
 
+    /// Compute normalized RMS energy for `samples` and return `(VadDecision, rms)`.
     pub fn process_pcm_i16(&mut self, samples: &[i16]) -> (VadDecision, f32) {
         if samples.is_empty() {
             return (VadDecision::Silence, 0.0);
@@ -110,6 +124,7 @@ impl EnergyVad {
             sq_sum += norm * norm;
         }
         let rms = (sq_sum / samples.len() as f64).sqrt() as f32;
+        // Require consecutive above-threshold frames to reject brief mic pops or keystrokes.
         if rms >= self.rms_threshold {
             self.consecutive_speech += 1;
         } else {
@@ -123,6 +138,7 @@ impl EnergyVad {
         (decision, rms)
     }
 
+    /// Clear consecutive speech history between utterances.
     pub fn reset(&mut self) {
         self.consecutive_speech = 0;
     }

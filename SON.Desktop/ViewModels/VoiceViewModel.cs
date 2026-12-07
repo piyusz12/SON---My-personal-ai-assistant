@@ -1,4 +1,10 @@
 // SON.Desktop/ViewModels/VoiceViewModel.cs — Local WASAPI Speech & Honest Multilingual Voice ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Manages local WASAPI microphone capture (`voice_listen` / `voice_stop`), local TTS playback (`voice_speak`),
+//     and audio device discovery (`voice_devices`, `stt_capabilities`).
+//   - Enforces honest capability reporting: if Hindi/Hinglish Whisper GGML weights are not provisioned,
+//     surfaces the missing-model notice instead of silently falling back to English STT.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -12,6 +18,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for local speech recognition, neural/SAPI voice synthesis, and audio device selection.
+    /// </summary>
     public partial class VoiceViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -113,6 +122,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Discovers audio input/output devices and installed STT/TTS engines on navigation.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -128,6 +138,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Queries <c>voice_devices</c> and <c>stt_capabilities</c> to update device lists and engine readiness.</summary>
         [RelayCommand]
         public async Task RefreshCapabilitiesAndDevicesAsync()
         {
@@ -175,6 +186,7 @@ namespace SON.Desktop.ViewModels
             });
         }
 
+        /// <summary>Updates the UI availability notice so unprovisioned offline language packs are clearly disclosed.</summary>
         private void UpdateLanguageHonestyNotice(string? guide = null)
         {
             if (SelectedLanguage.Contains("Hindi", StringComparison.OrdinalIgnoreCase))
@@ -193,6 +205,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Starts or cancels a local WASAPI voice capture and auto-chat turn.</summary>
         [RelayCommand(AllowConcurrentExecutions = true)]
         private async Task ToggleRecordingAsync()
         {
@@ -261,6 +274,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Speaks the latest assistant voice response (or a readiness test phrase) via local TTS.</summary>
         [RelayCommand]
         public async Task SpeakLastResponseAsync()
         {
@@ -284,6 +298,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Cancels any active voice capture and stops backend TTS playback.</summary>
         [RelayCommand]
         public async Task StopSpeakingAsync()
         {

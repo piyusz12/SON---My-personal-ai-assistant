@@ -1,3 +1,8 @@
+//! Win32 top-level window discovery, UWP child PID resolution, and window manipulation.
+//!
+//! Bridges SON to `EnumWindows`, `GetForegroundWindow`, `ShowWindow`, `SetWindowPos`,
+//! `SystemParametersInfoW` (work-area snapping), and direct child-edit `WM_CHAR` delivery.
+
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::path::Path;
@@ -15,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CHAR,
 };
 
+/// Errors from missing window handles, invalid snap targets, or Win32 API calls.
 #[derive(Debug, Error)]
 pub enum WindowError {
     #[error("No visible window found matching '{0}'.")]
@@ -27,6 +33,7 @@ pub enum WindowError {
     Win32(String),
 }
 
+/// Win32 screen-space rectangle (`left`, `top`, `right`, `bottom`) for a window or control.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WindowBounds {
     pub left: i32,
@@ -49,6 +56,7 @@ impl WindowBounds {
     }
 }
 
+/// Metadata for a visible top-level Win32 or UWP window.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WindowInfo {
     pub hwnd: isize,
@@ -62,9 +70,11 @@ pub struct WindowInfo {
     pub bounds: WindowBounds,
 }
 
+/// Stateless Win32 window enumeration, focus, snapping, and edit-control helper.
 #[derive(Debug, Default)]
 pub struct WindowManager;
 
+// RAII wrapper guaranteeing `CloseHandle` runs on every `OpenProcess` handle.
 struct HandleGuard(HANDLE);
 impl Drop for HandleGuard {
     fn drop(&mut self) {
@@ -137,6 +147,8 @@ unsafe fn build_window_info(hwnd: HWND, title: String) -> WindowInfo {
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
 
     let mut resolved_pid = pid;
+    // Windows 11 UWP apps run inside an `ApplicationFrameWindow` owned by `ApplicationFrameHost.exe`;
+    // scan child windows for the first distinct PID to resolve the actual hosted app process.
     let mut is_uwp_frame = class_name.eq_ignore_ascii_case("ApplicationFrameWindow");
     if is_uwp_frame {
         let mut probe = ChildPidProbe {
@@ -223,6 +235,7 @@ unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL 
 }
 
 impl WindowManager {
+    /// Enumerate all visible titled top-level windows, optionally filtered by `query`.
     pub fn list_open_windows(query: &str) -> Vec<WindowInfo> {
         let mut state = EnumState {
             query_lower: query.trim().to_ascii_lowercase(),
@@ -245,6 +258,7 @@ impl WindowManager {
         }
         let q = query.trim().to_ascii_lowercase();
         candidates.sort_by(|a, b| {
+            // Prefer exact title/process matches and windows with a non-zero visible rectangle.
             let score = |w: &WindowInfo| -> (u8, i32) {
                 let proc_stem = w.process_name.trim_end_matches(".exe").to_ascii_lowercase();
                 let exact = u8::from(
@@ -260,6 +274,7 @@ impl WindowManager {
         Ok(candidates.remove(0))
     }
 
+    /// Return metadata for the current foreground Win32 window, if any.
     pub fn get_active_window() -> Option<WindowInfo> {
         // SAFETY: `GetForegroundWindow` returns nullable HWND.
         unsafe {
@@ -286,6 +301,7 @@ impl WindowManager {
         Self::find_best_window(title_query)
     }
 
+    /// Restore and bring the best matching window for `title_query` to the foreground.
     pub fn activate_window(title_query: &str) -> Result<WindowInfo, WindowError> {
         let info = Self::find_hwnd(title_query)?;
         let hwnd = HWND(info.hwnd as *mut c_void);
@@ -356,6 +372,7 @@ impl WindowManager {
         Ok(class_name)
     }
 
+    /// Minimize the best matching window for `title_query`.
     pub fn minimize_window(title_query: &str) -> Result<WindowInfo, WindowError> {
         let info = Self::find_hwnd(title_query)?;
         let hwnd = HWND(info.hwnd as *mut core::ffi::c_void);
@@ -366,6 +383,7 @@ impl WindowManager {
         Ok(info)
     }
 
+    /// Maximize the best matching window for `title_query`.
     pub fn maximize_window(title_query: &str) -> Result<WindowInfo, WindowError> {
         let info = Self::find_hwnd(title_query)?;
         let hwnd = HWND(info.hwnd as *mut core::ffi::c_void);
@@ -376,6 +394,7 @@ impl WindowManager {
         Ok(info)
     }
 
+    /// Restore the best matching window for `title_query` from minimized/maximized state.
     pub fn restore_window(title_query: &str) -> Result<WindowInfo, WindowError> {
         let info = Self::find_hwnd(title_query)?;
         let hwnd = HWND(info.hwnd as *mut core::ffi::c_void);
@@ -386,6 +405,7 @@ impl WindowManager {
         Ok(info)
     }
 
+    /// Snap a window to `left`, `right`, `top`, `bottom`, or `full` of the desktop work area.
     pub fn snap_window(title_query: &str, position: &str) -> Result<WindowInfo, WindowError> {
         let pos = position.trim().to_ascii_lowercase();
         if !matches!(pos.as_str(), "left" | "right" | "top" | "bottom" | "full") {
@@ -394,6 +414,7 @@ impl WindowManager {
         let info = Self::find_hwnd(title_query)?;
         let hwnd = HWND(info.hwnd as *mut core::ffi::c_void);
 
+        // Query `SPI_GETWORKAREA` instead of raw screen size so snapped windows do not overlap the taskbar.
         let mut work_area = RECT::default();
         // SAFETY: `work_area` points to valid `RECT` on stack.
         unsafe {

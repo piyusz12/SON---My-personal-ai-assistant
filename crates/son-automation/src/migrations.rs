@@ -1,3 +1,15 @@
+//! SQLite schema migrations and pragmas for `AutomationStore`.
+//!
+//! # Role in SON
+//! Initializes and upgrades the tables backing persistent background routines (`routines`,
+//! `routine_runs`, `routine_events`, `trigger_dedup_keys`, `queued_triggers`,
+//! `event_source_health`, `notifications`, and `automation_settings`).
+//!
+//! # Persistence Invariants
+//! - Enables WAL mode, `PRAGMA foreign_keys = ON`, `busy_timeout = 5000`, and bounded cache/mmap
+//!   settings before applying missing migrations inside explicit transactions.
+//! - Deleting a routine cascades to `routine_runs` and `queued_triggers` via foreign keys.
+
 use crate::error::AutomationError;
 use chrono::Utc;
 use rusqlite::Connection;
@@ -8,6 +20,7 @@ struct Migration {
     sql: &'static str,
 }
 
+// Ordered SQLite DDL migrations tracked in `schema_migrations`.
 const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     name: "initial_v4_2_background_automation_schema",
@@ -153,6 +166,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
     "#,
 }];
 
+/// Configure SQLite performance/safety pragmas and apply any unapplied automation migrations.
 pub fn apply_migrations(conn: &mut Connection) -> Result<(), AutomationError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;

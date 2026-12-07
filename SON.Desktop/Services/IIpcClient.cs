@@ -1,4 +1,10 @@
 // SON.Desktop/Services/IIpcClient.cs — IPC Client Interface
+//
+// Architectural role in SON.Desktop:
+//   - Defines the async RPC contract between WPF ViewModels/services and the native Rust backend (`son-backend.exe`).
+//   - Groups IPC operations by capability area: session handshake, chat, hardware/runtime governor, security/approvals,
+//     memory, vision, voice, durable workflows (V4), browser & computer use (V4.1), background automation (V4.2),
+//     self-healing diagnostics & support bundles (V4.5), and model/voice device listings (V4.6).
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -7,14 +13,23 @@ using SON.Desktop.Models;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// Abstraction over the length-prefixed Named Pipe JSON IPC channel to the SON backend.
+    /// </summary>
     public interface IIpcClient : IDisposable
     {
+        /// <summary>Gets whether the primary IPC pipe slot is currently connected.</summary>
         bool IsConnected { get; }
+        /// <summary>Gets the active backend session identifier assigned during handshake.</summary>
         string? ActiveSessionId { get; }
+        /// <summary>Gets the authenticated user ID for the active session.</summary>
         string? ActiveUserId { get; }
+        /// <summary>Gets the active LLM model name reported by the backend.</summary>
         string? ActiveModel { get; }
+        /// <summary>Gets or sets the ephemeral shared-secret token sent during pipe handshake.</summary>
         string? AuthToken { get; set; }
 
+        /// <summary>Raised when the primary IPC pipe transitions between connected and disconnected states.</summary>
         event EventHandler<bool>? ConnectionChanged;
 
         Task<bool> ConnectAsync(CancellationToken cancellationToken = default);
@@ -93,6 +108,52 @@ namespace SON.Desktop.Services
         Task<SttCapabilitiesResultDto?> GetSttCapabilitiesAsync(CancellationToken cancellationToken = default);
         Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default);
         Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default);
+
+        // SON V4.7 Managed Python Extensions IPC Operations
+        Task<PythonRuntimeSnapshotDto?> GetPythonStatusAsync(CancellationToken cancellationToken = default);
+        Task<PythonRuntimeSnapshotDto?> RefreshPythonRuntimeAsync(CancellationToken cancellationToken = default);
+        Task<(bool Success, PythonWorkerSummaryDto? Worker, string Message)> ControlPythonWorkerAsync(string workerId, string action, CancellationToken cancellationToken = default);
+        Task<PythonWorkerInspectDto?> InspectPythonWorkerAsync(string workerId, CancellationToken cancellationToken = default);
+        Task<PythonEnvironmentCheckDto?> CheckPythonEnvironmentAsync(string? workerId = null, CancellationToken cancellationToken = default);
+        Task<(string? SdkDocPath, string? ReadmePath)> GetPythonDocsAsync(CancellationToken cancellationToken = default);
+
+        // SON V5.0 Personalized Provider-Agnostic AI Agent Platform Operations
+        Task<ChatResult?> SendChatV5Async(string prompt, string? conversationId = null, string? agentMode = null, string? operatingMode = null, string? providerId = null, bool cloudConfirmed = false, CancellationToken cancellationToken = default);
+        Task<ProfileListResultDto?> ListProfilesAsync(CancellationToken cancellationToken = default);
+        Task<ProfileRecordDto?> GetActiveProfileAsync(CancellationToken cancellationToken = default);
+        Task<ProfileRecordDto?> CreateProfileAsync(string assistantName, string ownerDisplayName, string preset, string operatingMode, CancellationToken cancellationToken = default);
+        Task<ProfileRecordDto?> SwitchProfileAsync(string profileId, CancellationToken cancellationToken = default);
+        Task<ProfileRecordDto?> RenameAssistantAsync(string name, List<string>? aliases = null, string? profileId = null, CancellationToken cancellationToken = default);
+        Task<ProfileRecordDto?> UpdateOnboardingAsync(object payload, CancellationToken cancellationToken = default);
+        Task<ProfileRecordDto?> UpdatePrivacyAsync(object payload, CancellationToken cancellationToken = default);
+        Task<(bool Success, string? ExportPath, string Message)> ExportProfileAsync(string? profileId = null, string? destinationPath = null, bool confirmed = true, CancellationToken cancellationToken = default);
+        Task<(bool Success, string Message)> DeleteProfileAsync(string profileId, bool confirmed = true, CancellationToken cancellationToken = default);
+
+        Task<ProviderListResultDto?> ListProvidersAsync(CancellationToken cancellationToken = default);
+        Task<ProviderConfigDto?> UpsertProviderAsync(ProviderConfigDto config, string? apiKey = null, CancellationToken cancellationToken = default);
+        Task<bool> SetActiveProviderAsync(string providerId, CancellationToken cancellationToken = default);
+        Task<bool> SetTaskRouteAsync(string taskRole, string? providerId, string? model, CancellationToken cancellationToken = default);
+        Task<ProviderHealthReportDto?> TestProviderAsync(string providerId, CancellationToken cancellationToken = default);
+        Task<bool> ClearProviderKeyAsync(string providerId, CancellationToken cancellationToken = default);
+        Task<bool> RemoveProviderAsync(string providerId, CancellationToken cancellationToken = default);
+        Task<List<ProviderUsageStatsDto>> GetUsageSnapshotAsync(CancellationToken cancellationToken = default);
+
+        Task<List<ConnectorSummaryDto>> ListConnectorsAsync(CancellationToken cancellationToken = default);
+        Task<ConnectorSummaryDto?> ConfigureConnectorAsync(ConnectorSummaryDto cfg, CancellationToken cancellationToken = default);
+        Task<OAuthPkceBeginDto?> BeginConnectorOAuthAsync(string connectorId, string? clientId, string redirectUri, CancellationToken cancellationToken = default);
+        Task<ConnectorSummaryDto?> CompleteConnectorOAuthAsync(string connectorId, string? clientId, string code, string state, CancellationToken cancellationToken = default);
+        Task<ConnectorSummaryDto?> SetConnectorTokenAsync(string connectorId, string token, string? accountLabel = null, CancellationToken cancellationToken = default);
+        Task<(bool Connected, string Message)> TestConnectorAsync(string connectorId, CancellationToken cancellationToken = default);
+        Task<ConnectorSummaryDto?> DisconnectConnectorAsync(string connectorId, CancellationToken cancellationToken = default);
+
+        Task<List<SkillRecordDto>> ListSkillsAsync(CancellationToken cancellationToken = default);
+        Task<bool> SetSkillEnabledAsync(string skillId, bool enabled, CancellationToken cancellationToken = default);
+        Task<SkillRecordDto?> InstallSkillAsync(string skillId, string name, string description, string instructions, List<string> triggers, List<string> permissions, CancellationToken cancellationToken = default);
+        Task<bool> DeleteSkillAsync(string skillId, CancellationToken cancellationToken = default);
+
+        Task<bool> EditMemoryFactAsync(long id, string fact, string? category = null, CancellationToken cancellationToken = default);
+        Task<int> ClearMemoryCategoryAsync(string category, CancellationToken cancellationToken = default);
+        Task<bool> SetMemoryEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
     }
 }
 

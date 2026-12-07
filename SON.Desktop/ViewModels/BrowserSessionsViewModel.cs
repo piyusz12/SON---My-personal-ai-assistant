@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/BrowserSessionsViewModel.cs — Isolated Chromium CDP Browser Sessions ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Manages isolated Chromium DevTools Protocol (CDP) browser sessions (`browser.create_session`, `list_tabs`,
+//     `inspect_tab`, `close_session`) that never import user cookies or credentials.
+//   - Displays prompt-injection and CAPTCHA/MFA safety flags returned by PageObservationDto.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -11,6 +16,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for launching, inspecting, and closing isolated Chromium CDP browser sessions and tabs.
+    /// </summary>
     public partial class BrowserSessionsViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -32,6 +40,7 @@ namespace SON.Desktop.ViewModels
             _ipcClient = ipcClient;
         }
 
+        /// <summary>Refreshes installed browsers and active isolated CDP sessions on navigation.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -100,6 +109,7 @@ namespace SON.Desktop.ViewModels
             });
         }
 
+        /// <summary>Launches a new isolated browser session using the selected browser kind and headless option.</summary>
         [RelayCommand]
         public async Task OpenSessionAsync()
         {
@@ -130,6 +140,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Captures a guarded DOM/accessibility observation for the chosen browser tab.</summary>
         [RelayCommand]
         public async Task SwitchAndInspectTabAsync(BrowserTabDto? tab)
         {
@@ -156,6 +167,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Terminates the selected isolated browser session and clears its tab/observation state.</summary>
         [RelayCommand]
         public async Task CloseSelectedSessionAsync(BrowserSessionDto? session)
         {

@@ -1,3 +1,32 @@
+//! Background Automation & Trigger Engine (`AutomationEngine`).
+//!
+//! # Role in SON
+//! Runs SON's persistent background routines: manages routine CRUD/lifecycle, reconciles schedules
+//! and interrupted runs on startup, enforces idempotency, quotas, overlap policies, and autonomy
+//! profiles, executes each routine run as a durable `WorkflowEngine` workflow, and drives the
+//! adaptive background runtime loop (`run_background_loop`).
+//!
+//! # Data Flow
+//! 1. Triggers originate from `tick_once` (Interval/Calendar/OneTime schedules, debounced FS
+//!    events, `ProcessTriggerMonitor`, `ConditionMonitor`, queued overlap runs), OS `notify`
+//!    filesystem watchers (`fs_rx`), internal `EventBus` events (`bus_rx`), or manual `run_now`.
+//! 2. `dispatch_trigger` checks routine enabled/global-pause state, payload byte limits, durable
+//!    idempotency (`claim_idempotency_key`), total/daily quotas, and `OverlapPolicy`
+//!    (`Skip`, `Coalesce`, or `BoundedQueue`), then inserts a `RoutineRunRecord`.
+//! 3. `execute_run_via_workflow` acquires a `Semaphore(max_concurrent_runs)` permit, wraps trigger
+//!    payloads as untrusted content, creates a `WorkflowEngine` workflow, enforces
+//!    `autonomy::enforce_routine_*` (including after dynamic LLM planning), runs the workflow
+//!    under `max_runtime_seconds` + cancellation, and syncs run/routine states and notifications.
+//!
+//! # Concurrency & Resource Invariants
+//! - Concurrent active runs are bounded by `active_run_sem` (`max_concurrent_runs`, default 2),
+//!   and global LLM planning calls are rate-limited (`max_model_calls_per_hour_global`).
+//! - `run_background_loop` reconciles OS `notify` watchers only when `store.mutation_seq()` changes
+//!   and computes adaptive sleep intervals via `AdaptiveResourceGovernor` + earliest `next_run_at`
+//!   so idle CPU/disk churn stays minimal.
+//! - Consecutive failures reaching `auto_pause_after_failures` automatically pause and disable the
+//!   offending routine.
+
 use crate::autonomy::{
     enforce_routine_plan_security, enforce_routine_planned_steps,
     validate_routine_definition_security, wrap_trigger_payload_untrusted,
@@ -48,6 +77,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// Global capacity, concurrency, payload-size, and LLM rate-limit configuration for `AutomationEngine`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutomationEngineConfig {
     pub max_active_routines: usize,
@@ -71,6 +101,7 @@ impl Default for AutomationEngineConfig {
     }
 }
 
+/// Summary of startup routine loading, interrupted-run recovery, and missed-schedule reconciliation.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AutomationRecoveryReport {
     pub loaded_routines: usize,
@@ -82,6 +113,7 @@ pub struct AutomationRecoveryReport {
     pub completed_reconciled: usize,
 }
 
+/// Orchestrates persistent background routines, trigger sources, security gates, and workflow execution.
 pub struct AutomationEngine {
     pub config: AutomationEngineConfig,
     pub store: Arc<AutomationStore>,
@@ -120,6 +152,7 @@ impl std::fmt::Debug for AutomationEngine {
 }
 
 impl AutomationEngine {
+    /// Open `AutomationStore`, initialize trigger monitors/semaphores, and register health status.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         db_path: impl AsRef<Path>,
@@ -174,6 +207,7 @@ impl AutomationEngine {
         }))
     }
 
+    /// Attach the adaptive resource governor so `run_background_loop` honors battery/load polling intervals.
     pub fn set_governor(&self, governor: Arc<AdaptiveResourceGovernor>) {
         *self.governor.lock() = Some(governor);
         self.store.wakeup_handle().notify_one();
@@ -188,6 +222,7 @@ impl AutomationEngine {
             .store(count, Ordering::Relaxed);
     }
 
+    /// Validate trigger/timezone/autonomy/roots, persist a new routine, and seed any FS snapshot.
     pub fn create_routine(
         &self,
         req: CreateRoutineRequest,
@@ -367,6 +402,7 @@ impl AutomationEngine {
         Ok(rec)
     }
 
+    /// Validate and apply partial updates to a routine, incrementing its `version` to invalidate stale approvals.
     pub fn update_routine(
         &self,
         routine_id: &str,
@@ -585,6 +621,7 @@ impl AutomationEngine {
         })
     }
 
+    /// Set `global_paused` and cooperatively pause all currently active routine workflows.
     pub fn pause_all(&self, actor: &str) -> Result<(), AutomationError> {
         self.store.set_global_paused(true)?;
         let active = self.store.list_active_runs()?;
@@ -609,6 +646,7 @@ impl AutomationEngine {
         Ok(())
     }
 
+    /// Clear `global_paused` and restore scheduler health status to `Online`.
     pub fn resume_all(&self, actor: &str) -> Result<(), AutomationError> {
         self.store.set_global_paused(false)?;
         self.events.publish(
@@ -623,6 +661,7 @@ impl AutomationEngine {
         Ok(())
     }
 
+    /// Emergency-stop all queued, running, and approval-waiting routine runs and cancel their workflows.
     pub fn stop_active_runs(&self, actor: &str) -> Result<usize, AutomationError> {
         let active = self.store.list_active_runs()?;
         let mut stopped = 0usize;
@@ -650,6 +689,7 @@ impl AutomationEngine {
         Ok(stopped)
     }
 
+    /// Trigger an enabled routine immediately on behalf of an authorized user.
     pub async fn run_now(
         self: &Arc<Self>,
         routine_id: &str,
@@ -693,6 +733,7 @@ impl AutomationEngine {
         .await
     }
 
+    /// Gate, deduplicate, quota-check, overlap-handle, and dispatch a routine trigger into execution.
     #[allow(clippy::too_many_arguments)]
     pub async fn dispatch_trigger(
         self: &Arc<Self>,
@@ -988,6 +1029,7 @@ impl AutomationEngine {
         }
     }
 
+    // Execute a claimed run inside a fresh automation session via `WorkflowEngine`, enforcing autonomy and runtime caps.
     async fn execute_run_via_workflow(
         self: Arc<Self>,
         mut routine: BackgroundRoutineRecord,
@@ -1105,16 +1147,36 @@ impl AutomationEngine {
 
         // Always re-enforce routine autonomy profile if planner generated dynamic steps!
         if routine.workflow_template.plan.is_none() {
-            if let Err(e) = enforce_routine_planned_steps(
+            match enforce_routine_planned_steps(
                 &routine,
                 &planned.steps,
                 &self.registry,
                 &self.policy,
             ) {
-                let _ = self
-                    .workflow
-                    .cancel_workflow(&wf.workflow_id, "system:autonomy");
-                return self.finalize_run_failure(&mut routine, &mut run, &e.to_string());
+                Ok(approval_step_ids) => {
+                    if !approval_step_ids.is_empty() {
+                        if let Err(e) = self.workflow.require_steps_approval(
+                            &wf.workflow_id,
+                            &approval_step_ids,
+                            "system:autonomy",
+                        ) {
+                            let _ = self
+                                .workflow
+                                .cancel_workflow(&wf.workflow_id, "system:autonomy");
+                            return self.finalize_run_failure(
+                                &mut routine,
+                                &mut run,
+                                &e.to_string(),
+                            );
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = self
+                        .workflow
+                        .cancel_workflow(&wf.workflow_id, "system:autonomy");
+                    return self.finalize_run_failure(&mut routine, &mut run, &e.to_string());
+                }
             }
         }
 
@@ -1162,6 +1224,7 @@ impl AutomationEngine {
         self.sync_run_with_workflow_detail(&mut routine, &mut run, &exec_detail)
     }
 
+    // Project the underlying workflow outcome back onto `RoutineRunRecord`, `BackgroundRoutineRecord`, and notifications.
     fn sync_run_with_workflow_detail(
         &self,
         routine: &mut BackgroundRoutineRecord,
@@ -1279,6 +1342,7 @@ impl AutomationEngine {
         Ok(run.clone())
     }
 
+    // Mark run Failed, increment consecutive_failures, and auto-pause the routine if threshold is reached.
     fn finalize_run_failure(
         &self,
         routine: &mut BackgroundRoutineRecord,
@@ -1381,6 +1445,7 @@ impl AutomationEngine {
         Ok(run)
     }
 
+    /// Approve a pending protected step inside a routine run (rejecting version-drifted routines) and optionally resume.
     pub async fn approve_run(
         self: &Arc<Self>,
         routine_id: &str,
@@ -1435,6 +1500,7 @@ impl AutomationEngine {
         self.sync_run_with_workflow_detail(&mut routine, &mut run, &detail)
     }
 
+    /// Reject a pending protected step approval and synchronize the failed workflow state onto the routine run.
     pub fn reject_run(
         &self,
         routine_id: &str,
@@ -1532,6 +1598,7 @@ impl AutomationEngine {
         .await
     }
 
+    /// Re-scan a monitored directory after an OS watcher overflow and dispatch newly discovered changes.
     pub async fn simulate_watcher_overflow_and_rescan(
         self: &Arc<Self>,
         routine_id: &str,
@@ -1581,6 +1648,7 @@ impl AutomationEngine {
         Ok(count)
     }
 
+    /// Evaluate an incoming `EventBus` event against all enabled `InternalEvent` routines.
     pub async fn process_internal_event(
         self: &Arc<Self>,
         ev: &SonEvent,
@@ -2065,6 +2133,7 @@ impl AutomationEngine {
         }
     }
 
+    // Compute next sleep duration from governor limits, queued runs, fast-poll triggers, or earliest due schedule.
     fn compute_adaptive_idle_delay(&self) -> Duration {
         let (max_poll_ms, battery_saver) = match self.governor.lock().as_ref() {
             Some(gov) => {
@@ -2137,6 +2206,7 @@ impl AutomationEngine {
         }
     }
 
+    // Sliding 1-hour window cap on dynamic LLM planning calls across background routines.
     fn try_record_model_call(&self, per_routine_cap: u32) -> bool {
         let now = self.clock.now_utc();
         let cutoff = now - ChronoDuration::hours(1);
@@ -2151,6 +2221,7 @@ impl AutomationEngine {
         true
     }
 
+    // Filter notifications by user category preferences, quiet hours, and lock-screen privacy redaction.
     fn emit_respecting_quiet_hours(
         &self,
         routine_id: Option<&str>,

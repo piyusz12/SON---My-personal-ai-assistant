@@ -1,4 +1,10 @@
 // SON.Desktop/ViewModels/ChatViewModel.cs — Multi-Conversation Local AI Chat Workspace ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Manages multi-thread chat conversations persisted locally in `conversations.json` (capped at 40 threads).
+//   - Coordinates prompt submission (`SendChatAsync`), automatic backend reconnect if disconnected, cancellation (`StopGeneration`),
+//     inline tool-execution trace rendering, pending-approval indicators, and Ollama model switching.
+//   - Keeps `Messages` synchronized with `ActiveConversation.Messages` while filtering sidebar threads via `ConversationSearchQuery`.
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -15,6 +21,10 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for the multi-conversation Chat workspace supporting local history, model switching,
+    /// tool transparency, and cancellable inference turns.
+    /// </summary>
     public partial class ChatViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -42,6 +52,20 @@ namespace SON.Desktop.ViewModels
         private string selectedModel = "llama3.2:latest";
 
         [ObservableProperty]
+        private string selectedAgentMode = "ask";
+
+        [ObservableProperty]
+        private string activeAssistantName = "Assistant";
+
+        [ObservableProperty]
+        private string activeOperatingModeLabel = "Local";
+
+        public ObservableCollection<string> AgentModes { get; } = new()
+        {
+            "ask", "research", "task", "computer_use", "automation", "developer"
+        };
+
+        [ObservableProperty]
         private string conversationSearchQuery = string.Empty;
 
         [ObservableProperty]
@@ -61,6 +85,9 @@ namespace SON.Desktop.ViewModels
         public ObservableCollection<string> AvailableModels { get; } = new();
         public ObservableCollection<ChatMessage> Messages { get; } = new();
 
+        /// <summary>
+        /// Loads persisted conversation threads from disk (or creates a default session) and hooks connection status updates.
+        /// </summary>
         public ChatViewModel(
             IIpcClient ipcClient,
             IBackendProcessManager? backendProcessManager = null,
@@ -74,11 +101,14 @@ namespace SON.Desktop.ViewModels
 
             _ipcClient.ConnectionChanged += (_, connected) =>
             {
-                IsConnected = connected;
-                ErrorMessage = connected
-                    ? null
-                    : "Backend disconnected. Check that the SON Rust backend is running.";
-                AssistantActivityText = connected ? "Ready" : "Backend Offline";
+                UiThread.Run(() =>
+                {
+                    IsConnected = connected;
+                    ErrorMessage = connected
+                        ? null
+                        : "Backend disconnected. Check that the SON Rust backend is running.";
+                    AssistantActivityText = connected ? "Ready" : "Backend Offline";
+                });
             };
 
             LoadConversations();
@@ -95,6 +125,9 @@ namespace SON.Desktop.ViewModels
             ShowStarterDeck = !Messages.Any(m => m.IsUser);
         }
 
+        /// <summary>
+        /// Deserializes up to local conversation threads from <c>conversations.json</c> and ensures Markdown segments are parsed.
+        /// </summary>
         private void LoadConversations()
         {
             Conversations.Clear();
@@ -149,6 +182,9 @@ namespace SON.Desktop.ViewModels
             return thread;
         }
 
+        /// <summary>
+        /// Persists the most recent 40 conversations to disk so chat history survives desktop restarts.
+        /// </summary>
         private void SaveConversations()
         {
             try
@@ -180,6 +216,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Refreshes connection state and available Ollama models when the Chat view opens.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -194,19 +231,27 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Fetches the local Ollama model list from the backend via <c>model_list</c>.</summary>
         [RelayCommand]
         public async Task RefreshModelsAsync()
         {
             if (!_ipcClient.IsConnected) return;
-            var res = await _ipcClient.ListModelsAsync();
-            if (res == null) return;
-
-            AvailableModels.Clear();
-            foreach (var m in res.Models) AvailableModels.Add(m);
-            if (!string.IsNullOrWhiteSpace(res.ActiveModel))
+            try
             {
-                SelectedModel = res.ActiveModel;
+                var res = await _ipcClient.ListModelsAsync();
+                if (res == null) return;
+
+                UiThread.Run(() =>
+                {
+                    AvailableModels.Clear();
+                    foreach (var m in res.Models) AvailableModels.Add(m);
+                    if (!string.IsNullOrWhiteSpace(res.ActiveModel))
+                    {
+                        SelectedModel = res.ActiveModel;
+                    }
+                });
             }
+            catch { }
         }
 
         partial void OnSelectedModelChanged(string value)
@@ -229,11 +274,29 @@ namespace SON.Desktop.ViewModels
             SaveConversations();
         }
 
+        private ConversationThread? _renderedConversation;
+
+        partial void OnActiveConversationChanged(ConversationThread? value)
+        {
+            if (value != null && !ReferenceEquals(_renderedConversation, value))
+            {
+                SyncConversationMessages(value);
+            }
+        }
+
+        /// <summary>Switches the active conversation thread and reloads <see cref="Messages"/>.</summary>
         [RelayCommand]
         public void SelectConversation(ConversationThread? thread)
         {
             if (thread == null) return;
+            _renderedConversation = thread;
             ActiveConversation = thread;
+            SyncConversationMessages(thread);
+        }
+
+        private void SyncConversationMessages(ConversationThread thread)
+        {
+            _renderedConversation = thread;
             Messages.Clear();
             foreach (var m in thread.Messages)
             {
@@ -260,6 +323,7 @@ namespace SON.Desktop.ViewModels
             IsRenamingActive = false;
         }
 
+        /// <summary>Prompts for confirmation (if configured) and removes a conversation thread from local history.</summary>
         [RelayCommand]
         public async Task DeleteConversationAsync(ConversationThread? thread)
         {
@@ -294,6 +358,10 @@ namespace SON.Desktop.ViewModels
             await SendMessageAsync();
         }
 
+        /// <summary>
+        /// Appends the user message and a loading assistant placeholder, ensures backend IPC connectivity,
+        /// calls <c>chat_send</c>, and updates tool traces, approval prompts, and persisted history.
+        /// </summary>
         [RelayCommand]
         private async Task SendMessageAsync()
         {
@@ -323,10 +391,11 @@ namespace SON.Desktop.ViewModels
 
             var assistantMsg = new ChatMessage
             {
-                Sender = "SON",
+                Sender = ActiveAssistantName,
                 IsUser = false,
                 IsLoading = true,
-                ActivityPhase = "Retrieving memory & thinking...",
+                ActivityPhase = "Thinking...",
+                AgentModeLabel = SelectedAgentMode,
                 Text = string.Empty,
                 Timestamp = DateTime.Now,
             };
@@ -361,12 +430,14 @@ namespace SON.Desktop.ViewModels
                 }
 
                 string convId = ActiveConversation.ConversationId;
-                var result = await _ipcClient.SendChatAsync(prompt, convId, _sendCts.Token);
+                var result = await _ipcClient.SendChatV5Async(
+                    prompt, convId, SelectedAgentMode, null, null, cloudConfirmed: false, _sendCts.Token);
 
                 assistantMsg.IsLoading = false;
                 if (result != null)
                 {
                     assistantMsg.DurationMs = result.DurationMs;
+                    ApplyExecutionMetadata(assistantMsg, result, prompt);
                     assistantMsg.Text = !string.IsNullOrEmpty(result.Response)
                         ? result.Response
                         : (result.Error ?? "Turn completed with no output.");
@@ -376,10 +447,23 @@ namespace SON.Desktop.ViewModels
                         assistantMsg.ToolResults = result.ToolResults;
                     }
 
-                    if (result.Status == "PENDING_APPROVAL" || result.Status == "awaiting_approval")
+                    if (assistantMsg.RequiresCloudConfirmation)
+                    {
+                        assistantMsg.ActivityPhase = "Cloud privacy confirmation required";
+                        AssistantActivityText = "Awaiting Cloud Consent";
+                    }
+                    else if (string.Equals(result.Status, "pending_approval", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(result.Status, "awaiting_approval", StringComparison.OrdinalIgnoreCase))
                     {
                         assistantMsg.ActivityPhase = "Waiting for approval";
-                        assistantMsg.Text += "\n\nAction paused: Explicit approval is required in Security / Activity before proceeding.";
+                        if (string.IsNullOrWhiteSpace(assistantMsg.Text))
+                        {
+                            assistantMsg.Text = "Action paused: Explicit approval is required in Security / Activity before proceeding.";
+                        }
+                        else if (!assistantMsg.Text.Contains("approval", StringComparison.OrdinalIgnoreCase))
+                        {
+                            assistantMsg.Text += "\n\nAction paused: Explicit approval is required in Security / Activity before proceeding.";
+                        }
                         AssistantActivityText = "Waiting for Approval";
                     }
                     else if (!string.IsNullOrEmpty(result.Error))
@@ -425,18 +509,21 @@ namespace SON.Desktop.ViewModels
             finally
             {
                 IsSending = false;
-                _sendCts?.Dispose();
+                var cts = _sendCts;
                 _sendCts = null;
+                try { cts?.Dispose(); } catch { }
                 SaveConversations();
             }
         }
 
+        /// <summary>Cancels the currently in-flight chat request.</summary>
         [RelayCommand]
         private void StopGeneration()
         {
-            if (IsSending && _sendCts != null)
+            var cts = _sendCts;
+            if (IsSending && cts != null)
             {
-                _sendCts.Cancel();
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
             }
         }
 
@@ -446,7 +533,7 @@ namespace SON.Desktop.ViewModels
             Messages.Clear();
             var reset = new ChatMessage
             {
-                Sender = "SON",
+                Sender = ActiveAssistantName,
                 IsUser = false,
                 ActivityPhase = "Completed",
                 Text = "Conversation view cleared. Start a fresh prompt below.",
@@ -467,6 +554,84 @@ namespace SON.Desktop.ViewModels
             if (!string.IsNullOrEmpty(text))
             {
                 try { Clipboard.SetText(text); } catch { }
+            }
+        }
+
+        [RelayCommand]
+        private async Task ConfirmCloudSendAsync(ChatMessage? msg)
+        {
+            if (msg == null || string.IsNullOrWhiteSpace(msg.OriginalPromptForConfirmation) || IsSending) return;
+            msg.RequiresCloudConfirmation = false;
+            msg.IsLoading = true;
+            msg.ActivityPhase = "Sending confirmed cloud request...";
+            IsSending = true;
+            try
+            {
+                var convId = ActiveConversation?.ConversationId ?? "conv_desktop";
+                var result = await _ipcClient.SendChatV5Async(
+                    msg.OriginalPromptForConfirmation,
+                    convId,
+                    SelectedAgentMode,
+                    null,
+                    msg.CloudConfirmationProviderId,
+                    cloudConfirmed: true);
+                msg.IsLoading = false;
+                if (result != null)
+                {
+                    msg.DurationMs = result.DurationMs;
+                    ApplyExecutionMetadata(msg, result, msg.OriginalPromptForConfirmation);
+                    msg.Text = !string.IsNullOrEmpty(result.Response) ? result.Response : (result.Error ?? "Completed.");
+                    msg.ActivityPhase = string.IsNullOrEmpty(result.Error) ? "Completed" : "Failed";
+                    msg.Error = result.Error;
+                }
+            }
+            finally
+            {
+                IsSending = false;
+                SaveConversations();
+            }
+        }
+
+        private void ApplyExecutionMetadata(ChatMessage msg, ChatResult result, string originalPrompt)
+        {
+            var meta = result.ExecutionMetadata;
+            if (meta == null) return;
+            if (meta.TryGetValue("assistant_name", out var an) && an.ValueKind == JsonValueKind.String)
+            {
+                ActiveAssistantName = an.GetString() ?? ActiveAssistantName;
+                msg.Sender = ActiveAssistantName;
+            }
+            if (meta.TryGetValue("operating_mode", out var om) && om.ValueKind == JsonValueKind.String)
+            {
+                ActiveOperatingModeLabel = om.GetString() switch
+                {
+                    "cloud_powered" => "Cloud",
+                    "hybrid" => "Hybrid",
+                    _ => "Local"
+                };
+            }
+            if (meta.TryGetValue("provider_id", out var pid) && pid.ValueKind == JsonValueKind.String)
+            {
+                bool isLocal = meta.TryGetValue("is_local", out var loc) && loc.ValueKind == JsonValueKind.True;
+                string model = meta.TryGetValue("model", out var mdl) && mdl.ValueKind == JsonValueKind.String ? mdl.GetString() ?? string.Empty : string.Empty;
+                msg.ProviderBadge = isLocal ? $"Local ({model})" : $"{pid.GetString()} ({model})";
+            }
+            if (meta.TryGetValue("estimated_cost_usd", out var costEl) && costEl.ValueKind == JsonValueKind.Number)
+            {
+                double usd = costEl.GetDouble();
+                msg.CostLabel = usd == 0 ? "$0 (local)" : $"${usd:F4}";
+            }
+            if (meta.TryGetValue("cloud_confirmation_required", out var cc) && cc.ValueKind == JsonValueKind.True)
+            {
+                msg.RequiresCloudConfirmation = true;
+                msg.OriginalPromptForConfirmation = originalPrompt;
+                if (meta.TryGetValue("privacy_preview", out var pv) && pv.ValueKind == JsonValueKind.Object)
+                {
+                    if (pv.TryGetProperty("summary", out var sum))
+                        msg.CloudConfirmationSummary = sum.GetString() ?? "Confirm transmitting prompt to cloud provider.";
+                    if (pv.TryGetProperty("target_provider_id", out var tpid))
+                        msg.CloudConfirmationProviderId = tpid.GetString();
+                }
             }
         }
     }

@@ -483,5 +483,22 @@ async fn v46_health_probe_cache_and_parallel_execution_stay_fast() {
         "Cached singleflight health probe should return in <10ms, took {hot_ms:.2}ms (cold={cold_ms:.2}ms)"
     );
 
+    // Also verify IPC response envelopes preserve request_id and action in their proper fields.
+    let agent = Arc::new(son_core::HostAgent::new(Arc::clone(&orch)));
+    let disp = son_ipc::ProtocolDispatcher::new(agent);
+    let req = son_core::IpcMessageEnvelope {
+        protocol_version: "1.0".to_string(),
+        message_id: "m1".to_string(),
+        request_id: "req_corr_123".to_string(),
+        message_type: "REQUEST".to_string(),
+        action: "ping".to_string(),
+        timestamp: 0.0,
+        payload: None,
+        error: None,
+    };
+    let resp = disp.dispatch_envelope(req).await;
+    assert_eq!(resp.request_id, "req_corr_123");
+    assert_eq!(resp.action, "ping");
+
     sup.shutdown(Duration::from_secs(2)).await.unwrap();
 }

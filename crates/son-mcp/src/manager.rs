@@ -1,3 +1,15 @@
+//! Runtime MCP server manager (`MCPManager`) powered by `rmcp`.
+//!
+//! Role in SON: Owned by `SonOrchestrator` to spawn/connect enabled MCP servers over
+//! `stdio` (`TokioChildProcess`) or `streamable_http` (`StreamableHttpClientTransport`),
+//! discover & validate tool schemas, authorize tools in `SecurityPolicyEngine`, and register
+//! `mcp.<server>.<tool>` handlers into `DefensiveToolRegistry`.
+//! Invariants:
+//! - Stdio child processes start with `cmd.env_clear()` and receive only `build_sanitized_env()`.
+//! - Every MCP tool response is serialized and fenced inside `<untrusted_external_content>`
+//!   via `wrap_untrusted_content` with audit logging before returning to callers.
+//! - Reconnecting/disconnecting a server unregisters its prior `mcp.*` tools cleanly first.
+
 use crate::config::{MCPConfigManager, MCPServerConfig, TransportType};
 use crate::lifecycle::{MCPServerStatus, ServerLifecycleState, ServerLifecycleTracker};
 use crate::schema::{make_namespaced_tool_name, validate_mcp_input_schema};
@@ -14,6 +26,7 @@ use std::time::Duration;
 use thiserror::Error;
 use tokio::process::Command;
 
+/// Errors raised during MCP server lookup, config validation, transport handshake, or tool calls.
 #[derive(Debug, Error)]
 pub enum McpError {
     #[error("Unknown MCP server '{0}'")]
@@ -80,6 +93,7 @@ impl MCPManager {
         out
     }
 
+    /// Connects all servers marked `enabled = true`, ignoring individual connection failures.
     pub async fn connect_enabled_servers(&self) {
         let ids: Vec<String> = self
             .config
@@ -93,6 +107,7 @@ impl MCPManager {
         }
     }
 
+    /// Connects a configured MCP server, discovers tools, validates schemas, and registers handlers.
     pub async fn connect_server(&self, server_id: &str) -> Result<usize, McpError> {
         let cfg = self
             .config
@@ -104,6 +119,7 @@ impl MCPManager {
             t.transition(ServerLifecycleState::Connecting, None);
         }
 
+        // Connect transport (`Connecting` -> `DiscoveringTools` -> `Ready` or `Error`).
         let service = match self.spawn_transport(&cfg).await {
             Ok(svc) => Arc::new(svc),
             Err(e) => {
@@ -135,10 +151,12 @@ impl MCPManager {
             let orig_name = tool.name.to_string();
             let ns_name = make_namespaced_tool_name(server_id, &orig_name);
             let schema_val = Value::Object((*tool.input_schema).clone());
+            // Skip tools whose input_schema exceeds depth/property/byte safety bounds.
             let Ok((parameters, required)) = validate_mcp_input_schema(&schema_val) else {
                 continue;
             };
 
+            // Default MCP tools to Medium risk unless explicitly overridden in server config.
             let risk = cfg
                 .risk_overrides
                 .get(&orig_name)
@@ -156,6 +174,7 @@ impl MCPManager {
             let ns_clone = ns_name.clone();
             let req_timeout = Duration::from_secs_f64(cfg.request_timeout.clamp(1.0, 300.0));
 
+            // Allowlist the namespaced tool in SecurityPolicyEngine and bind an async rmcp handler.
             self.policy.allow_tool(&ns_name);
             self.registry.register(
                 ToolDefinition {
@@ -194,6 +213,7 @@ impl MCPManager {
                                 message: e.to_string(),
                             })?;
 
+                        // Fence all MCP output as untrusted external data and audit any injection hits.
                         let serialized = serde_json::to_string(&res.content)
                             .unwrap_or_else(|_| "[]".to_string());
                         let fenced = wrap_untrusted_content(
@@ -219,6 +239,7 @@ impl MCPManager {
         Ok(count)
     }
 
+    /// Spawns a sanitized `stdio` child process or connects an HTTP/SSE `rmcp` transport with timeout.
     async fn spawn_transport(
         &self,
         cfg: &MCPServerConfig,
@@ -231,6 +252,7 @@ impl MCPManager {
                 let cmd_bin = cfg.command.as_deref().unwrap_or_default();
                 let mut cmd = Command::new(cmd_bin);
                 cmd.args(&cfg.args);
+                // Clear inherited environment so host secrets cannot leak into MCP child processes.
                 cmd.env_clear();
                 for (k, v) in cfg.build_sanitized_env() {
                     cmd.env(k, v);
@@ -258,6 +280,7 @@ impl MCPManager {
         }
     }
 
+    /// Unregisters an MCP server's tools, drops its client handle, and resets state to `Disconnected`.
     pub async fn disconnect_server(&self, server_id: &str) {
         self.registry.unregister_mcp_server(server_id);
         if let Some((_, client)) = self.clients.remove(server_id) {

@@ -93,6 +93,103 @@
                 </StackPanel>
             </Border>
 
+            <!-- SON V4.7 Optional Python Extensions Runtime & Workers -->
+            <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,16,0,0">
+                <StackPanel>
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="PYTHON EXTENSIONS RUNTIME &amp; WORKERS (OPTIONAL)" Style="{DynamicResource SectionCaptionStyle}" />
+                            <TextBlock Text="{Binding PythonRuntimeSourceText}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding PythonEnvSummaryText}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,0" VerticalAlignment="Center">
+                                <TextBlock FontSize="11.5" FontWeight="SemiBold">
+                                    <Run Text="{Binding PythonVersionText, Mode=OneWay}" />
+                                    <Run Text=" • " />
+                                    <Run Text="{Binding PythonRuntimeBadge, Mode=OneWay}" />
+                                </TextBlock>
+                            </Border>
+                            <Button Content="Check Environment" Command="{Binding CheckPythonEnvironmentCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
+                            <Button Content="Worker Docs" Command="{Binding OpenPythonDocsCommand}" Style="{DynamicResource SecondaryButton}" />
+                        </WrapPanel>
+                    </Grid>
+
+                    <!-- Worker Detail & Diagnostics Card -->
+                    <Border Visibility="{Binding IsWorkerDetailOpen, Converter={StaticResource BoolToVisibility}}"
+                            Style="{DynamicResource ElevatedCard}" Padding="14" Margin="0,0,0,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="{Binding SelectedWorkerDetailTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                                <TextBlock Text="{Binding SelectedWorkerDetailBody}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Close" Command="{Binding CloseWorkerDetailCommand}" Style="{DynamicResource SecondaryButton}" VerticalAlignment="Top" Margin="10,0,0,0" />
+                        </Grid>
+                    </Border>
+
+                    <TextBlock Text="{Binding PythonDiagnosticsText}"
+                               Style="{DynamicResource MetadataTextStyle}"
+                               Foreground="{DynamicResource WarningBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,8"
+                               Visibility="{Binding PythonDiagnosticsText, Converter={StaticResource NotNullToVisibility}}" />
+
+                    <ItemsControl ItemsSource="{Binding PythonWorkers}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="14,10" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="13.5" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding Version, StringFormat=' v{0}'}" Style="{DynamicResource MetadataTextStyle}" VerticalAlignment="Center" Margin="4,0,0,0" />
+                                            </StackPanel>
+                                            <TextBlock Text="{Binding ResourceSummary}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2,0,0" />
+                                            <TextBlock Text="{Binding ExecutionSummary}" Style="{DynamicResource MetadataTextStyle}" />
+                                            <TextBlock Text="{Binding DependencySummary}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding LastError}" Foreground="{DynamicResource ErrorBrush}" FontSize="11.5" TextWrapping="Wrap"
+                                                       Visibility="{Binding LastError, Converter={StaticResource NotNullToVisibility}}" Margin="0,2,0,0" />
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Style="{DynamicResource StatusPill}" Margin="10,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StateBadge}" FontSize="11" FontWeight="SemiBold" />
+                                        </Border>
+                                        <WrapPanel Grid.Column="2" VerticalAlignment="Center">
+                                            <Button Content="Start"
+                                                    Command="{Binding DataContext.StartPythonWorkerCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0"
+                                                    IsEnabled="{Binding IsRunning, Converter={StaticResource InverseBool}}" />
+                                            <Button Content="Stop"
+                                                    Command="{Binding DataContext.StopPythonWorkerCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0"
+                                                    IsEnabled="{Binding IsRunning}" />
+                                            <Button Content="{Binding ToggleEnabledLabel}"
+                                                    Command="{Binding DataContext.TogglePythonWorkerEnabledCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
+                                            <Button Content="Inspect"
+                                                    Command="{Binding DataContext.InspectPythonWorkerCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" />
+                                        </WrapPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="{Binding StatusBanner}" Style="{DynamicResource SecondaryTextStyle}" Margin="2,12,0,0" />
         </StackPanel>
     </ScrollViewer>

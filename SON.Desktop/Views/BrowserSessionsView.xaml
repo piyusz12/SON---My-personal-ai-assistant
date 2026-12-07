@@ -112,7 +112,7 @@
                             <StackPanel>
                                 <Border Background="{DynamicResource WarningSubtleBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
                                         CornerRadius="6" Padding="8,5" Margin="0,0,0,8"
-                                        Visibility="{Binding CurrentObservation.CaptchaOrMfaDetected, Converter={StaticResource NotNullToVisibility}, FallbackValue=Collapsed}">
+                                        Visibility="{Binding CurrentObservation.HasSafetyWarning, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
                                     <TextBlock Text="{Binding CurrentObservation.SafetySummary}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" />
                                 </Border>
                                 <TextBlock Text="{Binding CurrentObservation.Title, FallbackValue='Select a tab and click Inspect Selected Tab.'}"

@@ -1,3 +1,17 @@
+//! Unified 19-component subsystem health registry with legacy compatibility.
+//!
+//! Role in SON architecture:
+//! - Maintains both the legacy 7-service map (`services`) expected by older IPC/UI
+//!   clients and the richer 19-entry `CORE_COMPONENT_CATALOG` (`components`) tracking
+//!   liveness vs. readiness, capabilities, `OperationErrorClass`, and recovery state.
+//! - Populated by `SonOrchestrator::refresh_all_health_probes`, `RuntimeSupervisor`,
+//!   and IPC transport tasks; read by `--health` CLI and `/health` HTTP/IPC endpoints.
+//!
+//! Crucial invariants:
+//! - `set_status` automatically mirrors legacy status keys (`runtime`, `ipc`, etc.)
+//!   into their canonical V4.5 component keys via `legacy_to_component_key`.
+//! - All detail strings are scrubbed via `scrub_sensitive_text` before storage.
+
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use son_telemetry::{scrub_sensitive_text, OperationErrorClass};
@@ -38,6 +52,7 @@ impl ServiceStatus {
     }
 }
 
+/// Point-in-time status entry for a legacy service key.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ServiceHealth {
     pub name: String,
@@ -70,6 +85,7 @@ pub struct ComponentHealthRecord {
     pub suggested_user_action: Option<String>,
 }
 
+/// Serialized health report returned by `--health`, `/health`, and IPC `health` requests.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HealthSnapshot {
     pub status: String,
@@ -80,6 +96,7 @@ pub struct HealthSnapshot {
     pub components: BTreeMap<String, ComponentHealthRecord>,
 }
 
+/// Authoritative catalog of all 19 SON V4.5 subsystems pre-seeded at startup.
 pub const CORE_COMPONENT_CATALOG: &[(&str, &str)] = &[
     ("rust_backend", "Rust Backend"),
     ("wpf_desktop", "WPF Desktop"),
@@ -100,6 +117,7 @@ pub const CORE_COMPONENT_CATALOG: &[(&str, &str)] = &[
     ("text_to_speech", "Text-to-Speech"),
     ("vision_ocr", "Vision & OCR"),
     ("background_supervisor", "Background Supervisor"),
+    ("python_runtime", "Python Extensions Runtime"),
 ];
 
 fn legacy_to_component_key(key: &str) -> &str {
@@ -202,6 +220,7 @@ impl HealthMonitor {
         let now = now_epoch_secs();
         let details_clean = scrub_sensitive_text(&details.into());
 
+        // Lock scope 1: update legacy service entry before mapping to canonical component record.
         {
             let mut map = self.services.write();
             let entry = map.entry(key.to_string()).or_insert_with(|| ServiceHealth {
@@ -246,6 +265,7 @@ impl HealthMonitor {
         );
     }
 
+    /// Update (or insert) a V4.5 component health record and track failure/recovery counters.
     #[allow(clippy::too_many_arguments)]
     pub fn set_component_health(
         &self,
@@ -287,6 +307,7 @@ impl HealthMonitor {
         rec.state = state;
         rec.liveness = liveness;
         rec.readiness = readiness;
+        // Preserve any prior capability tags when a caller passes an empty capability list.
         if !capabilities.is_empty() {
             rec.capabilities = capabilities;
         }
@@ -306,6 +327,7 @@ impl HealthMonitor {
                 rec.last_failure_epoch = Some(now);
                 rec.latest_failure = Some(clean_details);
                 rec.consecutive_failures = rec.consecutive_failures.saturating_add(1);
+                // Only overwrite recovery_state from idle/stable so an ongoing "recovering" marker stays visible.
                 if rec.recovery_state == "stable" || rec.recovery_state == "idle" {
                     rec.recovery_state = if rec.requires_user_action {
                         "user_action_required".to_string()

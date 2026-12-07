@@ -1,4 +1,8 @@
 // SON.Desktop/Services/WindowBackdropHelper.cs — Native Windows 11 Liquid Glass & Backdrop Blur
+//
+// Architectural role in SON.Desktop:
+//   - Wraps Win32 DWM (`dwmapi.dll`) and `SetWindowCompositionAttribute` (`user32.dll`) P/Invoke calls to give
+//     SON windows Windows 11 rounded corners, Mica/Acrylic backdrops, and theme-matched DWM dark/light frames.
 using System;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -133,6 +137,10 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Configures <c>ACCENT_ENABLE_ACRYLICBLURBEHIND</c> via <c>SetWindowCompositionAttribute</c>,
+        /// falling back to standard blur-behind on older Windows builds.
+        /// </summary>
         private static void SetAcrylicAccent(IntPtr hwnd, uint tintColor)
         {
             var accent = new AccentPolicy

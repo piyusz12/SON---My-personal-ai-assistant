@@ -1,3 +1,11 @@
+//! Per-server MCP lifecycle state machine, exponential backoff, and status snapshots.
+//!
+//! Role in SON: Maintained inside `MCPManager::trackers` and exposed via `mcp_status` IPC
+//! to report server health, connected uptime, reconnect counts, and discovered tool names.
+//! Invariants:
+//! - Transitioning to `ServerLifecycleState::Ready` resets `reconnect_attempts` and clears `last_error`.
+//! - `compute_backoff_secs` caps exponential backoff at `60.25` seconds.
+
 use crate::config::{MCPServerConfig, TransportType};
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
@@ -17,6 +25,7 @@ pub enum ServerLifecycleState {
     Stopping,
 }
 
+/// Serializable MCP server status snapshot returned by `MCPManager::list_statuses`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MCPServerStatus {
     pub server_id: String,
@@ -30,6 +39,7 @@ pub struct MCPServerStatus {
     pub tools: Vec<String>,
 }
 
+/// Mutable lifecycle state and connection metadata for a single configured MCP server.
 #[derive(Debug, Clone)]
 pub struct ServerLifecycleTracker {
     pub config: MCPServerConfig,
@@ -57,6 +67,7 @@ impl ServerLifecycleTracker {
         }
     }
 
+    /// Updates lifecycle state, recording errors and resetting backoff counters on `Ready`.
     pub fn transition(&mut self, next: ServerLifecycleState, error: Option<String>) {
         self.state = next;
         if let Some(err) = error {
@@ -69,6 +80,7 @@ impl ServerLifecycleTracker {
         }
     }
 
+    /// Computes capped exponential reconnect backoff in seconds (`base^attempts`, max 60s + 0.25s jitter).
     pub fn compute_backoff_secs(&self) -> f64 {
         let exp = self
             .config
@@ -77,6 +89,7 @@ impl ServerLifecycleTracker {
         exp.min(60.0) + 0.25
     }
 
+    /// Returns `true` if the server is enabled and below `max_reconnect_attempts`.
     pub fn can_reconnect(&self) -> bool {
         self.config.enabled && self.reconnect_attempts < self.config.max_reconnect_attempts
     }

@@ -1,3 +1,9 @@
+//! Allowlisted Windows application launcher, URI opener, and process lifecycle manager.
+//!
+//! Bridges SON to `sysinfo` for process enumeration and termination while
+//! enforcing an explicit executable/URI allowlist (`NativeProcessManager`) and
+//! protecting critical Windows OS processes (`csrss.exe`, `lsass.exe`, etc.).
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -8,6 +14,8 @@ use thiserror::Error;
 
 static SHARED_PROC_SYS: LazyLock<Mutex<Option<System>>> = LazyLock::new(|| Mutex::new(None));
 
+// Keep a persistent `sysinfo::System` instance so repeated process queries reuse OS handles
+// and produce accurate inter-poll CPU usage percentages.
 fn with_process_snapshot<T>(
     refresh_kind: ProcessRefreshKind,
     f: impl FnOnce(&System) -> T,
@@ -21,6 +29,7 @@ fn with_process_snapshot<T>(
     Some(f(sys))
 }
 
+/// Errors from unapproved application names, protected OS processes, or spawning failures.
 #[derive(Debug, Error)]
 pub enum ProcessError {
     #[error("Security Error: Application '{0}' is not in the approved executable allowlist.")]
@@ -33,6 +42,7 @@ pub enum ProcessError {
     LaunchFailed(String),
 }
 
+/// Allowlisted application or Windows URI scheme entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExecutableEntry {
     pub key: String,
@@ -41,6 +51,7 @@ pub struct ExecutableEntry {
     pub description: String,
 }
 
+/// Snapshot of a running Windows process's PID, name, CPU, and RSS memory.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProcessInfo {
     pub pid: u32,
@@ -49,6 +60,7 @@ pub struct ProcessInfo {
     pub memory_mb: f64,
 }
 
+// System/session/desktop processes that must never be terminated by automation.
 const CRITICAL_PROCESSES: &[&str] = &[
     "system",
     "smss.exe",
@@ -151,16 +163,19 @@ impl NativeProcessManager {
         Self { allowlist: map }
     }
 
+    /// Look up an allowlisted application or URI alias case-insensitively.
     pub fn resolve(&self, name: &str) -> Option<&ExecutableEntry> {
         self.allowlist.get(&name.trim().to_ascii_lowercase())
     }
 
+    /// Return all allowlisted executable and URI entries sorted by key.
     pub fn list_approved(&self) -> Vec<ExecutableEntry> {
         let mut v: Vec<_> = self.allowlist.values().cloned().collect();
         v.sort_by(|a, b| a.key.cmp(&b.key));
         v
     }
 
+    /// List running OS processes sorted by memory usage descending, capped at `limit`.
     pub fn list_processes(limit: usize) -> Vec<ProcessInfo> {
         let refresh = ProcessRefreshKind::nothing().with_cpu().with_memory();
         with_process_snapshot(refresh, |sys| {
@@ -185,6 +200,7 @@ impl NativeProcessManager {
         .unwrap_or_default()
     }
 
+    /// Check whether any running process name contains `name` (case-insensitive).
     pub fn is_app_running(name: &str) -> bool {
         let needle = name.trim().to_ascii_lowercase();
         if needle.is_empty() {
@@ -247,6 +263,7 @@ impl NativeProcessManager {
                 SW_SHOWNORMAL,
             )
         };
+        // Win32 `ShellExecuteW` returns an `HINSTANCE` value > 32 on success; <= 32 is an error code.
         if (hinst.0 as isize) <= 32 {
             return Err(ProcessError::LaunchFailed(format!(
                 "ShellExecuteW failed with code {}",
@@ -256,8 +273,10 @@ impl NativeProcessManager {
         Ok(())
     }
 
+    /// Terminate matching non-critical processes (graceful `SIGTERM` first unless `force` is true).
     pub fn close_application(name: &str, force: bool) -> Result<usize, ProcessError> {
         let needle = name.trim().to_ascii_lowercase();
+        // Reject protected OS processes both before scanning and per matched process entry.
         if CRITICAL_PROCESSES
             .iter()
             .any(|crit| needle == *crit || format!("{needle}.exe") == *crit)
@@ -288,6 +307,7 @@ impl NativeProcessManager {
         .ok_or_else(|| ProcessError::LaunchFailed("sysinfo init failed".to_string()))?
     }
 
+    /// Terminate a specific non-critical process by `pid`.
     pub fn kill_pid(pid: u32) -> Result<bool, ProcessError> {
         with_process_snapshot(ProcessRefreshKind::nothing(), |sys| {
             if let Some(p) = sys.process(Pid::from_u32(pid)) {

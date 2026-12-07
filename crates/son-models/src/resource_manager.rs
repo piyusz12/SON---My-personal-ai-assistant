@@ -1,3 +1,19 @@
+//! Model selection, VRAM residency discipline, and anti-stampede inference gating.
+//!
+//! Role in SON architecture:
+//! - Sits between `SonOrchestrator` (`son-core`) and `OllamaClient` + `GpuManager` to
+//!   coordinate which local model runs for each task (`ModelTaskKind`), adapt context
+//!   windows/embedding batch sizes to `AdaptiveResourceGovernor` (`son-runtime`), and
+//!   prevent multiple heavy models from thrashing the RTX 4060's 8 GB VRAM.
+//!
+//! Crucial invariants:
+//! - Concurrent loads of the same unloaded model coalesce via `inflight_loads` (`watch` channel)
+//!   so only one leader probes/loads metadata while followers await the result.
+//! - Heavy non-embedding models follow single-heavy-model residency: loading a second heavy
+//!   model evicts prior non-embedding reservations in `GpuManager`.
+//! - `ModelInferenceGuard` owns a Tokio `OwnedSemaphorePermit` and decrements the governor's
+//!   `active_inference` gauge on drop even if a task returns early or panics.
+
 use crate::gpu::{GpuManager, GpuMetricsSnapshot};
 use crate::ollama::{OllamaClient, OllamaError};
 use parking_lot::Mutex;
@@ -46,6 +62,7 @@ pub fn classify_ollama_error(err: &OllamaError) -> OperationErrorClass {
     }
 }
 
+/// Point-in-time reachability and configured-model availability probe result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OllamaCapabilitySnapshot {
     pub liveness_reachable: bool,
@@ -56,6 +73,7 @@ pub struct OllamaCapabilitySnapshot {
     pub diagnostic: Option<String>,
 }
 
+/// Workload classification used to route models and size context windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelTaskKind {
@@ -67,6 +85,7 @@ pub enum ModelTaskKind {
     Speech,
 }
 
+/// Accounting record for a model currently tracked as resident in local VRAM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResidentModelRecord {
     pub model: String,
@@ -77,6 +96,7 @@ pub struct ResidentModelRecord {
     pub last_used_epoch_ms: u64,
 }
 
+/// Aggregate model residency, coalescing, and GPU telemetry snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelResourceSnapshot {
     pub active_models: Vec<ResidentModelRecord>,
@@ -154,6 +174,7 @@ impl ModelResourceManager {
         }
     }
 
+    /// Choose the target model for `task`, honoring explicit overrides or reusing the active primary model.
     pub fn select_model_for_task(
         &self,
         cfg: &ModelsConfig,
@@ -181,6 +202,7 @@ impl ModelResourceManager {
         }
     }
 
+    /// Clamp `num_ctx` by task type and throttle down to `<= 2048` under High/Critical pressure or BatterySaver.
     pub fn select_context_window(
         &self,
         task: ModelTaskKind,
@@ -225,6 +247,7 @@ impl ModelResourceManager {
         let limits = self.governor.evaluate_current();
         let already_resident = self.resident.lock().contains_key(model);
 
+        // Gate non-essential cold loads when governor disallows expensive model loads.
         if !already_resident && nonessential && !limits.allow_new_expensive_model_loads {
             self.rejected_pressure_loads.fetch_add(1, Ordering::Relaxed);
             return Err(OllamaError::ApiError(
@@ -262,12 +285,14 @@ impl ModelResourceManager {
             }
         }
 
+        // Best-effort VRAM reservation: reject non-essential or high-pressure callers if 95% ceiling would be exceeded.
         if let Err(e) = self.gpu.reserve(&format!("model:{model}"), est_mb) {
             if nonessential || limits.pressure_state >= ResourcePressureState::High {
                 return Err(OllamaError::ApiError(503, e.to_string()));
             }
         }
 
+        // Acquire bounded inference semaphore permit before updating active inference gauges.
         let permit = self
             .inference_gate
             .clone()
@@ -300,6 +325,7 @@ impl ModelResourceManager {
         })
     }
 
+    // Singleflight model load coordinator: first caller becomes leader, concurrent callers subscribe to `watch`.
     async fn coordinate_model_load(&self, model: &str, task: ModelTaskKind) {
         let (is_leader, sender, mut follower_rx) = {
             let mut inflight = self.inflight_loads.lock();
@@ -432,6 +458,7 @@ impl ModelResourceManager {
     }
 }
 
+/// RAII guard holding an inference concurrency permit and decrementing `active_inference` on drop.
 pub struct ModelInferenceGuard<'a> {
     mgr: &'a ModelResourceManager,
     _permit: tokio::sync::OwnedSemaphorePermit,

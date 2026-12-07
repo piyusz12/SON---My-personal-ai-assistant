@@ -1,3 +1,16 @@
+//! Lightweight JSON-backed named tool routines (`RoutineManager`) and desktop automation list (`DesktopAutomationStore`).
+//!
+//! # Role in SON
+//! Provides simple named tool-macro storage (`config/routines.json`) routed exclusively through
+//! `ExecutionRouter`, as well as the `data/automations.json` persistence adapter used by the WPF
+//! desktop Automation view over Named Pipe IPC (replacing legacy direct shell execution).
+//!
+//! # Invariants
+//! - `RoutineManager::run_routine` halts immediately if `ExecutionRouter` returns `Denied` or
+//!   `PendingApproval` so subsequent macro steps never run past an unapproved gate.
+//! - Both stores guard in-memory collections with `parking_lot::RwLock` and persist pretty-printed
+//!   JSON atomically on mutation.
+
 use chrono::Local;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -9,6 +22,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Errors returned by `RoutineManager` and `DesktopAutomationStore`.
 #[derive(Debug, Error)]
 pub enum RoutineError {
     #[error("Routine '{0}' not found")]
@@ -21,6 +35,7 @@ pub enum RoutineError {
     Json(#[from] serde_json::Error),
 }
 
+/// Single tool invocation inside a `RoutineDefinition`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineStep {
     pub tool: String,
@@ -28,6 +43,7 @@ pub struct RoutineStep {
     pub args: Value,
 }
 
+/// Named sequence of tool steps stored in `config/routines.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineDefinition {
     pub description: String,
@@ -43,6 +59,7 @@ pub struct RoutineManager {
 }
 
 impl RoutineManager {
+    /// Load routines from `path` (falling back to empty map if missing or unreadable).
     pub fn load(path: impl AsRef<Path>) -> Self {
         let p = path.as_ref().to_path_buf();
         let initial = fs::read_to_string(&p)
@@ -69,6 +86,7 @@ impl RoutineManager {
         self.routines.read().clone()
     }
 
+    /// Insert or update a named routine and persist to disk.
     pub fn upsert(
         &self,
         name: &str,
@@ -85,6 +103,7 @@ impl RoutineManager {
         self.save()
     }
 
+    /// Remove a routine by name, persisting if it existed.
     pub fn delete(&self, name: &str) -> Result<bool, RoutineError> {
         let removed = self.routines.write().remove(name).is_some();
         if removed {
@@ -93,6 +112,7 @@ impl RoutineManager {
         Ok(removed)
     }
 
+    /// Execute a named routine's steps sequentially via `ExecutionRouter`, stopping on `Denied` or `PendingApproval`.
     pub async fn run_routine(
         &self,
         name: &str,
@@ -151,6 +171,7 @@ pub struct DesktopAutomationStore {
 }
 
 impl DesktopAutomationStore {
+    /// Load desktop automation items from `path`, defaulting to an empty list if absent.
     pub fn load(path: impl AsRef<Path>) -> Self {
         let p = path.as_ref().to_path_buf();
         let loaded: Vec<DesktopAutomationItem> = fs::read_to_string(&p)
@@ -176,6 +197,7 @@ impl DesktopAutomationStore {
         self.items.read().clone()
     }
 
+    /// Create an active desktop automation item and persist it.
     pub fn create(
         &self,
         name: String,
@@ -201,6 +223,7 @@ impl DesktopAutomationStore {
         Ok(item)
     }
 
+    /// Toggle an item's `is_active` flag between `Ready` and `Paused`.
     pub fn toggle(&self, id: &str) -> Result<Option<DesktopAutomationItem>, RoutineError> {
         let updated = {
             let mut guard = self.items.write();
@@ -218,6 +241,7 @@ impl DesktopAutomationStore {
         Ok(updated)
     }
 
+    /// Delete a desktop automation item by ID.
     pub fn delete(&self, id: &str) -> Result<bool, RoutineError> {
         let removed = {
             let mut guard = self.items.write();
@@ -231,6 +255,7 @@ impl DesktopAutomationStore {
         Ok(removed)
     }
 
+    /// Record the current local timestamp and status after an automation run.
     pub fn mark_run(&self, id: &str, status: &str) -> Result<(), RoutineError> {
         {
             let mut guard = self.items.write();

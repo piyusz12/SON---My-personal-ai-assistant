@@ -1,9 +1,16 @@
 // SON.Desktop/Services/INavigationService.cs — View Switching and Navigation Interface
+//
+// Architectural role in SON.Desktop:
+//   - Enumerates every navigable workspace page (`NavigationPage`) and defines the navigation service contract
+//     consumed by MainWindowViewModel, command palette shortcuts, and notification deep-links.
 using System;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// All top-level workspace routes supported by the SON Desktop shell.
+    /// </summary>
     public enum NavigationPage
     {
         // Primary
@@ -11,6 +18,14 @@ namespace SON.Desktop.Services
         Chat,
         Voice,
         Memory,
+
+        // V5 Personalization & Platform Extensions
+        Onboarding,
+        AssistantIdentity,
+        Providers,
+        Connectors,
+        Skills,
+        PrivacyPermissions,
 
         // Automation
         Workflows,
@@ -34,6 +49,9 @@ namespace SON.Desktop.Services
         Tasks,
     }
 
+    /// <summary>
+    /// Manages active page state and notifies shell observers when the user navigates between workspaces.
+    /// </summary>
     public interface INavigationService
     {
         NavigationPage CurrentPage { get; }

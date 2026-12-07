@@ -1,4 +1,9 @@
 // SON.Desktop/Services/NotificationCenterService.cs — Bounded Centralized Notification & Approval State
+//
+// Architectural role in SON.Desktop:
+//   - Maintains a capped (150-item) UI-thread-safe ObservableCollection of system, workflow, routine, and approval events.
+//   - Enforces UI thread marshaling via UiThread.Run so background pollers (MainWindowViewModel, AutomationViewModel, etc.)
+//     can safely push and reconcile approval alerts without cross-thread collection exceptions.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -7,6 +12,9 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// Represents a single entry in the notification drawer, optionally linked to an approval gate and target page.
+    /// </summary>
     public partial class NotificationEntry : ObservableObject
     {
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -34,6 +42,9 @@ namespace SON.Desktop.Services
         };
     }
 
+    /// <summary>
+    /// Thread-safe, bounded store for desktop notifications and pending approval badge counts.
+    /// </summary>
     public partial class NotificationCenterService : ObservableObject
     {
         private const int MaxNotifications = 150;
@@ -46,6 +57,9 @@ namespace SON.Desktop.Services
         [ObservableProperty]
         private int pendingApprovalCount;
 
+        /// <summary>
+        /// Inserts or updates a notification by <paramref name="id"/> on the UI thread, capping history at 150 items.
+        /// </summary>
         public void Push(
             string id,
             string category,
@@ -158,12 +172,50 @@ namespace SON.Desktop.Services
             });
         }
 
+        /// <summary>
+        /// Synchronizes the approval badge count with the backend's authoritative pending-approval count.
+        /// </summary>
         public void SyncPendingApprovalsCount(int backendPendingApprovals)
         {
             RunOnUi(() =>
             {
                 int localApprovals = Notifications.Count(n => n.IsApprovalRequired);
                 PendingApprovalCount = Math.Max(backendPendingApprovals, localApprovals);
+            });
+        }
+
+        /// <summary>
+        /// Removes local approval notifications whose IDs are no longer active on the backend so resolved
+        /// approvals disappear promptly from the drawer.
+        /// </summary>
+        public void ReconcileActiveApprovals(IReadOnlyCollection<string> activeApprovalIds)
+        {
+            RunOnUi(() =>
+            {
+                var activeSet = activeApprovalIds is HashSet<string> hs
+                    ? hs
+                    : new HashSet<string>(activeApprovalIds, StringComparer.Ordinal);
+                bool changed = false;
+                for (int i = Notifications.Count - 1; i >= 0; i--)
+                {
+                    var item = Notifications[i];
+                    if (item.IsApprovalRequired &&
+                        item.Id.StartsWith("approval_", StringComparison.Ordinal))
+                    {
+                        string approvalId = !string.IsNullOrEmpty(item.RelatedId)
+                            ? item.RelatedId
+                            : item.Id["approval_".Length..];
+                        if (!activeSet.Contains(approvalId))
+                        {
+                            Notifications.RemoveAt(i);
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed)
+                {
+                    RecalculateCounts();
+                }
             });
         }
 

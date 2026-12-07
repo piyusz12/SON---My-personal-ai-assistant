@@ -1,3 +1,20 @@
+//! Startup crash and restart reconciliation for incomplete durable workflows.
+//!
+//! # Role in SON
+//! Called on backend startup (`WorkflowEngine::recover_on_startup`) to inspect any non-terminal
+//! workflows left behind by a prior process (`boot_id != current_boot_id`) or already in
+//! `RecoveryRequired`.
+//!
+//! # Data Flow & Safety Invariants
+//! 1. Stale/cross-boot approvals are expired via `WorkflowStore::expire_stale_approvals` because
+//!    ephemeral HMAC signing keys live only in memory per boot.
+//! 2. Any step left in `StepStatus::Running` is transitioned to `StepStatus::RecoveryRequired`
+//!    with `FailureKind::Interrupted`.
+//! 3. Non-idempotent interrupted steps or expired approvals force the workflow into
+//!    `WorkflowState::RecoveryRequired` so SON never silently replays side effects without explicit
+//!    user inspection/retry.
+//! 4. Updates `boot_id` and persists a recovery `WorkflowCheckpoint` + `WorkflowRecovered` event.
+
 use crate::error::WorkflowError;
 use crate::model::{now_epoch_secs, FailureKind, WorkflowRecord};
 use crate::state::{StepStatus, WorkflowState};
@@ -5,6 +22,7 @@ use crate::store::WorkflowStore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+/// Summary of startup workflow recovery actions performed across incomplete SQLite records.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RecoveryReport {
     pub inspected_workflows: usize,
@@ -33,6 +51,7 @@ pub fn recover_incomplete_workflows(
     Ok(report)
 }
 
+// Reconcile a single workflow left open from an earlier boot (or already flagged RecoveryRequired).
 fn reconcile_one_workflow(
     store: &WorkflowStore,
     wf: &WorkflowRecord,
@@ -52,6 +71,7 @@ fn reconcile_one_workflow(
     let mut had_ambiguous_non_idempotent = false;
     let mut had_interrupted_in_flight = false;
 
+    // Convert any step still marked Running into RecoveryRequired so it cannot be silently re-run.
     for step in &detail.steps {
         if step.status == StepStatus::Running {
             had_interrupted_in_flight = true;
@@ -78,6 +98,7 @@ fn reconcile_one_workflow(
         }
     }
 
+    // Choose conservative post-restart state: Planning fails, Running/ambiguous becomes RecoveryRequired.
     let target_state = match wf.state {
         WorkflowState::Planning => WorkflowState::Failed,
         WorkflowState::Running => WorkflowState::RecoveryRequired,
@@ -152,6 +173,7 @@ fn reconcile_one_workflow(
         );
     }
 
+    // Stamp current boot_id so subsequent recovery passes in this process skip this workflow.
     store.update_workflow_boot_id(&wf.workflow_id, current_boot_id)?;
     let _ = store.write_checkpoint(
         &wf.workflow_id,

@@ -1,6 +1,29 @@
+//! Central orchestration engine wiring security, memory, models, tools, workflows, and automations.
+//!
+//! Role in SON architecture:
+//! - `SonOrchestrator` is the single runtime authority behind `HostAgent` (`host_agent.rs`).
+//! - Bootstraps and owns subsystem managers across `son-security`, `son-memory`, `son-models`,
+//!   `son-tools`, `son-execution`, `son-mcp`, `son-browser`, `son-windows`, `son-voice`,
+//!   `son-vision`, `son-workflow`, and `son-automation`.
+//! - Serves three primary flows:
+//!   1. Request execution (`process_request`): deterministic fast-path via `IntentRouter`
+//!      or memory-grounded Ollama ReAct tool-calling loop via `ExecutionRouter`.
+//!   2. Observability & self-healing (`refresh_all_health_probes`, `recover_subsystem`).
+//!   3. Lifecycle maintenance (`run_idle_maintenance_once`, `graceful_shutdown_cleanup`).
+//!
+//! Crucial invariants:
+//! - Bootstrap advances `SupervisionRegistry` stages in strict dependency order
+//!   (`CoreConfigLoaded` -> `SecurityInitialized` -> `StorageInitialized` ->
+//!   `BackendServicesReady` -> `WorkflowRecoveryComplete`).
+//! - Every tool call passes through `ExecutionRouter` -> `ActionExecutor` ->
+//!   `SecurityPolicyEngine`; `RiskTier::High` tools pause and return `PendingApproval`.
+//! - `health_probe_cache` uses an async `tokio::sync::Mutex` so concurrent health polls
+//!   coalesce within `HEALTH_PROBE_CACHE_TTL` (1.5s).
+
 use crate::contracts::{ActionResult, InterfaceRequest, InterfaceResponse, OrchestrationStatus};
 use crate::intent_router::{IntentRouter, IntentType};
 use crate::planner::ThinkingTracker;
+use crate::v5_platform::{filter_tools_for_agent_mode, ProfileRuntimeState, V5PlatformController};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use son_automation::{
@@ -15,10 +38,12 @@ use son_execution::{
 };
 use son_mcp::MCPManager;
 use son_memory::MemoryManager;
-use son_models::{
-    classify_ollama_error, ChatMessage, ChatRequest, GpuManager, ModelResourceManager,
-    ModelTaskKind, OllamaClient,
+use son_models::{GpuManager, ModelResourceManager, OllamaClient};
+use son_profiles::{AgentMode, OperatingMode, PromptBuilder};
+use son_providers::{
+    ProviderConfig, ProviderError, ProviderKind, TaskRole, UnifiedChatMessage, UnifiedChatRequest,
 };
+use son_python_runtime::PythonRuntimeManager;
 use son_runtime::{
     AdaptiveResourceGovernor, CircuitBreakerRegistry, ComponentHealthState, EffectiveRuntimeLimits,
     EventBus, EventType, HealthMonitor, HealthSnapshot, ResourcePressureState,
@@ -28,7 +53,7 @@ use son_security::audit::AuditEventInput;
 use son_security::policy::RiskTier;
 use son_security::{
     create_trusted_context, ApprovalManager, IdentityManager, SecurityAuditLogger, SecurityContext,
-    SecurityPolicyEngine, SessionManager, SYSTEM_INSTRUCTIONS_POLICY,
+    SecurityPolicyEngine, SessionManager,
 };
 use son_telemetry::{
     DiagnosticBuffer, DiagnosticCategory, DiagnosticSeverity, OperationErrorClass,
@@ -53,10 +78,7 @@ use tokio_util::sync::CancellationToken;
 
 const HEALTH_PROBE_CACHE_TTL: Duration = Duration::from_millis(1500);
 
-const SON_PERSONA_PROMPT: &str = "You are SON — a local-first personal Windows AI assistant created by your Father (Dad). \
-Run deterministically on your Father's Windows 11 hardware (Ryzen 7 7840HS, RTX 4060 8GB, 16GB RAM). \
-Keep responses accurate, helpful, warm, and concise unless Dad asks for deep detail. \
-Never invent file paths, command results, or hardware state you did not observe from a tool call.";
+const V5_PLATFORM_POLICY: &str = "PLATFORM POLICY: Act as an intelligent, reliable local-first Windows desktop AI assistant. Respect workspace bounds, explicit approval gates, user privacy controls, and connected provider limits. Never invent file paths, command outputs, provider capabilities, usage numbers, or external state not directly observed.";
 
 /// Central orchestration runtime owning security, execution tiers, memory, MCP, models, voice, vision, and automations.
 pub struct SonOrchestrator {
@@ -93,6 +115,8 @@ pub struct SonOrchestrator {
     pub browser: Arc<BrowserManager>,
     pub computer_use: Arc<WindowsComputerUse>,
     pub computer_router: Arc<ComputerUseRouter>,
+    pub python_runtime: Arc<PythonRuntimeManager>,
+    pub v5: Arc<V5PlatformController>,
     active_model_override: RwLock<Option<String>>,
     health_probe_cache: tokio::sync::Mutex<Option<Instant>>,
 }
@@ -107,6 +131,7 @@ impl std::fmt::Debug for SonOrchestrator {
 }
 
 impl SonOrchestrator {
+    /// Bootstrap `SonOrchestrator` with standalone runtime registries (primarily for tests/embedded use).
     pub fn bootstrap(config: Arc<SonConfig>, events: Arc<EventBus>) -> Result<Arc<Self>, String> {
         let health = Arc::new(HealthMonitor::new());
         let diagnostics = Arc::new(DiagnosticBuffer::default());
@@ -124,6 +149,7 @@ impl SonOrchestrator {
         )
     }
 
+    /// Bootstrap `SonOrchestrator` wired to `RuntimeSupervisor`'s shared health, diagnostics, breakers, and registry.
     pub fn bootstrap_with_runtime(
         config: Arc<SonConfig>,
         events: Arc<EventBus>,
@@ -135,6 +161,7 @@ impl SonOrchestrator {
         let _ = config.paths.ensure_directories();
         let _ = supervision.advance_stage(StartupStage::CoreConfigLoaded, "directories verified");
 
+        // Order matters: security -> SQLite storage -> model/tool subsystems -> workflow/automation -> tool registration -> recovery.
         let identity = Arc::new(IdentityManager::new());
         let sessions = Arc::new(SessionManager::default());
         let approvals = Arc::new(ApprovalManager::default());
@@ -152,10 +179,28 @@ impl SonOrchestrator {
             )
             .map_err(|e| e.to_string())?;
 
-        let memory = Arc::new(
-            MemoryManager::open(&config.paths.memory_dir)
-                .map_err(|e| format!("Failed opening MemoryManager: {e}"))?,
-        );
+        let registry = DefensiveToolRegistry::new();
+        let _ = registry.load_skill_manifests(&config.paths.skills_dir);
+
+        let v5 = Arc::new(V5PlatformController::open(&config.paths)?);
+        let active_v5_state = v5.state_for_active(&registry)?;
+        // Align seeded default Ollama config with runtime son.toml host/model if uncustomized.
+        if let Some(mut ollama_cfg) = active_v5_state
+            .providers
+            .get_provider_config("ollama_local")
+        {
+            if ollama_cfg.kind == ProviderKind::Ollama
+                && ollama_cfg.base_url.as_deref() == Some("http://localhost:11434")
+                && ollama_cfg.default_model == "llama3.2:latest"
+            {
+                ollama_cfg.base_url = Some(config.models.ollama_host.clone());
+                ollama_cfg.default_model = config.models.main_model.clone();
+                let _ = active_v5_state
+                    .providers
+                    .upsert_provider(ProviderConfig { ..ollama_cfg }, None);
+            }
+        }
+        let memory = Arc::clone(&active_v5_state.memory);
         supervision
             .advance_stage(
                 StartupStage::StorageInitialized,
@@ -205,9 +250,6 @@ impl SonOrchestrator {
             memory.structured_arc(),
             contacts_json.is_file().then_some(contacts_json.as_path()),
         ));
-
-        let registry = DefensiveToolRegistry::new();
-        let _ = registry.load_skill_manifests(&config.paths.skills_dir);
 
         let executor = Arc::new(ActionExecutor::new(registry.clone(), Arc::clone(&policy)));
         let router = Arc::new(ExecutionRouter::new(
@@ -274,6 +316,13 @@ impl SonOrchestrator {
 
         automation.set_governor(Arc::clone(&governor));
 
+        let python_runtime = Arc::new(PythonRuntimeManager::new(
+            Arc::clone(&config),
+            Arc::clone(&audit),
+            Some(Arc::clone(&diagnostics)),
+            Arc::clone(&circuit_breakers),
+        ));
+
         let orch = Arc::new(Self {
             config,
             identity,
@@ -308,15 +357,20 @@ impl SonOrchestrator {
             browser,
             computer_use,
             computer_router,
+            python_runtime,
+            v5,
             active_model_override: RwLock::new(None),
             health_probe_cache: tokio::sync::Mutex::new(None),
         });
+        // Register built-in Tier 1-4 tools, V4.1 browser/computer-use tools, and V4.7 Python worker tools.
         orch.register_native_tools();
         crate::computer_use_tools::register_computer_use_tools(&orch);
+        orch.register_python_worker_tools();
         let _ = orch.supervision.advance_stage(
             StartupStage::BackendServicesReady,
             "orchestrator & tools registered",
         );
+        // Reconcile any workflows interrupted by an unclean previous shutdown before accepting traffic.
         match orch.workflow.recover_on_startup() {
             Ok(report) => {
                 let _ = orch.supervision.advance_stage(
@@ -389,6 +443,7 @@ impl SonOrchestrator {
         }
     }
 
+    /// Sample live OS CPU/RAM/battery and NVML GPU telemetry and feed it to `AdaptiveResourceGovernor`.
     pub fn refresh_governor_telemetry(&self) -> EffectiveRuntimeLimits {
         let (cpu_percent, _cores, ram_used_bytes, ram_total_bytes) =
             SystemMonitor::cpu_and_memory();
@@ -409,6 +464,7 @@ impl SonOrchestrator {
         })
     }
 
+    /// Run idle-only maintenance (prune old browser screenshots and checkpoint SQLite WALs) if eligible.
     pub fn run_idle_maintenance_once(&self) -> Value {
         let limits = self.refresh_governor_telemetry();
         if !limits.idle_maintenance_eligible {
@@ -437,6 +493,7 @@ impl SonOrchestrator {
 
     /// Return a coherent snapshot within the short singleflight TTL unless `force` is set.
     pub async fn health_probes_cached_or_refresh(&self, force: bool) -> HealthSnapshot {
+        // Hold async mutex across TTL check + refresh so concurrent callers share one probe sweep.
         let mut guard = self.health_probe_cache.lock().await;
         if !force {
             if let Some(last_at) = *guard {
@@ -886,6 +943,7 @@ impl SonOrchestrator {
             None,
         );
 
+        self.python_runtime.sync_health(&self.health);
         self.health.snapshot()
     }
 
@@ -899,6 +957,7 @@ impl SonOrchestrator {
         let t0 = Instant::now();
         let corr = correlation_id.map(str::to_string);
 
+        // Allowlist-only recovery dispatch; unknown or destructive targets fail closed.
         let outcome: Result<Value, String> = match comp.as_str() {
             "windows_uia_worker" | "uia" => {
                 self.health.mark_recovering(&comp, "resetting UIA STA thread");
@@ -923,6 +982,18 @@ impl SonOrchestrator {
                 self.circuit_breakers.reset("mcp");
                 self.mcp.connect_enabled_servers().await;
                 Ok(json!({ "recovered": true, "component": "mcp", "servers": self.mcp.list_statuses() }))
+            }
+            "python_runtime" | "python" => {
+                self.health
+                    .mark_recovering("python_runtime", "refreshing Python extension runtime");
+                let snap = self.python_runtime.refresh_discovery();
+                self.python_runtime.sync_health(&self.health);
+                self.sync_python_tool_states();
+                Ok(json!({
+                    "recovered": snap.runtime.available,
+                    "component": "python_runtime",
+                    "snapshot": snap,
+                }))
             }
             "browser_sessions" | "browser" => {
                 self.circuit_breakers.reset("browser");
@@ -967,6 +1038,7 @@ impl SonOrchestrator {
             )),
         };
 
+        // Record every recovery attempt in both the immutable security audit log and diagnostic buffer.
         let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
         let status_label = if outcome.is_ok() {
             "RECOVERED"
@@ -1065,6 +1137,7 @@ impl SonOrchestrator {
             .record_shutdown_step("9_release_resources", 0.0, "ok");
     }
 
+    // Register Tier 1 (native OS/files/memory), Tier 2 (Docker/Git/VSCode/E2B), Tier 3 (UIA), and Tier 4 (Vision) tools.
     fn register_native_tools(self: &Arc<Self>) {
         // Tier 1: Windows process & window tools
         self.bind_tool(
@@ -1580,6 +1653,7 @@ impl SonOrchestrator {
                     .get("category")
                     .and_then(|v| v.as_str())
                     .unwrap_or("general");
+                // Prefer storing both L2 structured fact and L3 vector embedding; fall back to L2-only if Ollama embed fails.
                 if let Ok(mut embs) = orch
                     .ollama
                     .embed(&orch.config.models.embed_model, std::slice::from_ref(&fact))
@@ -2304,6 +2378,106 @@ impl SonOrchestrator {
         );
     }
 
+    /// Expose validated Python worker manifest operations through `DefensiveToolRegistry` (`py.<worker>.<op>`).
+    /// Python tools stay gated behind `SecurityPolicyEngine`, argument schemas, and isolated workers.
+    pub fn register_python_worker_tools(self: &Arc<Self>) {
+        let rt_available = self.python_runtime.runtime_info().available;
+        for manifest in self.python_runtime.manifests() {
+            let wid = manifest.worker_id.clone();
+            let category = if wid == "document_worker" {
+                ToolCategory::Files
+            } else {
+                ToolCategory::General
+            };
+            for op in manifest.operations {
+                let op_name = op.name.clone();
+                let tool_name = format!("py.{wid}.{op_name}");
+                let risk = match op.risk_tier.to_ascii_lowercase().as_str() {
+                    "high" => RiskTier::High,
+                    "medium" => RiskTier::Medium,
+                    _ => RiskTier::Low,
+                };
+                let mut params = HashMap::new();
+                for (k, spec) in op.parameters {
+                    params.insert(
+                        k,
+                        ToolParameterSpec {
+                            param_type: spec.param_type,
+                            description: spec.description,
+                            default: spec.default,
+                            enum_values: spec.enum_values,
+                            items: spec.items,
+                        },
+                    );
+                }
+                let timeout_secs = op
+                    .timeout_ms
+                    .unwrap_or(manifest.limits.default_timeout_ms)
+                    .clamp(500, 300_000) as f64
+                    / 1000.0;
+
+                self.policy.allow_tool(&tool_name);
+                let orch_ref = Arc::clone(self);
+                let worker_owned = wid.clone();
+                let op_owned = op_name.clone();
+                let tool_label = tool_name.clone();
+                self.registry.register(
+                    ToolDefinition {
+                        name: tool_name,
+                        description: if op.description.is_empty() {
+                            format!("Python extension operation {wid}.{op_name}")
+                        } else {
+                            op.description
+                        },
+                        category,
+                        execution_tier: "python_worker".to_string(),
+                        risk_tier: risk,
+                        timeout_seconds: timeout_secs,
+                        requires_approval: risk == RiskTier::High,
+                        parameters: params,
+                        required: op.required,
+                        enabled: rt_available && manifest.enabled_by_default,
+                        is_mcp: false,
+                        mcp_server: None,
+                    },
+                    Some(Arc::new(move |args| {
+                        let o = Arc::clone(&orch_ref);
+                        let w = worker_owned.clone();
+                        let op_call = op_owned.clone();
+                        let tname = tool_label.clone();
+                        Box::pin(async move {
+                            let corr = format!("tool_{}", uuid::Uuid::new_v4().simple());
+                            let outcome = o
+                                .python_runtime
+                                .invoke(&w, &op_call, args, &corr, CancellationToken::new())
+                                .await
+                                .map_err(|e| tool_err(&tname, e))?;
+                            Ok(outcome.result)
+                        })
+                    })),
+                );
+            }
+        }
+    }
+
+    /// Synchronizes registered `py.<worker>.*` tool enabled flags with live Python worker state.
+    pub fn sync_python_tool_states(&self) {
+        let snap = self.python_runtime.snapshot();
+        for w in &snap.workers {
+            let enabled_now = snap.runtime.available && w.enabled;
+            for op in &w.operations {
+                let tool_name = format!("py.{}.{}", w.worker_id, op);
+                if let Some(mut def) = self.registry.get_definition(&tool_name) {
+                    if def.enabled != enabled_now {
+                        def.enabled = enabled_now;
+                        self.registry.set_enabled(&tool_name, enabled_now);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bind a native async tool handler into `DefensiveToolRegistry` and allowlist it in `SecurityPolicyEngine`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn bind_tool<F, Fut>(
         self: &Arc<Self>,
@@ -2336,6 +2510,7 @@ impl SonOrchestrator {
             }
         }
 
+        // High-risk tools automatically require explicit HITL approval before ExecutionRouter runs them.
         let orch = Arc::clone(self);
         self.policy.allow_tool(name);
         self.registry.register(
@@ -2359,12 +2534,95 @@ impl SonOrchestrator {
         );
     }
 
+    /// Returns the currently active user profile's isolated runtime bundle (memory, providers, connectors, skills).
+    pub fn active_profile_state(&self) -> Result<Arc<ProfileRuntimeState>, String> {
+        self.v5.state_for_active(&self.registry)
+    }
+
+    /// Returns the active profile's isolated `MemoryManager`, falling back to bootstrap memory on error.
+    pub fn active_memory(&self) -> Arc<MemoryManager> {
+        self.active_profile_state()
+            .map(|s| Arc::clone(&s.memory))
+            .unwrap_or_else(|_| Arc::clone(&self.memory))
+    }
+
+    /// Execute one validated user/system request via fast-path tool routing or the provider-agnostic V5 ReAct loop.
     pub async fn process_request(
         &self,
         req: &InterfaceRequest,
         sec_ctx: SecurityContext,
     ) -> InterfaceResponse {
         let start = Instant::now();
+        let profile_rec = self.v5.profiles.active_profile();
+        let profile_state = match self
+            .v5
+            .state_for_profile(&profile_rec.profile_id, &self.registry)
+        {
+            Ok(s) => s,
+            Err(err) => {
+                return InterfaceResponse {
+                    request_id: req.request_id.clone(),
+                    status: OrchestrationStatus::Error,
+                    response_text: format!("Profile runtime unavailable: {err}"),
+                    tool_results: Vec::new(),
+                    pending_approval: None,
+                    error: Some(err),
+                    execution_metadata: meta_map(
+                        start.elapsed().as_secs_f64() * 1000.0,
+                        "profile_error",
+                    ),
+                };
+            }
+        };
+
+        let op_mode = req
+            .metadata
+            .get("operating_mode")
+            .and_then(|v| v.as_str())
+            .and_then(OperatingMode::parse)
+            .unwrap_or(profile_rec.operating_mode);
+        let agent_mode = req
+            .metadata
+            .get("agent_mode")
+            .and_then(|v| v.as_str())
+            .and_then(AgentMode::parse)
+            .unwrap_or(profile_rec.default_agent_mode);
+        let privacy = profile_rec.privacy.clone();
+        let active_mem = Arc::clone(&profile_state.memory);
+
+        let mut base_meta = meta_map(0.0, "v5_orchestrator");
+        base_meta.insert("profile_id".to_string(), json!(profile_rec.profile_id));
+        base_meta.insert(
+            "assistant_name".to_string(),
+            json!(profile_rec.identity.name),
+        );
+        base_meta.insert("operating_mode".to_string(), json!(op_mode.as_str()));
+        base_meta.insert("agent_mode".to_string(), json!(agent_mode.as_str()));
+
+        // Identity Q&A fast-path honoring the active profile's customized name, aliases, and greeting.
+        if let Some(id_reply) =
+            PromptBuilder::answer_identity_query(&profile_rec.identity, &req.message)
+        {
+            if privacy.memory_enabled {
+                active_mem.record_exchange(&req.message, &id_reply);
+            }
+            let mut m = base_meta.clone();
+            m.insert(
+                "duration_ms".to_string(),
+                json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+            );
+            m.insert("execution_path".to_string(), json!("identity_query"));
+            return InterfaceResponse {
+                request_id: req.request_id.clone(),
+                status: OrchestrationStatus::Success,
+                response_text: id_reply,
+                tool_results: Vec::new(),
+                pending_approval: None,
+                error: None,
+                execution_metadata: m,
+            };
+        }
+
         let intent = IntentRouter::classify(&req.message);
         self.thinking
             .record("intent", format!("{:?}: {}", intent.intent, intent.reason));
@@ -2387,6 +2645,7 @@ impl SonOrchestrator {
                 let res = self.router.route(tool, intent.direct_args, &exec_ctx).await;
                 let action_res = to_action_result(&res);
                 let ok = res.status == ExecutionStatus::Success;
+                let is_pending_approval = res.status == ExecutionStatus::PendingApproval;
                 let reply = if ok {
                     let preview = res
                         .output
@@ -2399,7 +2658,15 @@ impl SonOrchestrator {
                         .clone()
                         .unwrap_or_else(|| "Command failed".to_string())
                 };
-                self.memory.record_exchange(&req.message, &reply);
+                if privacy.memory_enabled {
+                    active_mem.record_exchange(&req.message, &reply);
+                }
+                let mut m = base_meta.clone();
+                m.insert(
+                    "duration_ms".to_string(),
+                    json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                );
+                m.insert("execution_path".to_string(), json!("fast_path"));
                 return InterfaceResponse {
                     request_id: req.request_id.clone(),
                     status: map_exec_status(res.status),
@@ -2408,16 +2675,12 @@ impl SonOrchestrator {
                     pending_approval: res
                         .approval_id
                         .map(|id| json!({ "approval_id": id, "tool": tool })),
-                    error: res.error,
-                    execution_metadata: meta_map(
-                        start.elapsed().as_secs_f64() * 1000.0,
-                        "fast_path",
-                    ),
+                    error: if is_pending_approval { None } else { res.error },
+                    execution_metadata: m,
                 };
             }
         }
 
-        // LLM reasoning + L3 semantic context + Ollama tool-calling loop
         self.governor.record_user_activity();
         let limits = self.governor.evaluate_current();
         let (turn_limit, fact_limit) = if limits.defer_nonessential_indexing {
@@ -2425,200 +2688,344 @@ impl SonOrchestrator {
         } else {
             (8, 12)
         };
-        let mem_for_bundle = Arc::clone(&self.memory);
-        let bundle = tokio::task::spawn_blocking(move || {
-            mem_for_bundle.build_context_bundle(turn_limit, fact_limit)
-        })
-        .await
-        .unwrap_or_else(|_| self.memory.build_context_bundle(turn_limit, fact_limit));
-        let facts_text: String = bundle
-            .facts
-            .iter()
-            .map(|f| format!("- {}", f.fact))
-            .collect::<Vec<_>>()
-            .join("\n");
 
-        let mut semantic_text = String::new();
-        if intent.needs_memory {
-            let embs_res = self
-                .model_manager
-                .embed_adaptive(
-                    &self.config.models.embed_model,
-                    std::slice::from_ref(&req.message),
-                )
-                .await;
-            if let Ok(mut embs) = embs_res {
-                if let Some(emb) = embs.pop() {
-                    let mem_for_vec = Arc::clone(&self.memory);
-                    if let Ok(Ok(matches)) = tokio::task::spawn_blocking(move || {
-                        mem_for_vec.vectors.query("facts", &emb, 5)
-                    })
-                    .await
-                    {
-                        semantic_text = matches
-                            .into_iter()
-                            .filter(|m| m.score >= 0.45)
-                            .map(|m| format!("- [score={:.2}] {}", m.score, m.text))
-                            .collect::<Vec<_>>()
-                            .join("\n");
+        // Respect per-profile privacy.memory_enabled toggle cleanly.
+        let mut recent_turns = Vec::new();
+        let mut facts_text = String::new();
+        let mut semantic_hits: Vec<String> = Vec::new();
+        if privacy.memory_enabled {
+            let mem_for_bundle = Arc::clone(&active_mem);
+            let bundle = tokio::task::spawn_blocking(move || {
+                mem_for_bundle.build_context_bundle(turn_limit, fact_limit)
+            })
+            .await
+            .unwrap_or_else(|_| active_mem.build_context_bundle(turn_limit, fact_limit));
+            recent_turns = bundle.recent_turns;
+            facts_text = bundle
+                .facts
+                .iter()
+                .map(|f| format!("- {}", f.fact))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            if intent.needs_memory {
+                let query_text = req.message.clone();
+                let embs_res = profile_state
+                    .providers
+                    .embed_with_routing(
+                        Some(&self.config.models.embed_model),
+                        &req.message,
+                        op_mode,
+                        &privacy,
+                        &CancellationToken::new(),
+                    )
+                    .await;
+                let mem_for_vec = Arc::clone(&active_mem);
+                if let Ok(found) = tokio::task::spawn_blocking(move || {
+                    let mut lines = Vec::new();
+                    if let Ok(emb) = embs_res {
+                        if let Ok(matches) = mem_for_vec.vectors.query("facts", &emb, 5) {
+                            for m in matches.into_iter().filter(|m| m.score >= 0.45) {
+                                lines.push(format!("- [score={:.2}] {}", m.score, m.text));
+                            }
+                        }
                     }
+                    if lines.len() < 3 {
+                        let chroma_path = mem_for_vec.memory_dir.join("chroma.sqlite3");
+                        if let Ok(legacy) =
+                            son_memory::VectorStore::search_chroma_documents_readonly(
+                                chroma_path,
+                                &query_text,
+                                4,
+                            )
+                        {
+                            for m in legacy {
+                                lines.push(format!("- [legacy score={:.2}] {}", m.score, m.text));
+                            }
+                        }
+                    }
+                    lines
+                })
+                .await
+                {
+                    semantic_hits = found;
                 }
             }
         }
 
-        let mut messages = vec![ChatMessage::system(format!(
-            "{SYSTEM_INSTRUCTIONS_POLICY}\n\n{SON_PERSONA_PROMPT}\n\nKnown persistent facts:\n{facts_text}\n\nSemantic matches:\n{semantic_text}"
-        ))];
-        for turn in bundle.recent_turns {
-            messages.push(ChatMessage {
+        let mut memory_context_sections = Vec::new();
+        if !facts_text.trim().is_empty() {
+            memory_context_sections.push(format!("Known persistent facts:\n{facts_text}"));
+        }
+        if !semantic_hits.is_empty() {
+            memory_context_sections
+                .push(format!("Semantic matches:\n{}", semantic_hits.join("\n")));
+        }
+        let skill_instructions = profile_state
+            .skills
+            .active_prompt_instructions(&req.message);
+        if !skill_instructions.is_empty() {
+            memory_context_sections.push(format!(
+                "Active profile skills:\n{}",
+                skill_instructions.join("\n\n")
+            ));
+        }
+        let mem_ctx_joined = memory_context_sections.join("\n\n");
+
+        let system_prompt = PromptBuilder::build_system_prompt(
+            V5_PLATFORM_POLICY,
+            &profile_rec.owner_display_name,
+            &profile_rec.identity,
+            &profile_rec.personality,
+            &profile_rec.communication,
+            if mem_ctx_joined.is_empty() {
+                None
+            } else {
+                Some(mem_ctx_joined.as_str())
+            },
+        );
+
+        let mut messages = vec![UnifiedChatMessage {
+            role: "system".to_string(),
+            content: system_prompt,
+            images_base64: Vec::new(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        }];
+        for turn in recent_turns {
+            messages.push(UnifiedChatMessage {
                 role: turn.role,
                 content: turn.content,
-                images: Vec::new(),
+                images_base64: Vec::new(),
+                tool_call_id: None,
                 tool_calls: Vec::new(),
             });
         }
-        messages.push(ChatMessage::user(&req.message));
+        messages.push(UnifiedChatMessage {
+            role: "user".to_string(),
+            content: req.message.clone(),
+            images_base64: Vec::new(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        });
 
-        let tools = if intent.needs_tools && self.config.models.tool_calling_enabled {
-            self.registry.to_ollama_tools()
+        let tools = if self.config.models.tool_calling_enabled && agent_mode != AgentMode::Ask {
+            filter_tools_for_agent_mode(self.registry.to_ollama_tools(), agent_mode)
         } else {
             Vec::new()
         };
 
+        let task_role = if agent_mode == AgentMode::Developer {
+            TaskRole::Coding
+        } else if intent.intent == IntentType::Complex {
+            TaskRole::Planning
+        } else {
+            TaskRole::DefaultChat
+        };
+
+        let explicit_provider = req
+            .metadata
+            .get("provider_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let cloud_confirmed = req
+            .metadata
+            .get("cloud_confirmed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let requested_model = req
+            .metadata
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.active_model_override.read().clone())
+            .unwrap_or_default();
+
+        let uses_profile_memory = privacy.memory_enabled && !mem_ctx_joined.is_empty();
+        let has_file_attachments = req
+            .metadata
+            .get("has_file_attachments")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let has_image_attachments = req
+            .metadata
+            .get("has_image_attachments")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
         let mut tool_results = Vec::new();
         let mut pending_approval = None;
         let max_turns = self.config.models.max_tool_turns.clamp(1, 6);
-        let task_kind = if intent.intent == IntentType::Complex {
-            ModelTaskKind::StructuredPlanning
-        } else {
-            ModelTaskKind::Conversation
-        };
-        let active_override = self.active_model_override.read().clone();
-        let chosen_model = self.model_manager.select_model_for_task(
-            &self.config.models,
-            active_override.as_deref(),
-            task_kind,
-        );
-        let effective_num_ctx = self.model_manager.select_context_window(
-            task_kind,
-            self.config.models.context_window as usize,
-            &limits,
-        );
-        let _inference_guard = self
-            .model_manager
-            .begin_inference(&chosen_model, task_kind, false)
-            .await
-            .ok();
-
-        if let Err(reason) = self.circuit_breakers.allow_request("ollama") {
-            self.diagnostics.record(
-                DiagnosticSeverity::Warn,
-                DiagnosticCategory::CircuitBreaker,
-                "ollama",
-                Some(req.request_id.clone()),
-                None,
-                None,
-                "chat",
-                start.elapsed().as_secs_f64() * 1000.0,
-                "blocked",
-                OperationErrorClass::Transient,
-                &reason,
-            );
-            return InterfaceResponse {
-                request_id: req.request_id.clone(),
-                status: OrchestrationStatus::Error,
-                response_text: format!(
-                    "Ollama circuit breaker is currently open ({reason}). Deterministic commands, tools, and workflows remain available."
-                ),
-                tool_results,
-                pending_approval,
-                error: Some(reason),
-                execution_metadata: meta_map(
-                    start.elapsed().as_secs_f64() * 1000.0,
-                    "ollama_circuit_open",
-                ),
-            };
-        }
+        let cancel = CancellationToken::new();
 
         for _turn in 0..max_turns {
-            let chat_req = ChatRequest {
-                model: chosen_model.clone(),
+            let chat_req = UnifiedChatRequest {
+                task_role,
+                model: requested_model.clone(),
                 messages: messages.clone(),
                 tools: tools.clone(),
-                temperature: self.config.models.temperature,
-                num_ctx: effective_num_ctx,
-                think: None,
+                structured_schema: None,
+                temperature: Some(self.config.models.temperature),
+                max_tokens: None,
+                has_file_attachments,
+                has_image_attachments,
+                uses_profile_memory,
+                cloud_confirmed,
             };
 
-            let resp = match self.ollama.chat(&chat_req).await {
+            let resp = match profile_state
+                .providers
+                .execute(&chat_req, op_mode, &privacy, explicit_provider, &cancel)
+                .await
+            {
                 Ok(r) => {
-                    self.circuit_breakers.record_success("ollama");
-                    self.health.set_component_health(
-                        "ollama",
-                        ComponentHealthState::Healthy,
-                        true,
-                        true,
-                        vec![chosen_model.clone()],
-                        r.ttft_ms,
-                        format!("active model '{chosen_model}'"),
-                        OperationErrorClass::None,
-                        None,
-                    );
+                    if r.provider_kind == ProviderKind::Ollama {
+                        self.circuit_breakers.record_success("ollama");
+                        self.health.set_component_health(
+                            "ollama",
+                            ComponentHealthState::Healthy,
+                            true,
+                            true,
+                            vec![r.model.clone()],
+                            r.duration_ms,
+                            format!("active model '{}'", r.model),
+                            OperationErrorClass::None,
+                            None,
+                        );
+                    }
                     r
                 }
-                Err(e) => {
-                    let cls = classify_ollama_error(&e);
+                Err(ProviderError::CloudConfirmationRequired {
+                    provider,
+                    preview_json,
+                }) => {
+                    let mut m = base_meta.clone();
+                    m.insert("cloud_confirmation_required".to_string(), json!(true));
+                    m.insert("privacy_preview".to_string(), preview_json.clone());
+                    m.insert(
+                        "duration_ms".to_string(),
+                        json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                    );
+                    m.insert("execution_path".to_string(), json!("cloud_privacy_gate"));
+                    return InterfaceResponse {
+                        request_id: req.request_id.clone(),
+                        status: OrchestrationStatus::PendingApproval,
+                        response_text: format!(
+                            "Cloud privacy confirmation required before sending data to '{provider}'."
+                        ),
+                        tool_results,
+                        pending_approval: Some(json!({
+                            "type": "cloud_confirmation",
+                            "provider_id": provider,
+                            "preview": preview_json,
+                        })),
+                        error: None,
+                        execution_metadata: m,
+                    };
+                }
+                Err(err) => {
+                    let pid = explicit_provider
+                        .map(str::to_string)
+                        .unwrap_or_else(|| profile_state.providers.active_provider_id());
+                    let is_ollama = profile_state
+                        .providers
+                        .get_provider_config(&pid)
+                        .is_some_and(|c| c.kind == ProviderKind::Ollama);
+                    let comp = if is_ollama { "ollama" } else { pid.as_str() };
+                    let cls = err.error_class();
+                    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                     let cb = self
                         .circuit_breakers
-                        .record_failure("ollama", cls, e.to_string());
+                        .record_failure(comp, cls, err.to_string());
                     self.diagnostics.record(
                         DiagnosticSeverity::Error,
                         DiagnosticCategory::Error,
-                        "ollama",
+                        comp,
                         Some(req.request_id.clone()),
                         None,
                         None,
                         "chat",
-                        start.elapsed().as_secs_f64() * 1000.0,
+                        elapsed_ms,
                         "failed",
                         cls,
-                        e.to_string(),
+                        err.to_string(),
                     );
-                    self.health.set_component_health(
-                        "ollama",
-                        if cb.state == son_runtime::CircuitState::Open {
-                            ComponentHealthState::Unavailable
-                        } else {
-                            ComponentHealthState::Degraded
-                        },
-                        false,
-                        false,
-                        Vec::new(),
-                        start.elapsed().as_secs_f64() * 1000.0,
-                        e.to_string(),
-                        cls,
-                        None,
+                    if is_ollama {
+                        self.health.set_component_health(
+                            "ollama",
+                            if cb.state == son_runtime::CircuitState::Open {
+                                ComponentHealthState::Unavailable
+                            } else {
+                                ComponentHealthState::Degraded
+                            },
+                            false,
+                            false,
+                            Vec::new(),
+                            elapsed_ms,
+                            err.to_string(),
+                            cls,
+                            None,
+                        );
+                    }
+                    let status = match &err {
+                        ProviderError::BlockedByLocalOnlyMode(_)
+                        | ProviderError::BlockedByPrivacyPolicy { .. } => {
+                            OrchestrationStatus::Blocked
+                        }
+                        _ => OrchestrationStatus::Error,
+                    };
+                    let mut m = base_meta.clone();
+                    m.insert(
+                        "duration_ms".to_string(),
+                        json!((elapsed_ms * 10.0).round() / 10.0),
                     );
+                    m.insert("execution_path".to_string(), json!("provider_error"));
                     return InterfaceResponse {
                         request_id: req.request_id.clone(),
-                        status: OrchestrationStatus::Error,
-                        response_text: format!("Local AI runtime error ({}): {e}", cls.as_str()),
+                        status,
+                        response_text: err.to_string(),
                         tool_results,
                         pending_approval,
-                        error: Some(e.to_string()),
-                        execution_metadata: meta_map(
-                            start.elapsed().as_secs_f64() * 1000.0,
-                            "ollama_error",
-                        ),
+                        error: Some(err.to_string()),
+                        execution_metadata: m,
                     };
                 }
             };
 
-            if resp.message.tool_calls.is_empty() {
-                let text = resp.message.content.clone();
-                self.memory.record_exchange(&req.message, &text);
+            if resp.tool_calls.is_empty() {
+                let text = resp.content.clone();
+                if privacy.memory_enabled {
+                    active_mem.record_exchange(&req.message, &text);
+                }
+                let mut m = base_meta.clone();
+                m.insert("provider_id".to_string(), json!(resp.provider_id));
+                m.insert(
+                    "provider_kind".to_string(),
+                    json!(resp.provider_kind.as_str()),
+                );
+                m.insert("model".to_string(), json!(resp.model));
+                m.insert("is_local".to_string(), json!(resp.is_local));
+                m.insert("fallback_used".to_string(), json!(resp.fallback_used));
+                m.insert("usage".to_string(), json!(resp.usage));
+                m.insert(
+                    "estimated_cost_usd".to_string(),
+                    json!(resp.estimated_cost_usd),
+                );
+                m.insert(
+                    "pricing_updated_at".to_string(),
+                    json!(resp.pricing_updated_at),
+                );
+                m.insert(
+                    "duration_ms".to_string(),
+                    json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                );
+                m.insert("execution_path".to_string(), json!("provider_router"));
+
                 let mut evt_payload = BTreeMap::new();
-                evt_payload.insert("ttft_ms".to_string(), json!(resp.ttft_ms));
+                evt_payload.insert("provider_id".to_string(), json!(resp.provider_id));
                 self.events.publish(
                     EventType::RequestCompleted,
                     "orchestrator",
@@ -2633,19 +3040,23 @@ impl SonOrchestrator {
                     tool_results,
                     pending_approval,
                     error: None,
-                    execution_metadata: meta_map(
-                        start.elapsed().as_secs_f64() * 1000.0,
-                        "ollama_llm",
-                    ),
+                    execution_metadata: m,
                 };
             }
 
-            messages.push(resp.message.clone());
-            for call in resp.message.tool_calls {
-                let tool_name = call.function.name;
+            messages.push(UnifiedChatMessage {
+                role: "assistant".to_string(),
+                content: resp.content.clone(),
+                images_base64: Vec::new(),
+                tool_call_id: None,
+                tool_calls: resp.tool_calls.clone(),
+            });
+
+            for call in resp.tool_calls {
+                let tool_name = call.name;
                 let res = self
                     .router
-                    .route(&tool_name, call.function.arguments, &exec_ctx)
+                    .route(&tool_name, call.arguments, &exec_ctx)
                     .await;
                 tool_results.push(to_action_result(&res));
                 if res.status == ExecutionStatus::PendingApproval {
@@ -2658,17 +3069,20 @@ impl SonOrchestrator {
                         tool_name,
                         res.approval_id.clone().unwrap_or_default()
                     );
+                    let mut m = base_meta.clone();
+                    m.insert(
+                        "duration_ms".to_string(),
+                        json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                    );
+                    m.insert("execution_path".to_string(), json!("awaiting_approval"));
                     return InterfaceResponse {
                         request_id: req.request_id.clone(),
                         status: OrchestrationStatus::PendingApproval,
                         response_text: msg,
                         tool_results,
                         pending_approval,
-                        error: res.error,
-                        execution_metadata: meta_map(
-                            start.elapsed().as_secs_f64() * 1000.0,
-                            "awaiting_approval",
-                        ),
+                        error: None,
+                        execution_metadata: m,
                     };
                 }
                 let serialized = match (&res.output, &res.error) {
@@ -2676,18 +3090,83 @@ impl SonOrchestrator {
                     (None, Some(err)) => format!("Error: {err}"),
                     _ => "ok".to_string(),
                 };
-                messages.push(ChatMessage::tool(serialized));
+                messages.push(UnifiedChatMessage {
+                    role: "tool".to_string(),
+                    content: serialized,
+                    images_base64: Vec::new(),
+                    tool_call_id: Some(call.id),
+                    tool_calls: Vec::new(),
+                });
             }
         }
 
+        // Synthesize final natural-language answer once tool loop budget ends.
+        let mut final_text = String::new();
+        let synth_req = UnifiedChatRequest {
+            task_role,
+            model: requested_model,
+            messages,
+            tools: Vec::new(),
+            structured_schema: None,
+            temperature: Some(self.config.models.temperature),
+            max_tokens: None,
+            has_file_attachments,
+            has_image_attachments,
+            uses_profile_memory,
+            cloud_confirmed,
+        };
+        if let Ok(synth_resp) = profile_state
+            .providers
+            .execute(&synth_req, op_mode, &privacy, explicit_provider, &cancel)
+            .await
+        {
+            if !synth_resp.content.trim().is_empty() {
+                final_text = synth_resp.content;
+            }
+        }
+        if final_text.is_empty() {
+            if tool_results.is_empty() {
+                final_text = "Completed execution.".to_string();
+            } else {
+                let summary_lines: Vec<String> = tool_results
+                    .iter()
+                    .map(|t| {
+                        let status = if t.success { "succeeded" } else { "failed" };
+                        let preview = if t.output.len() > 200 {
+                            let end = t
+                                .output
+                                .char_indices()
+                                .take_while(|(i, _)| *i < 200)
+                                .last()
+                                .map_or(0, |(i, c)| i + c.len_utf8());
+                            format!("{}...", &t.output[..end])
+                        } else {
+                            t.output.clone()
+                        };
+                        format!("- {} ({}): {}", t.tool_name, status, preview)
+                    })
+                    .collect();
+                final_text = format!("Completed tool steps:\n{}", summary_lines.join("\n"));
+            }
+        }
+        if privacy.memory_enabled {
+            active_mem.record_exchange(&req.message, &final_text);
+        }
+
+        let mut m = base_meta;
+        m.insert(
+            "duration_ms".to_string(),
+            json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+        );
+        m.insert("execution_path".to_string(), json!("tool_loop_limit"));
         InterfaceResponse {
             request_id: req.request_id.clone(),
             status: OrchestrationStatus::Success,
-            response_text: "Completed tool execution steps, son.".to_string(),
+            response_text: final_text,
             tool_results,
             pending_approval,
             error: None,
-            execution_metadata: meta_map(start.elapsed().as_secs_f64() * 1000.0, "tool_loop_limit"),
+            execution_metadata: m,
         }
     }
 }
@@ -2746,6 +3225,7 @@ fn meta_map(duration_ms: f64, path: &str) -> BTreeMap<String, Value> {
     m
 }
 
+/// Bind an `InterfaceRequest`'s identity, interface, and session metadata into a verified `SecurityContext`.
 pub fn build_context_for_request(
     orch: &SonOrchestrator,
     req: &InterfaceRequest,

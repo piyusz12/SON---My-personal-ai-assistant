@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0",
+  "worker_id": "template_worker",
+  "version": "1.0.0",
+  "display_name": "Template Reference Worker (SDK Starter)",
+  "description": "Minimal SDK starter scaffold demonstrating how to implement a custom isolated Python worker.",
+  "entrypoint": "worker.py",
+  "python_min_version": "3.12",
+  "python_max_version": "3.15",
+  "required_packages": [],
+  "optional_dependency_group": null,
+  "enabled_by_default": false,
+  "permissions": {
+    "allowed_roots": [],
+    "allowed_write_roots": [],
+    "allow_network": false,
+    "allow_subprocess": false,
+    "allow_arbitrary_code": false,
+    "required_models": [],
+    "allowed_file_formats": []
+  },
+  "limits": {
+    "max_input_bytes": 262144,
+    "max_output_bytes": 262144,
+    "memory_budget_mb": 256,
+    "cpu_percent_budget": 25,
+    "vram_budget_mb": 0,
+    "max_concurrency": 1,
+    "default_timeout_ms": 10000,
+    "idle_shutdown_secs": 60,
+    "max_restarts": 2
+  },
+  "operations": [
+    {
+      "name": "ping_echo",
+      "description": "Bounded echo & SDK self-check operation.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["message"],
+      "parameters": {
+        "message": { "type": "string", "description": "Input string to echo back." }
+      }
+    }
+  ]
+}

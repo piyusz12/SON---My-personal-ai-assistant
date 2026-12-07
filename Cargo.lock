@@ -3498,6 +3498,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "son-connectors"
+version = "3.0.0"
+dependencies = [
+ "axum",
+ "base64",
+ "chrono",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "son-security",
+ "son-telemetry",
+ "son-tools",
+ "son-windows",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "son-core"
 version = "3.0.0"
 dependencies = [
@@ -3508,10 +3532,14 @@ dependencies = [
  "son-automation",
  "son-browser",
  "son-config",
+ "son-connectors",
  "son-execution",
  "son-mcp",
  "son-memory",
  "son-models",
+ "son-profiles",
+ "son-providers",
+ "son-python-runtime",
  "son-runtime",
  "son-security",
  "son-telemetry",
@@ -3561,10 +3589,14 @@ dependencies = [
  "son-automation",
  "son-browser",
  "son-config",
+ "son-connectors",
  "son-core",
  "son-execution",
  "son-memory",
  "son-models",
+ "son-profiles",
+ "son-providers",
+ "son-python-runtime",
  "son-runtime",
  "son-security",
  "son-telemetry",
@@ -3636,6 +3668,68 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "son-profiles"
+version = "3.0.0"
+dependencies = [
+ "chrono",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "son-windows",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "son-providers"
+version = "3.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "parking_lot",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "son-models",
+ "son-profiles",
+ "son-runtime",
+ "son-telemetry",
+ "son-windows",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "son-python-runtime"
+version = "3.0.0"
+dependencies = [
+ "chrono",
+ "dashmap",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "son-config",
+ "son-runtime",
+ "son-security",
+ "son-telemetry",
+ "son-windows",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3739,10 +3833,12 @@ dependencies = [
 name = "son-windows"
 version = "3.0.0"
 dependencies = [
+ "base64",
  "image",
  "parking_lot",
  "regex",
  "serde",
+ "serde_json",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",

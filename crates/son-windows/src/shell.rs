@@ -1,3 +1,10 @@
+//! Hardened, allowlisted subprocess runner blocking shell injection and unsafe PowerShell.
+//!
+//! Enforces a strict binary allowlist (`git`, `docker`, `code`, `powershell`,
+//! `python`), rejects shell chaining/redirection metacharacters in every argument,
+//! blocks dangerous PowerShell patterns (`-EncodedCommand`, `IEX`, `DownloadString`),
+//! and bounds execution with wall-clock timeouts and stdout/stderr byte caps.
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -7,6 +14,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::process::Command;
 
+/// Errors from allowlist enforcement, injection checks, timeouts, or process spawning.
 #[derive(Debug, Error)]
 pub enum ShellError {
     #[error("Security Error: Executable '{0}' is not allowed in ControlledShellRunner.")]
@@ -28,6 +36,7 @@ pub enum ShellError {
     Io(#[from] std::io::Error),
 }
 
+/// Captured exit status, bounded stdout/stderr, and timing from `ControlledShellRunner`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShellOutput {
     pub exit_code: i32,
@@ -76,11 +85,14 @@ impl Default for ControlledShellRunner {
 }
 
 impl ControlledShellRunner {
+    /// Construct a runner that caps combined stdout/stderr payloads at `max_output_bytes`.
     pub fn new(max_output_bytes: usize) -> Self {
         Self { max_output_bytes }
     }
 
+    /// Validate `binary` against `APPROVED_SHELL_BINARIES` and scan `args` for injection/PowerShell risks.
     pub fn validate_args(binary: &str, args: &[String]) -> Result<(), ShellError> {
+        // Normalize full paths (e.g., `C:\Windows\...\powershell.exe`) down to lowercase filename.
         let clean_bin = Path::new(binary)
             .file_name()
             .and_then(|n| n.to_str())
@@ -93,10 +105,12 @@ impl ControlledShellRunner {
 
         let is_ps = clean_bin.starts_with("powershell");
         for arg in args {
+            // Reject shell chaining, subshell, piping, redirection, and newline tokens in any arg.
             if CHAIN_TOKEN_RE.is_match(arg) {
                 return Err(ShellError::ShellInjectionBlocked(arg.clone()));
             }
             if is_ps {
+                // Block obfuscated or download-and-execute PowerShell invocation flags/cmdlets.
                 let lower = arg.to_ascii_lowercase();
                 for pat in FORBIDDEN_PS_PATTERNS {
                     if lower.contains(pat) {
@@ -108,6 +122,7 @@ impl ControlledShellRunner {
         Ok(())
     }
 
+    /// Spawn an allowlisted executable directly (`shell=False`) with timeout and output capping.
     pub async fn run(
         &self,
         binary: &str,
@@ -123,6 +138,7 @@ impl ControlledShellRunner {
             }
         }
 
+        // Detach stdin and enable `kill_on_drop(true)` so timed-out futures terminate the child cleanly.
         let mut cmd = Command::new(binary);
         cmd.args(args)
             .stdin(Stdio::null())

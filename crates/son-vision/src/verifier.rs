@@ -1,13 +1,21 @@
+//! Pure-Rust pre/post screenshot delta verifier for GUI actions.
+//!
+//! Decodes in-memory before/after frame captures and computes a subsampled mean
+//! absolute RGB difference so `VisionManager` can verify whether a click or key
+//! injection produced a visible UI state change without writing files to disk.
+
 use image::load_from_memory;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Errors encountered while decoding screenshots for pixel-delta comparison.
 #[derive(Debug, Error)]
 pub enum VerifierError {
     #[error("Image decode failed: {0}")]
     Decode(#[from] image::ImageError),
 }
 
+/// Result of comparing pre-action and post-action desktop screenshots.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionDiffReport {
     pub changed: bool,
@@ -25,6 +33,7 @@ pub fn compute_image_delta(
     let before = load_from_memory(before_bytes)?.into_rgb8();
     let after = load_from_memory(after_bytes)?.into_rgb8();
 
+    // Compare over the overlapping dimensions in case display DPI or crop changed slightly.
     let (w, h) = (
         before.width().min(after.width()),
         before.height().min(after.height()),
@@ -40,6 +49,7 @@ pub fn compute_image_delta(
 
     let mut total_diff = 0u64;
     let mut samples = 0u64;
+    // Subsample every 2nd pixel in X and Y (25% pixel coverage) for fast O(W*H/4) diffing.
     for y in (0..h).step_by(2) {
         for x in (0..w).step_by(2) {
             let p1 = before.get_pixel(x, y);

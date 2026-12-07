@@ -24,7 +24,10 @@
                     <TextBlock Text="Persistent L2 SQLite structured facts recalled locally during prompts and workflows."
                                Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
                 </StackPanel>
-                <Button Grid.Column="1" Command="{Binding LoadFactsCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh Facts" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox Content="Remember Facts" IsChecked="{Binding MemoryEnabled}" Command="{Binding ToggleMemoryPersistenceCommand}" VerticalAlignment="Center" Margin="0,0,14,0" />
+                    <Button Command="{Binding LoadFactsCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh Facts" VerticalAlignment="Center" />
+                </StackPanel>
             </Grid>
         </Border>
 
@@ -97,16 +100,26 @@
 
                     <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,0,0,14" />
 
-                    <TextBlock Text="SELECTED FACT" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                    <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,12"
-                            Visibility="{Binding SelectedFact, Converter={StaticResource NotNullToVisibility}}">
-                        <StackPanel>
-                            <TextBlock Text="{Binding SelectedFact.Fact}" TextWrapping="Wrap" Margin="0,0,0,4" />
-                            <TextBlock Text="{Binding SelectedFact.Category, StringFormat='Category: {0}'}" FontSize="11" Foreground="{DynamicResource AccentTextBrush}" />
-                        </StackPanel>
-                    </Border>
-                    <Button Command="{Binding DeleteSelectedFactCommand}" Style="{DynamicResource DangerButton}"
-                            Content="Delete Selected Fact..." IsEnabled="{Binding SelectedFact, Converter={StaticResource NotNullToBool}}" />
+                    <TextBlock Text="SELECTED FACT (EDIT OR DELETE)" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                    <StackPanel Visibility="{Binding SelectedFact, Converter={StaticResource NotNullToVisibility}}">
+                        <TextBox Text="{Binding EditFactText, UpdateSourceTrigger=PropertyChanged}" Height="64" TextWrapping="Wrap" AcceptsReturn="True" Margin="0,0,0,6" />
+                        <TextBox Text="{Binding EditFactCategory, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <WrapPanel Margin="0,0,0,12">
+                            <Button Command="{Binding SaveEditedFactCommand}" Style="{DynamicResource SecondaryButton}" Content="Save Edit" Margin="0,0,8,0" />
+                            <Button Command="{Binding DeleteSelectedFactCommand}" Style="{DynamicResource DangerButton}" Content="Delete Fact" />
+                        </WrapPanel>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,10" />
+                    <TextBlock Text="CLEAR CATEGORY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox Grid.Column="0" Text="{Binding ClearCategoryInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0" />
+                        <Button Grid.Column="1" Command="{Binding ClearCategoryCommand}" Style="{DynamicResource DangerButton}" Content="Clear" />
+                    </Grid>
                 </StackPanel>
             </Border>
         </Grid>

@@ -1,4 +1,11 @@
 // SON.Desktop/Views/MainWindow.xaml.cs — Native Windows 11 App Shell Lifecycle & Shortcuts
+//
+// Architectural role in SON.Desktop:
+//   - Acts as the primary WPF chrome-less host window bound to MainWindowViewModel.
+//   - Bridges Win32 windowing (WM_NCHITTEST for Windows 11 snap layouts, DWM dark/light frame & backdrop syncing)
+//     with MVVM state (sidebar collapse width animation, workspace page transitions, and responsive context-panel collapse).
+//   - Coordinates minimize-to-MiniCompanionWindow, taskbar minimize, and system tray close/restore lifecycle.
+//   - Handles global keyboard shortcuts (Ctrl+K command palette, Ctrl+1..0 navigation, F5 reconnect, Esc dismiss).
 using System;
 using System.ComponentModel;
 using System.Windows;
@@ -10,6 +17,10 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.Views
 {
+    /// <summary>
+    /// Primary application shell window hosting navigation chrome, page transitions,
+    /// Win32 snap-layout hit testing, tray lifecycle hooks, and keyboard shortcuts.
+    /// </summary>
     public partial class MainWindow : Window
     {
         private MiniCompanionWindow? _miniWindow;
@@ -24,6 +35,9 @@ namespace SON.Desktop.Views
 
         private static string LogsDirectory => SonPaths.LogsDirectory;
 
+        /// <summary>
+        /// Appends a timestamped shell lifecycle entry to <c>app_lifecycle.log</c>.
+        /// </summary>
         private static void SafeLogLifecycle(string message)
         {
             try
@@ -34,6 +48,9 @@ namespace SON.Desktop.Views
             catch { }
         }
 
+        /// <summary>
+        /// Initializes the window and wires Loaded/Closing/Closed lifecycle hooks for tray persistence and cleanup.
+        /// </summary>
         public MainWindow()
         {
             InitializeComponent();
@@ -45,6 +62,7 @@ namespace SON.Desktop.Views
             Closing += (_, e) =>
             {
                 SafeLogLifecycle($"MainWindow.Closing (Cancel: {e.Cancel})");
+                // Intercept user close when background tray mode is enabled unless an explicit exit was requested.
                 if (_trayService != null && _trayService.ContinueRunningInTray && !_trayService.IsExitRequested)
                 {
                     e.Cancel = true;
@@ -55,6 +73,7 @@ namespace SON.Desktop.Views
             Closed += (_, _) =>
             {
                 SafeLogLifecycle("MainWindow.Closed");
+                _hwndSource?.RemoveHook(WndProc);
                 UnhookDynamicShellObservers();
                 if (ReferenceEquals(Application.Current?.MainWindow, this))
                 {
@@ -63,6 +82,9 @@ namespace SON.Desktop.Views
             };
         }
 
+        /// <summary>
+        /// Subscribes to MainWindowViewModel and IThemeService change events to drive view-level animations and DWM frame updates.
+        /// </summary>
         private void HookDynamicShellObservers()
         {
             if (DataContext is ViewModels.MainWindowViewModel vm && !ReferenceEquals(_boundVm, vm))
@@ -83,6 +105,9 @@ namespace SON.Desktop.Views
             }
         }
 
+        /// <summary>
+        /// Detaches ViewModel and theme observers on close to avoid memory leaks.
+        /// </summary>
         private void UnhookDynamicShellObservers()
         {
             if (_boundVm != null)
@@ -99,6 +124,9 @@ namespace SON.Desktop.Views
         private void ThemeService_PreferencesChanged(object? sender, EventArgs e) =>
             Dispatcher.BeginInvoke(SyncNativeWindowFrame);
 
+        /// <summary>
+        /// Synchronizes the native Windows 11 titlebar/backdrop mode with the active SON theme.
+        /// </summary>
         private void SyncNativeWindowFrame()
         {
             bool isDark = _themeService?.CurrentTheme == null ||
@@ -119,6 +147,9 @@ namespace SON.Desktop.Views
             }
         }
 
+        /// <summary>
+        /// Runs a subtle fade-and-slide entrance animation when switching workspace pages (honoring ReducedMotion).
+        /// </summary>
         private void PlayWorkspaceTransition()
         {
             if (_themeService?.ReducedMotion == true)
@@ -150,6 +181,9 @@ namespace SON.Desktop.Views
             WorkspaceSlideTransform.BeginAnimation(System.Windows.Media.TranslateTransform.YProperty, slide);
         }
 
+        /// <summary>
+        /// Smoothly animates the navigation rail between expanded (236px) and collapsed (64px) widths.
+        /// </summary>
         private void AnimateSidebarWidth(bool collapsed)
         {
             double targetWidth = collapsed ? 64 : 236;
@@ -169,6 +203,9 @@ namespace SON.Desktop.Views
             SidebarRail.BeginAnimation(WidthProperty, anim);
         }
 
+        /// <summary>
+        /// Hooks the Win32 WndProc, applies native Windows 11 backdrop styling, and centers the window within the monitor work area.
+        /// </summary>
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
@@ -189,6 +226,9 @@ namespace SON.Desktop.Views
             catch { }
         }
 
+        /// <summary>
+        /// Intercepts <c>WM_NCHITTEST</c> so hovering the custom maximize button triggers Windows 11 Snap Layouts.
+        /// </summary>
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             if (msg == WM_NCHITTEST)
@@ -206,6 +246,9 @@ namespace SON.Desktop.Views
             return IntPtr.Zero;
         }
 
+        /// <summary>
+        /// Maps a physical screen coordinate against a WPF element's DPI-scaled bounds.
+        /// </summary>
         private bool IsPointInsideElement(Point screenPoint, FrameworkElement? element)
         {
             if (element == null || !element.IsVisible) return false;
@@ -232,6 +275,9 @@ namespace SON.Desktop.Views
             }
         }
 
+        /// <summary>
+        /// Minimizes the main window and opens the floating <see cref="MiniCompanionWindow"/> in the bottom-right corner.
+        /// </summary>
         public void ShowMiniCompanion()
         {
             _isTaskbarMinimized = false;
@@ -250,6 +296,9 @@ namespace SON.Desktop.Views
             _miniWindow.Activate();
         }
 
+        /// <summary>
+        /// Hides the floating mini companion window if it is currently visible.
+        /// </summary>
         public void HideMiniCompanion()
         {
             if (_miniWindow != null && _miniWindow.IsVisible)
@@ -258,6 +307,9 @@ namespace SON.Desktop.Views
             }
         }
 
+        /// <summary>
+        /// Minimizes directly to the Windows taskbar without spawning the floating mini companion.
+        /// </summary>
         public void MinimizeToTaskbar()
         {
             _isTaskbarMinimized = true;
@@ -265,6 +317,9 @@ namespace SON.Desktop.Views
             WindowState = WindowState.Minimized;
         }
 
+        /// <summary>
+        /// Connects tray menu actions (Restore and Exit) to the main window on the UI dispatcher thread.
+        /// </summary>
         public void AttachTrayService(TrayService tray)
         {
             _trayService = tray;
@@ -272,6 +327,9 @@ namespace SON.Desktop.Views
             tray.ExitCompletelyRequested += () => Dispatcher.Invoke(Close);
         }
 
+        /// <summary>
+        /// Dismisses the mini companion and brings the main window back to normal state and focus.
+        /// </summary>
         public void RestoreFromMini()
         {
             _isTaskbarMinimized = false;
@@ -284,6 +342,9 @@ namespace SON.Desktop.Views
             Activate();
         }
 
+        /// <summary>
+        /// Routes standard minimize events to the mini companion unless an explicit taskbar minimize was requested.
+        /// </summary>
         protected override void OnStateChanged(EventArgs e)
         {
             base.OnStateChanged(e);
@@ -337,6 +398,9 @@ namespace SON.Desktop.Views
             }
         }
 
+        /// <summary>
+        /// Handles global shell shortcuts (Ctrl+1..0 page switching, Ctrl+K palette, Ctrl+B sidebar, Ctrl+J panel, F5 reconnect, Esc overlays).
+        /// </summary>
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
             if (DataContext is not ViewModels.MainWindowViewModel vm) return;

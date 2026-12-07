@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/HomeViewModel.cs — SON V4.6 Central Dashboard & Overview ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Powers the Home landing page: greeting, quick-prompt hero bar (forwards directly into ChatViewModel),
+//     live CPU/RAM/GPU/VRAM telemetry, active workflow/routine/approval counters, and recent activity cards.
+//   - Lifecycle-aware: starts adaptive-interval telemetry polling in OnNavigatedTo and cancels it in OnNavigatedFrom.
 using System;
 using System.Collections.ObjectModel;
 using System.Linq;
@@ -12,6 +17,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// Lightweight summary item displayed in the Home "Recent Activity" feed with click-through navigation.
+    /// </summary>
     public class HomeActivityItem
     {
         public string Kind { get; set; } = string.Empty;
@@ -21,6 +29,9 @@ namespace SON.Desktop.ViewModels
         public NavigationPage TargetPage { get; set; } = NavigationPage.Home;
     }
 
+    /// <summary>
+    /// ViewModel for the Home dashboard aggregating hardware telemetry, health status, active work, and quick actions.
+    /// </summary>
     public partial class HomeViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -37,7 +48,13 @@ namespace SON.Desktop.ViewModels
         private bool isConnected = false;
 
         [ObservableProperty]
-        private string activeUser = "Primary Owner";
+        private string activeUser = "Owner";
+
+        [ObservableProperty]
+        private string activeAssistantName = "Assistant";
+
+        [ObservableProperty]
+        private string activeOperatingModeLabel = "Local Only";
 
         [ObservableProperty]
         private string activeModel = "Unavailable";
@@ -136,6 +153,7 @@ namespace SON.Desktop.ViewModels
             VramUsageText = "Unavailable";
         }
 
+        /// <summary>Starts dashboard refresh and adaptive telemetry polling when Home becomes visible.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
@@ -154,6 +172,7 @@ namespace SON.Desktop.ViewModels
             StartTelemetryPolling();
         }
 
+        /// <summary>Stops the background telemetry polling loop when leaving the Home page.</summary>
         public override void OnNavigatedFrom()
         {
             base.OnNavigatedFrom();
@@ -162,6 +181,9 @@ namespace SON.Desktop.ViewModels
             _telemetryCts = null;
         }
 
+        /// <summary>
+        /// Polls backend telemetry at the interval recommended by the Adaptive Resource Governor (2s–15s, or 6s minimized).
+        /// </summary>
         private void StartTelemetryPolling()
         {
             _telemetryCts?.Cancel();
@@ -201,6 +223,9 @@ namespace SON.Desktop.ViewModels
             }, token);
         }
 
+        /// <summary>
+        /// Queries telemetry, health, workflows, automation status, and pending approvals concurrently and updates UI bindings.
+        /// </summary>
         public async Task RefreshDashboardOnceAsync(CancellationToken ct = default, HardwareTelemetryResult? existingTelemetry = null)
         {
             if (!_ipcClient.IsConnected)
@@ -216,8 +241,26 @@ namespace SON.Desktop.ViewModels
             var workflowsTask = _ipcClient.ListWorkflowsAsync(null, 8, ct);
             var autoTask = _ipcClient.GetAutomationCenterStatusAsync(ct);
             var approvalsTask = _ipcClient.GetPendingApprovalsAsync(ct);
+            var profileTask = _ipcClient.GetActiveProfileAsync(ct);
 
-            await Task.WhenAll(telemetryTask, healthTask, workflowsTask, autoTask, approvalsTask);
+            await Task.WhenAll(telemetryTask, healthTask, workflowsTask, autoTask, approvalsTask, profileTask);
+
+            var profileRec = profileTask.Result;
+            if (profileRec != null)
+            {
+                RunOnUi(() =>
+                {
+                    ActiveUser = profileRec.OwnerDisplayName;
+                    ActiveAssistantName = profileRec.Identity.Name;
+                    ActiveOperatingModeLabel = profileRec.OperatingMode switch
+                    {
+                        "cloud_powered" => "Cloud",
+                        "hybrid" => "Hybrid",
+                        _ => "Local Only"
+                    };
+                    GreetingTitle = $"{BuildTimeGreeting()}, {ActiveUser} — {ActiveAssistantName} is ready";
+                });
+            }
 
             var telemetry = telemetryTask.Result;
             var health = healthTask.Result;
@@ -361,6 +404,9 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>
+        /// Navigates to Chat and immediately submits the hero prompt if non-empty.
+        /// </summary>
         [RelayCommand]
         private void SubmitHeroPrompt()
         {

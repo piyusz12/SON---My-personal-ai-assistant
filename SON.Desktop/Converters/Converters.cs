@@ -1,4 +1,10 @@
 // SON.Desktop/Converters/Converters.cs — Theme-Aware WPF Value Converters
+//
+// Architectural role in SON.Desktop:
+//   - Provides XAML-bindable IValueConverter implementations used across views for visibility,
+//     negation, active-page highlighting, risk/audit/health color coding, and sidebar sizing.
+//   - Brush-returning converters resolve dynamic theme resources from Application.Current first and
+//     fall back to frozen SolidColorBrush instances so design-time and headless tests remain safe.
 using System;
 using System.Globalization;
 using System.Windows;
@@ -7,6 +13,10 @@ using System.Windows.Media;
 
 namespace SON.Desktop.Converters
 {
+    /// <summary>
+    /// Converts a <see cref="bool"/> to <see cref="Visibility.Visible"/> or <see cref="Visibility.Collapsed"/>,
+    /// optionally inverting the logic via <see cref="Invert"/>.
+    /// </summary>
     public class BoolToVisibilityConverter : IValueConverter
     {
         public bool Invert { get; set; } = false;
@@ -22,6 +32,9 @@ namespace SON.Desktop.Converters
             => value is Visibility v && (Invert ? v != Visibility.Visible : v == Visibility.Visible);
     }
 
+    /// <summary>
+    /// Negates a boolean binding value symmetrically for TwoWay or OneWay bindings.
+    /// </summary>
     public class InverseBoolConverter : IValueConverter
     {
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
@@ -31,6 +44,9 @@ namespace SON.Desktop.Converters
             => value is bool b && !b;
     }
 
+    /// <summary>
+    /// Evaluates whether a bound object (or non-whitespace string) is present as a boolean.
+    /// </summary>
     public class NotNullToBoolConverter : IValueConverter
     {
         public bool Invert { get; set; } = false;
@@ -47,6 +63,9 @@ namespace SON.Desktop.Converters
             => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Shows an element when the bound value is null or whitespace (or non-null when <see cref="Invert"/> is true).
+    /// </summary>
     public class NullToVisibilityConverter : IValueConverter
     {
         public bool Invert { get; set; } = false;
@@ -63,6 +82,9 @@ namespace SON.Desktop.Converters
             => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Internal utility for creating thread-safe frozen brushes and looking up active theme brushes.
+    /// </summary>
     internal static class BrushHelper
     {
         public static SolidColorBrush CreateFrozen(byte r, byte g, byte b)
@@ -84,6 +106,9 @@ namespace SON.Desktop.Converters
         }
     }
 
+    /// <summary>
+    /// Returns the active selection brush when the bound <c>ActivePage</c> matches the converter parameter.
+    /// </summary>
     public class PageToNavBackgroundConverter : IValueConverter
     {
         private static readonly Brush FallbackSelected = BrushHelper.CreateFrozen(30, 43, 66);
@@ -98,6 +123,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Returns accent or secondary text brushes for sidebar navigation items based on active page match.
+    /// </summary>
     public class PageToNavForegroundConverter : IValueConverter
     {
         private static readonly Brush FallbackActive = BrushHelper.CreateFrozen(96, 165, 250);
@@ -116,6 +144,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Shows the left active-pill indicator only for the currently selected navigation page.
+    /// </summary>
     public class PageToIndicatorVisibilityConverter : IValueConverter
     {
         public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
@@ -128,6 +159,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Maps security/workflow risk levels (CRITICAL, HIGH, MEDIUM, LOW) to semantic severity brushes.
+    /// </summary>
     public class RiskToColorConverter : IValueConverter
     {
         private static readonly Brush CriticalBrush = BrushHelper.CreateFrozen(220, 38, 38);
@@ -150,6 +184,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Maps backend IPC connection state (<c>true</c>/<c>false</c>) to success or error indicator brushes.
+    /// </summary>
     public class ConnectionStatusToBrushConverter : IValueConverter
     {
         private static readonly Brush FallbackConnected = BrushHelper.CreateFrozen(16, 185, 129);
@@ -166,6 +203,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Classifies audit/activity event strings into Success, Error, Warning, or neutral theme brushes.
+    /// </summary>
     public class AuditEventColorConverter : IValueConverter
     {
         private static readonly Brush FallbackSuccess = BrushHelper.CreateFrozen(16, 185, 129);
@@ -203,6 +243,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Maps resource utilization percentages (&gt;=85% critical, &gt;=70% warning, otherwise healthy) to status brushes.
+    /// </summary>
     public class ValueToPercentageBrushConverter : IValueConverter
     {
         private static readonly Brush FallbackRed = BrushHelper.CreateFrozen(239, 68, 68);
@@ -223,6 +266,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Case-insensitively compares the bound value's string representation against <c>parameter</c> to return a bool.
+    /// </summary>
     public class EqualityToBoolConverter : IValueConverter
     {
         public bool Invert { get; set; } = false;
@@ -239,6 +285,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Case-insensitively compares the bound value against <c>parameter</c> to toggle element visibility.
+    /// </summary>
     public class EqualityToVisibilityConverter : IValueConverter
     {
         public bool Invert { get; set; } = false;
@@ -255,6 +304,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Compares a numeric count against a target integer parameter (default 0) to control empty-state visibility.
+    /// </summary>
     public class CountToVisibilityConverter : IValueConverter
     {
         public bool Invert { get; set; } = false;
@@ -276,6 +328,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Maps sidebar collapse state to <see cref="CollapsedWidth"/> or <see cref="ExpandedWidth"/>.
+    /// </summary>
     public class BoolToSidebarWidthConverter : IValueConverter
     {
         public double ExpandedWidth { get; set; } = 236;
@@ -290,6 +345,9 @@ namespace SON.Desktop.Converters
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotImplementedException();
     }
 
+    /// <summary>
+    /// Resolves a vector geometry resource key from Application resources, falling back to <c>GeometryCommand</c>.
+    /// </summary>
     public class ResourceKeyToGeometryConverter : IValueConverter
     {
         public object? Convert(object? value, Type targetType, object? parameter, CultureInfo culture)

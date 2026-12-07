@@ -1,10 +1,25 @@
+//! Persistent data models, state machines, trigger definitions, and policy configs for `son-automation`.
+//!
+//! # Role in SON
+//! Defines the authoritative routine lifecycle (`RoutineState`, `can_transition_routine_state`),
+//! run ledger states (`RoutineRunState`), autonomy/approval/missed-run/overlap/DST policies,
+//! all supported `TriggerDefinition` variants, resource/rate limits (`ExecutionLimits`), and IPC
+//! status payloads (`AutomationEngineStatus`, `RoutineDetail`).
+//!
+//! # Invariants
+//! - `RoutineState` and `RoutineRunState` string representations match SQLite CHECK/query literals.
+//! - `TriggerDefinition` is tagged (`type = ...`) and defaults safe bounds (e.g., 500ms debounce,
+//!   4 MiB max file metadata size, 2 concurrent steps).
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use son_workflow::WorkflowPlan;
 
+/// Schema version for persisted background routine definitions.
 pub const CURRENT_ROUTINE_SCHEMA_VERSION: &str = "1.0";
 
+/// Persistent lifecycle states of a background routine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum RoutineState {
@@ -167,6 +182,7 @@ pub fn can_transition_routine_state(from: RoutineState, to: RoutineState) -> boo
     }
 }
 
+/// Execution lifecycle state of a single `RoutineRunRecord` ledger entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum RoutineRunState {
@@ -219,6 +235,7 @@ impl RoutineRunState {
     }
 }
 
+/// Capability tier governing what tools and side effects a routine may execute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AutonomyProfile {
@@ -228,6 +245,7 @@ pub enum AutonomyProfile {
     BoundedAutonomous,
 }
 
+/// Controls when human approval is required before a routine run executes protected steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalPolicy {
@@ -238,6 +256,7 @@ pub enum ApprovalPolicy {
     AlwaysAskEveryRun,
 }
 
+/// Policy determining how missed scheduled occurrences after downtime/restart are handled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "policy", rename_all = "snake_case")]
 pub enum MissedRunPolicy {
@@ -249,6 +268,7 @@ pub enum MissedRunPolicy {
     },
 }
 
+/// Policy determining what happens when a new trigger fires while a prior run is still active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(tag = "policy", rename_all = "snake_case")]
 pub enum OverlapPolicy {
@@ -260,6 +280,7 @@ pub enum OverlapPolicy {
     },
 }
 
+/// Policy for DST fall-back hours where a wall-clock time occurs twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DstAmbiguousPolicy {
@@ -269,6 +290,7 @@ pub enum DstAmbiguousPolicy {
     SkipAmbiguous,
 }
 
+/// Policy for DST spring-forward hours where a wall-clock time does not exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DstNonexistentPolicy {
@@ -394,6 +416,7 @@ fn default_eval_timeout() -> u64 {
     5
 }
 
+/// Supported trigger mechanism driving when a background routine fires.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TriggerDefinition {
@@ -464,6 +487,7 @@ fn default_max_fs_bytes() -> u64 {
     4 * 1024 * 1024
 }
 
+/// Per-routine quota, timeout, concurrency, and failure auto-pause limits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionLimits {
     pub max_runs_total: Option<u64>,
@@ -544,6 +568,7 @@ fn default_backoff() -> u64 {
     15
 }
 
+/// Workflow objective and optional pre-authored `WorkflowPlan` executed per routine run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowTemplateSpec {
     pub objective_template: String,
@@ -557,6 +582,7 @@ fn default_true() -> bool {
     true
 }
 
+/// Durable background routine definition persisted in `AutomationStore`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackgroundRoutineRecord {
     pub routine_id: String,
@@ -665,6 +691,7 @@ pub struct UpdateRoutineRequest {
     pub idempotent_safe: Option<bool>,
 }
 
+/// Ledger record for a single triggered, queued, skipped, or completed routine execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutineRunRecord {
     pub run_id: String,
@@ -781,6 +808,7 @@ pub struct RoutineNotification {
     pub created_at: String,
 }
 
+/// Aggregate health and counter snapshot exposed by `AutomationEngine::get_status`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutomationEngineStatus {
     pub scheduler_state: String,

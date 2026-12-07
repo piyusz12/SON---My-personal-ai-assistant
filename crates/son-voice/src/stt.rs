@@ -1,3 +1,9 @@
+//! Offline Speech-to-Text engine supporting `whisper-cli.exe` and Windows `System.Speech`.
+//!
+//! Routes multilingual (English, Hindi, Hinglish/auto) transcription to local
+//! `whisper.cpp` GGML models with VAD chunking for long audio, and falls back to
+//! offline Windows `System.Speech.Recognition` exclusively for English cultures.
+
 use crate::audio::encode_wav_pcm16_mono;
 use crate::vad::segment_speech_pcm_i16;
 use serde::{Deserialize, Serialize};
@@ -8,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use thiserror::Error;
 
+/// Provisioning guidance returned when Hindi/Hinglish STT is requested without Whisper weights.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MissingModelDetails {
     pub language: String,
@@ -18,6 +25,7 @@ pub struct MissingModelDetails {
     pub reason: String,
 }
 
+/// Errors returned by offline speech recognition and model validation.
 #[derive(Debug, Error)]
 pub enum SttError {
     #[error("No offline speech recognizer available for language '{0}': {1}")]
@@ -33,6 +41,7 @@ pub enum SttError {
     RecognitionFailed(String),
 }
 
+/// Timestamped phrase segment emitted by Whisper JSON output or VAD chunking.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SttSegment {
     pub start_ms: u64,
@@ -40,6 +49,7 @@ pub struct SttSegment {
     pub text: String,
 }
 
+/// Complete transcription output and engine telemetry from an STT run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SttResult {
     pub text: String,
@@ -50,6 +60,7 @@ pub struct SttResult {
     pub duration_ms: f64,
 }
 
+/// Availability report for local Whisper binaries/models and Windows English STT.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SttCapabilityReport {
     pub whisper_binary_found: Option<String>,
@@ -82,6 +93,7 @@ impl OfflineSttEngine {
         }
     }
 
+    /// Report whether English and multilingual Hindi/Hinglish offline STT are ready.
     pub fn capability_report(&self) -> SttCapabilityReport {
         let multilingual_ready = self.whisper_binary.is_some() && self.whisper_model.is_some();
         let guide = if multilingual_ready {
@@ -101,6 +113,7 @@ impl OfflineSttEngine {
         }
     }
 
+    /// Return human-readable setup instructions for provisioning `whisper-cli.exe` and GGML weights.
     pub fn provisioning_instructions() -> String {
         "Place whisper-cli.exe (from ggerganov/whisper.cpp official release) and ggml-medium.bin \
          or ggml-small.bin (~488 MB - 1.5 GB disk, ~1.5 - 2.5 GB RAM/VRAM) from \
@@ -109,6 +122,7 @@ impl OfflineSttEngine {
             .to_string()
     }
 
+    /// Transcribe 16 kHz mono PCM samples offline for the requested language.
     pub fn transcribe_pcm16(
         &self,
         samples_16khz: &[i16],
@@ -117,6 +131,7 @@ impl OfflineSttEngine {
         self.transcribe_pcm16_cancellable(samples_16khz, language, &AtomicBool::new(false))
     }
 
+    /// Transcribe 16 kHz mono PCM samples with VAD segmentation (>12s) and cooperative cancellation.
     pub fn transcribe_pcm16_cancellable(
         &self,
         samples_16khz: &[i16],
@@ -192,6 +207,7 @@ impl OfflineSttEngine {
         res
     }
 
+    /// Transcribe an existing WAV file via local `whisper-cli.exe` or Windows `System.Speech`.
     pub fn transcribe_wav_file(
         &self,
         wav_path: &Path,
@@ -221,6 +237,7 @@ impl OfflineSttEngine {
                 "-of".to_string(),
                 json_prefix.display().to_string(),
             ];
+            // Bias Whisper toward mixed Devanagari/Latin vocabulary when Hinglish is requested.
             if lang == "hinglish" {
                 args.push("--prompt".to_string());
                 args.push("Hinglish Hindi English mixed speech नमस्ते thank you".to_string());
@@ -259,6 +276,7 @@ impl OfflineSttEngine {
                 ));
             }
         } else if is_multilingual_req {
+            // Fail honestly instead of running English `System.Speech` on Hindi/Hinglish audio.
             return Err(SttError::MissingMultilingualModel(Box::new(
                 MissingModelDetails {
                     language: language.to_string(),

@@ -1,3 +1,11 @@
+//! Thread-safe byte-bounded LRU cache (`ByteBoundedLruCache`).
+//!
+//! Role in SON: Used by `CodebaseIndexer` (and embedding caches) to cap in-memory
+//! cached items by both entry count (`max_entries`) and total byte footprint (`max_bytes`).
+//! Invariants:
+//! - All reads, insertions, and evictions synchronize under `parking_lot::Mutex`.
+//! - Entries larger than `max_bytes` are silently skipped rather than evicting the entire cache.
+
 use lru::LruCache;
 use parking_lot::Mutex;
 use std::num::NonZeroUsize;
@@ -32,6 +40,7 @@ impl<V: Clone> ByteBoundedLruCache<V> {
         }
     }
 
+    /// Fetches a cloned cached value by key and updates hit/miss telemetry counters.
     pub fn get(&self, key: &str) -> Option<V> {
         let mut guard = self.inner.lock();
         if let Some((val, _)) = guard.map.get(key) {
@@ -44,16 +53,20 @@ impl<V: Clone> ByteBoundedLruCache<V> {
         }
     }
 
+    /// Inserts or replaces `key`, evicting least-recently-used entries until `current_bytes <= max_bytes`.
     pub fn put(&self, key: impl Into<String>, value: V, size_bytes: usize) {
         let mut guard = self.inner.lock();
         let k = key.into();
         let bounded_item_bytes = size_bytes.max(1);
+        // Never allow a single oversized item to thrash and empty the entire cache.
         if bounded_item_bytes > guard.max_bytes {
             return;
         }
+        // Subtract prior size if replacing an existing key before computing eviction budget.
         if let Some((_, old_bytes)) = guard.map.pop(&k) {
             guard.current_bytes = guard.current_bytes.saturating_sub(old_bytes);
         }
+        // Evict LRU entries until the new item fits within `max_bytes`.
         while guard.current_bytes + bounded_item_bytes > guard.max_bytes {
             if let Some((_, (_, evicted_bytes))) = guard.map.pop_lru() {
                 guard.current_bytes = guard.current_bytes.saturating_sub(evicted_bytes);
@@ -67,6 +80,7 @@ impl<V: Clone> ByteBoundedLruCache<V> {
         }
     }
 
+    /// Returns `(entry_count, current_bytes, hits, misses)`.
     pub fn stats(&self) -> (usize, usize, u64, u64) {
         let guard = self.inner.lock();
         (

@@ -1,3 +1,23 @@
+//! Autonomy profile enforcement, path-root containment, and trigger-payload isolation.
+//!
+//! # Role in SON
+//! Enforces strict capability boundaries for background routines at both definition time
+//! (`validate_routine_definition_security`) and plan/execution time (`enforce_routine_plan_security`,
+//! `enforce_routine_planned_steps`), ensuring autonomous routines cannot escalate privileges or
+//! escape configured directories.
+//!
+//! # Security Invariants
+//! - `PROHIBITED_ROUTINE_TOOLS` (raw shells, `delete_path`, `confirm_whatsapp_draft`, etc.) are
+//!   permanently blocked in background routines under all autonomy profiles.
+//! - `AutonomyProfile::ObserveOnly` rejects any mutating or non-Low-risk tool; `Assisted` forces
+//!   approval on mutating/non-Low actions under `AlwaysAskProtected`; `BoundedAutonomous` allows
+//!   pre-approved Low/Medium tools while still gating `RiskTier::High`.
+//! - When `allowed_roots` is non-empty, every file/directory argument (unless a `{{...}}` template
+//!   resolved later) is canonicalized (including existing parent for new files) and verified to stay
+//!   within an allowed root.
+//! - `wrap_trigger_payload_untrusted` redacts secrets and wraps external trigger payloads via
+//!   `son_security::wrap_untrusted_content` to prevent prompt injection via filenames or event text.
+
 use crate::error::AutomationError;
 use crate::model::{ApprovalPolicy, AutonomyProfile, BackgroundRoutineRecord};
 use serde_json::Value;
@@ -22,6 +42,7 @@ const PROHIBITED_ROUTINE_TOOLS: &[&str] = &[
     "disable_security",
 ];
 
+// Conservative list of tools that mutate local files, desktop UI, containers, browser state, or external state.
 fn is_mutating_tool(tool: &str) -> bool {
     let lower = tool.trim().to_ascii_lowercase();
     matches!(
@@ -31,26 +52,49 @@ fn is_mutating_tool(tool: &str) -> bool {
             | "append_file"
             | "move_file"
             | "copy_file"
+            | "copy_path"
+            | "move_path"
             | "create_directory"
             | "delete_path"
             | "compress_zip"
+            | "compress_folder"
             | "extract_zip"
+            | "create_excel_spreadsheet"
+            | "create_office_document"
+            | "create_powerpoint_presentation"
+            | "open_application"
+            | "close_application"
+            | "set_volume"
+            | "set_clipboard"
+            | "open_website"
+            | "uia_invoke_element"
+            | "uia_set_element_value"
+            | "uia_toggle_element"
+            | "visual_interact"
+            | "docker_start"
+            | "docker_stop"
+            | "docker_restart"
             | "browser.click"
             | "browser.fill"
             | "browser.select"
             | "browser.download"
             | "browser.upload"
+            | "browser.close"
             | "computer.launch_app"
             | "computer.click_element"
             | "computer.type_text"
             | "run_shell"
             | "git_commit"
             | "git_push"
+            | "create_whatsapp_draft"
             | "confirm_whatsapp_draft"
             | "whatsapp_confirm"
+            | "execute_sandbox_code"
     )
 }
 
+/// Validate a routine's tool allowlist against prohibited tools and `ObserveOnly` rules,
+/// and canonicalize existing `allowed_roots`.
 pub fn validate_routine_definition_security(
     allowed_tools: &[String],
     allowed_roots: &[String],
@@ -119,15 +163,17 @@ pub fn enforce_routine_plan_security(
     Ok(adjusted)
 }
 
-/// Validate persisted planned `WorkflowStepRecord`s when planning happened via LLM.
+/// Validate persisted planned `WorkflowStepRecord`s when planning happened via LLM,
+/// returning any step IDs that require human approval under routine policy.
 pub fn enforce_routine_planned_steps(
     routine: &BackgroundRoutineRecord,
     steps: &[WorkflowStepRecord],
     registry: &DefensiveToolRegistry,
     policy: &SecurityPolicyEngine,
-) -> Result<(), AutomationError> {
+) -> Result<Vec<String>, AutomationError> {
+    let mut approval_step_ids = Vec::new();
     for step in steps {
-        let _ = validate_single_step_against_routine(
+        let req_appr = validate_single_step_against_routine(
             routine,
             &step.step_id,
             &step.tool_name,
@@ -136,10 +182,14 @@ pub fn enforce_routine_planned_steps(
             registry,
             policy,
         )?;
+        if req_appr && !step.requires_approval {
+            approval_step_ids.push(step.step_id.clone());
+        }
     }
-    Ok(())
+    Ok(approval_step_ids)
 }
 
+// Check a single step against prohibited tools, routine allowlist, autonomy profile, approval policy, and root boundaries.
 fn validate_single_step_against_routine(
     routine: &BackgroundRoutineRecord,
     step_id: &str,
@@ -212,6 +262,7 @@ fn validate_single_step_against_routine(
     Ok(requires_approval)
 }
 
+// Canonicalize path-bearing tool arguments (or their existing parent directory) and verify they stay inside `allowed_roots`.
 fn validate_step_paths_within_roots(
     tool: &str,
     args: &Value,
@@ -226,6 +277,11 @@ fn validate_step_paths_within_roots(
         "source",
         "destination",
         "output_path",
+        "folder_path",
+        "zip_path",
+        "extract_to",
+        "directory",
+        "image_path",
     ];
     for k in path_keys {
         let Some(raw) = obj.get(k).and_then(|v| v.as_str()).map(str::trim) else {

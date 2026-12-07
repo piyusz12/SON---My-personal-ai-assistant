@@ -1,4 +1,28 @@
 //! Authoritative Native Rust Backend Binary for SON V3 (`son-backend.exe`).
+//!
+//! Role in SON architecture:
+//! - Process entrypoint handling CLI inspection flags (`--check-config`, `--health`,
+//!   `--prompt`, `--cli`) and launching the long-running background daemon.
+//! - Wires together `son-config`, `son-telemetry`, `son-runtime` (`RuntimeSupervisor`),
+//!   `son-core` (`SonOrchestrator` and `HostAgent`), and `son-ipc` (Named Pipe,
+//!   WebSocket, and HTTP servers).
+//!
+//! Startup & shutdown lifecycle:
+//! - Loads and validates `SonConfig`, initializes non-blocking logging, constructs
+//!   `RuntimeSupervisor`, bootstraps `SonOrchestrator` + `HostAgent`, and runs initial
+//!   health probes before branching into CLI mode or daemon mode.
+//! - In daemon mode, recovers durable automation schedules (`recover_on_startup`)
+//!   before opening IPC listeners, spawns supervised background loops (`idle-maintenance`,
+//!   `health-monitor`, `automation-scheduler`, `mcp-connector`), and then opens the
+//!   Named Pipe, WebSocket (`ws_port`), and HTTP (`ws_port + 1`) transports.
+//! - Waits on Ctrl+C to run the bounded graceful shutdown cleanup across orchestrator
+//!   subsystems and `RuntimeSupervisor`.
+//!
+//! Crucial invariants:
+//! - `init_logging` returns a drop guard (`_log_guard`) that must stay alive for the
+//!   entire duration of `main` so buffered file logs flush cleanly.
+//! - IPC listeners are only registered after core config, security, storage, and
+//!   orchestrator bootstrap succeed.
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -12,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Command-line arguments and environment overrides (`SON_ROOT_DIR`) for `son-backend`.
 #[derive(Debug, Parser)]
 #[command(
     name = "son-backend",
@@ -67,9 +92,12 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Initialize non-blocking rolling file + console logging; keep `_log_guard` alive until exit.
     let _log_guard = init_logging(&cfg.paths.logs_dir, cli.json_logs)
         .context("Failed to initialize SON diagnostic logging")?;
 
+    // Build shared runtime supervisor (EventBus, HealthMonitor, Diagnostics, CircuitBreakers, Registry)
+    // and inject those singletons into SonOrchestrator so background tasks and core share one state.
     let mut supervisor =
         RuntimeSupervisor::new(cfg.clone()).context("Failed to initialize runtime supervisor")?;
     let cfg_arc = Arc::new(cfg);
@@ -88,8 +116,10 @@ async fn main() -> Result<()> {
     supervisor
         .health
         .set_status("runtime", ServiceStatus::Online, 0.0, "orchestrator ready");
+    // Prime component readiness upfront so `--health` or early IPC callers see live probe data.
     let _ = orchestrator.refresh_all_health_probes().await;
 
+    // Headless diagnostic mode: emit unified 19-component health snapshot JSON and exit.
     if cli.health {
         let snap = supervisor.health.snapshot();
         println!("{}", serde_json::to_string_pretty(&snap)?);
@@ -97,6 +127,7 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Single-shot headless prompt mode: route one CLI request through HostAgent and shut down.
     if let Some(single_prompt) = cli.prompt {
         let req = InterfaceRequest::new("usr_primary", "cli", single_prompt)?;
         let resp = host_agent.handle_request(req).await;
@@ -105,13 +136,20 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    // Interactive local REPL mode: bypasses IPC servers and calls HostAgent directly over stdin/stdout.
     if cli.cli {
-        println!("SON V3 Native Rust CLI ready (type 'exit' or 'quit' to close).");
+        let active_profile = orchestrator.v5.profiles.active_profile();
+        println!(
+            "SON V5 Native Rust CLI ready — Profile: {} | Assistant: {} (type 'exit' or 'quit' to close).",
+            active_profile.owner_display_name, active_profile.identity.name
+        );
         let stdin = io::stdin();
         loop {
-            print!("Dad> ");
+            let cur = orchestrator.v5.profiles.active_profile();
+            print!("{}> ", cur.owner_display_name);
             let _ = io::stdout().flush();
             let mut line = String::new();
+            // EOF (0 bytes read) exits cleanly when stdin is closed.
             if stdin.lock().read_line(&mut line)? == 0 {
                 break;
             }
@@ -124,7 +162,7 @@ async fn main() -> Result<()> {
             }
             let req = InterfaceRequest::new("usr_primary", "cli", trimmed)?;
             let resp = host_agent.handle_request(req).await;
-            println!("SON> {}\n", resp.response_text);
+            println!("{}> {}\n", cur.identity.name, resp.response_text);
         }
         supervisor.shutdown(Duration::from_secs(2)).await?;
         return Ok(());
@@ -166,8 +204,10 @@ async fn main() -> Result<()> {
                 _ = token.cancelled() => break,
                 _ = interval.tick() => {
                     maint_reg.heartbeat("idle-maintenance");
+                    // Run synchronous SQLite WAL checkpoints and screenshot pruning on blocking pool.
                     let o = Arc::clone(&maint_orch);
                     let _ = tokio::task::spawn_blocking(move || o.run_idle_maintenance_once()).await;
+                    let _ = maint_orch.python_runtime.reap_idle_workers().await;
                 }
             }
         }
@@ -205,6 +245,7 @@ async fn main() -> Result<()> {
         if !token.is_cancelled() {
             mcp_bg.connect_enabled_servers().await;
         }
+        // Optional capabilities stage completes only after non-blocking MCP probing finishes.
         let _ = opt_sup.advance_stage(
             StartupStage::OptionalCapabilitiesAvailable,
             "MCP & optional capability probes initialized",
@@ -212,6 +253,7 @@ async fn main() -> Result<()> {
         Ok(())
     });
 
+    // All three IPC transports share one ProtocolDispatcher -> HostAgent -> SonOrchestrator pipeline.
     let dispatcher = Arc::new(ProtocolDispatcher::new(Arc::clone(&host_agent)));
     let pipe_name = cfg_arc.runtime.ipc_pipe_name.clone();
     let max_bytes = cfg_arc.runtime.max_ipc_message_bytes;
@@ -280,6 +322,7 @@ async fn main() -> Result<()> {
         Ok(())
     });
 
+    // HTTP API listens on `ws_port + 1` (e.g. 8766) alongside the WebSocket event gateway.
     let http_port = cfg_arc.runtime.ws_port.saturating_add(1);
     let http_addr = format!("{}:{http_port}", cfg_arc.runtime.ws_host);
     let disp_http = Arc::clone(&dispatcher);
@@ -314,6 +357,7 @@ async fn main() -> Result<()> {
         Ok(())
     });
 
+    // Signal IpcReady only after all three transport tasks have been spawned under supervision.
     let _ = supervisor
         .registry
         .advance_stage(StartupStage::IpcReady, "Pipe, WebSocket & HTTP IPC active");
@@ -330,6 +374,7 @@ async fn main() -> Result<()> {
         .context("Failed waiting for Ctrl+C")?;
 
     // Bounded 10-step graceful shutdown sequence preserving workflow & DB durability.
+    orchestrator.python_runtime.shutdown_all().await;
     orchestrator.graceful_shutdown_cleanup();
     supervisor.shutdown(Duration::from_secs(3)).await?;
     Ok(())

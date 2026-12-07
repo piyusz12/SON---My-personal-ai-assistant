@@ -1,6 +1,19 @@
+//! Central IPC protocol router for all SON transports (Named Pipe, WebSocket, HTTP).
+//!
+//! Role in SON: Receives `IpcMessageEnvelope` frames from transport servers, enforces
+//! `SON_IPC_TOKEN` verification (`verify_ipc_token` / `handshake`), routes core actions
+//! to `HostAgent` / `SonOrchestrator` subsystems, and delegates prefixed domains
+//! (`workflow.*`, `browser.*`/`computer.*`, `routine.*`/`automation.*`) to specialized handlers.
+//! Invariants:
+//! - Every envelope dispatch records latency and error diagnostics into `orch.diagnostics`.
+//! - Sensitive actions (`system.recovery_action`, `diagnostics.export_bundle`) require explicit
+//!   `confirmed: true` flags, and desktop shell execution is restricted to `ControlledShellRunner`.
+
 use crate::automation_handlers::dispatch_automation_action;
 use crate::computer_use_handlers::dispatch_computer_use_action;
 use crate::diagnostics::{export_support_bundle, preview_support_bundle};
+use crate::python_handlers::dispatch_python_action;
+use crate::v5_handlers::dispatch_v5_action;
 use crate::workflow_handlers::dispatch_workflow_action;
 use chrono::Local;
 use serde_json::{json, Value};
@@ -27,7 +40,9 @@ impl ProtocolDispatcher {
         Self { host_agent }
     }
 
+    /// Constant-time comparison against `SON_IPC_TOKEN`; returns `true` if no token is configured.
     pub fn verify_ipc_token(provided: Option<&str>) -> bool {
+        // When SON_IPC_TOKEN is unset or blank, local-only IPC transports allow unauthenticated calls.
         let Ok(expected) = env::var("SON_IPC_TOKEN") else {
             return true;
         };
@@ -35,9 +50,11 @@ impl ProtocolDispatcher {
             return true;
         }
         let candidate = provided.unwrap_or_default().trim();
+        // Constant-time byte comparison prevents timing side-channel leaks on the IPC secret.
         bool::from(candidate.as_bytes().ct_eq(expected.trim().as_bytes()))
     }
 
+    /// Dispatches an `IpcMessageEnvelope`, wrapping errors into an envelope and logging slow/failed calls.
     pub async fn dispatch_envelope(&self, req: IpcMessageEnvelope) -> IpcResponseEnvelope {
         let payload = req.payload.unwrap_or_else(|| json!({}));
         let request_id = req.request_id.clone();
@@ -52,6 +69,7 @@ impl ProtocolDispatcher {
                 ),
             };
 
+        // Emit diagnostic telemetry for failed calls or slow IPC operations (>= 1000 ms).
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         if let Some(ref err_msg) = error {
             self.host_agent.orchestrator.diagnostics.record(
@@ -83,11 +101,12 @@ impl ProtocolDispatcher {
             );
         }
 
-        let mut resp = IpcResponseEnvelope::ok(&req.action, &request_id, result_payload);
+        let mut resp = IpcResponseEnvelope::ok(&request_id, &req.action, result_payload);
         resp.error = error;
         resp
     }
 
+    /// Routes an IPC `action` string to the appropriate orchestrator or sub-handler.
     async fn route_action(
         &self,
         action: &str,
@@ -109,6 +128,7 @@ impl ProtocolDispatcher {
                 let requested_user =
                     str_field(payload, "requested_user_id").unwrap_or("usr_primary");
 
+                // Validate auth_token in constant time and audit-log denied handshakes.
                 if let Ok(expected_token) = env::var("SON_IPC_TOKEN") {
                     if !expected_token.is_empty() {
                         let provided = str_field(payload, "auth_token").unwrap_or_default();
@@ -180,12 +200,19 @@ impl ProtocolDispatcher {
                     details,
                 });
 
+                let active_prof = orch.v5.profiles.active_profile();
                 Ok(json!({
                     "status": "AUTHENTICATED",
                     "user_id": canon_user,
                     "session_id": sess.session_id,
-                    "server_version": "3.0.0",
+                    "server_version": "5.0.0",
                     "active_model": orch.active_model(),
+                    "active_profile_id": active_prof.profile_id,
+                    "assistant_name": active_prof.identity.name,
+                    "owner_display_name": active_prof.owner_display_name,
+                    "operating_mode": active_prof.operating_mode,
+                    "default_agent_mode": active_prof.default_agent_mode,
+                    "onboarding_completed": active_prof.onboarding.completed,
                     "features_enabled": [
                         "rust_host_agent",
                         "policy_engine",
@@ -198,6 +225,10 @@ impl ProtocolDispatcher {
                         "piper_tts",
                         "winrt_ocr",
                         "durable_workflows_v4",
+                        "v5_multi_profile",
+                        "v5_multi_provider",
+                        "v5_connectors",
+                        "v5_skills",
                     ],
                 }))
             }
@@ -229,6 +260,19 @@ impl ProtocolDispatcher {
                     req.metadata
                         .insert("approval_id".to_string(), json!(app_id));
                 }
+                for key in [
+                    "agent_mode",
+                    "operating_mode",
+                    "provider_id",
+                    "model",
+                    "cloud_confirmed",
+                    "has_file_attachments",
+                    "has_image_attachments",
+                ] {
+                    if let Some(val) = payload.get(key) {
+                        req.metadata.insert(key.to_string(), val.clone());
+                    }
+                }
 
                 let start = Instant::now();
                 let resp = self.host_agent.handle_request(req).await;
@@ -239,6 +283,7 @@ impl ProtocolDispatcher {
                     "response": resp.response_text,
                     "tool_results": resp.tool_results,
                     "pending_approval": resp.pending_approval,
+                    "execution_metadata": resp.execution_metadata,
                     "error": resp.error,
                     "duration_ms": duration_ms,
                     "session_id": payload.get("session_id"),
@@ -311,7 +356,7 @@ impl ProtocolDispatcher {
             "memory_list" => {
                 let cat = str_field(payload, "category").map(ToOwned::to_owned);
                 let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-                let mem = Arc::clone(&orch.memory);
+                let mem = orch.active_memory();
                 let facts = tokio::task::spawn_blocking(move || {
                     mem.structured.get_facts(cat.as_deref(), limit)
                 })
@@ -334,6 +379,9 @@ impl ProtocolDispatcher {
                     return Ok(json!({ "status": "ERROR", "message": "Fact cannot be empty." }));
                 }
                 let cat = str_field(payload, "category").unwrap_or("general");
+                let active_mem = orch.active_memory();
+                // Best-effort semantic indexing: embed via Ollama first, falling back to
+                // structured-only persistence if embedding fails or returns an empty vector.
                 let mut semantic_stored = false;
                 if let Ok(mut embs) = orch
                     .ollama
@@ -342,7 +390,7 @@ impl ProtocolDispatcher {
                 {
                     if let Some(emb) = embs.pop() {
                         if !emb.is_empty() {
-                            orch.memory
+                            active_mem
                                 .remember_fact_with_embedding(&fact, cat, &emb)
                                 .map_err(|e| e.to_string())?;
                             semantic_stored = true;
@@ -350,7 +398,7 @@ impl ProtocolDispatcher {
                     }
                 }
                 if !semantic_stored {
-                    orch.memory
+                    active_mem
                         .remember_fact(&fact, cat)
                         .map_err(|e| e.to_string())?;
                 }
@@ -364,7 +412,7 @@ impl ProtocolDispatcher {
                     .get("id")
                     .and_then(|v| v.as_i64())
                     .ok_or_else(|| "Fact id is required.".to_string())?;
-                let mem = Arc::clone(&orch.memory);
+                let mem = orch.active_memory();
                 let deleted =
                     tokio::task::spawn_blocking(move || mem.delete_fact_and_vector(fact_id))
                         .await
@@ -402,13 +450,14 @@ impl ProtocolDispatcher {
                     .await
                     .map_err(|e| e.to_string())?;
                 let qvec = embs.pop().unwrap_or_default();
-                let mem = Arc::clone(&orch.memory);
-                let legacy_chroma = orch.config.paths.memory_dir.join("chroma.sqlite3");
+                let mem = orch.active_memory();
+                let legacy_chroma = mem.memory_dir.join("chroma.sqlite3");
                 let hits = tokio::task::spawn_blocking(move || -> Result<_, String> {
                     let mut hits = mem
                         .vectors
                         .query(&col, &qvec, top_k)
                         .map_err(|e| e.to_string())?;
+                    // Backfill remaining slots from legacy read-only Chroma SQLite if available.
                     if hits.len() < top_k {
                         if let Ok(legacy) =
                             son_memory::VectorStore::search_chroma_documents_readonly(
@@ -524,6 +573,7 @@ impl ProtocolDispatcher {
                     .map(str::trim)
                     .filter(|p| !p.is_empty());
 
+                // Fast local path: Windows.Media.Ocr avoids invoking the vision LLM when only OCR is requested.
                 if ocr_only {
                     let ocr_text =
                         if let Some(p) = image_path.filter(|p| std::path::Path::new(p).is_file()) {
@@ -625,7 +675,9 @@ impl ProtocolDispatcher {
                     .into_iter()
                     .find(|i| i.id == id)
                     .ok_or_else(|| format!("Automation '{id}' not found"))?;
-                let output = run_safe_desktop_command(&target.command).await?;
+                let output =
+                    run_safe_desktop_command(&target.command, Some(&orch.config.paths.root_dir))
+                        .await?;
                 let _ = orch.desktop_automations.mark_run(id, "Success");
                 Ok(json!({
                     "status": "SUCCESS",
@@ -637,7 +689,8 @@ impl ProtocolDispatcher {
             "task_execute" => {
                 let cmd = str_field(payload, "command")
                     .ok_or_else(|| "command is required".to_string())?;
-                let output = run_safe_desktop_command(cmd).await?;
+                let output =
+                    run_safe_desktop_command(cmd, Some(&orch.config.paths.root_dir)).await?;
                 Ok(json!({ "status": "SUCCESS", "output": output }))
             }
 
@@ -963,6 +1016,7 @@ impl ProtocolDispatcher {
                     .get("confirmed")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                // Disruptive recovery actions (DB backup restore, browser/MCP reset) require explicit confirmation.
                 if matches!(
                     comp.trim().to_ascii_lowercase().as_str(),
                     "sqlite_backup" | "browser" | "browser_sessions" | "mcp"
@@ -996,6 +1050,7 @@ impl ProtocolDispatcher {
                 export_support_bundle(orch, path, Some(request_id)).await
             }
 
+            // Domain sub-dispatchers grouped by action prefix.
             a if a.starts_with("workflow.") => {
                 dispatch_workflow_action(orch, a, payload, request_id).await
             }
@@ -1008,12 +1063,32 @@ impl ProtocolDispatcher {
                 dispatch_automation_action(orch, a, payload, request_id).await
             }
 
+            a if a.starts_with("python.") => {
+                dispatch_python_action(orch, a, payload, request_id).await
+            }
+
+            a if a.starts_with("profile.")
+                || a.starts_with("onboarding.")
+                || a.starts_with("privacy.")
+                || a.starts_with("provider.")
+                || a.starts_with("usage.")
+                || a.starts_with("connector.")
+                || a.starts_with("skill.")
+                || a.starts_with("memory.") =>
+            {
+                dispatch_v5_action(orch, a, payload, request_id).await
+            }
+
             _ => Err(format!("Unknown IPC action: '{action}'")),
         }
     }
 }
 
-async fn run_safe_desktop_command(command: &str) -> Result<String, String> {
+/// Executes desktop automation/task commands through an explicit allowlist (`git`, `docker`, `get-process`).
+async fn run_safe_desktop_command(
+    command: &str,
+    workspace_root: Option<&std::path::Path>,
+) -> Result<String, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("Empty command".to_string());
@@ -1028,7 +1103,7 @@ async fn run_safe_desktop_command(command: &str) -> Result<String, String> {
             .map(ToOwned::to_owned)
             .collect();
         let out = runner
-            .run("git", &parts, None, 20)
+            .run("git", &parts, workspace_root, 20)
             .await
             .map_err(|e| e.to_string())?;
         return Ok(if out.stdout.is_empty() {

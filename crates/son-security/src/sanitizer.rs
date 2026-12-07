@@ -1,3 +1,13 @@
+//! Deterministic prompt-injection detector and passive content delimiter wrapper.
+//!
+//! Role in SON: Used by `ResultValidator`, `son-execution`, and `son-tools` to neutralize
+//! untrusted external data (web pages, files, OCR text, MCP responses) before LLM ingestion.
+//! Invariants:
+//! - Scans against compiled DFA `INJECTION_RULES` regexes (case-insensitive).
+//! - Escapes closing/opening `<untrusted_external_content>` tags and `system` fences
+//!   inside untrusted text so payloads cannot break out of the passive boundary.
+//! - Logs `PROMPT_INJECTION_DETECTED` to `SecurityAuditLogger` when patterns match.
+
 use crate::audit::{AuditEventInput, SecurityAuditLogger};
 use regex::Regex;
 use serde_json::Value;
@@ -69,6 +79,7 @@ pub fn escape_untrusted_delimiters(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
+    // Escape boundary tags and system code-block headers that could spoof system prompts.
     let replaced = DELIMITER_TAG_RE.replace_all(text, "[ESCAPED_DELIMITER]");
     replaced.replace("```system", "```escaped_system")
 }
@@ -85,6 +96,7 @@ pub fn wrap_untrusted_content(
         return String::new();
     }
 
+    // Run injection detection on raw content before delimiter escaping so breakout attempts are caught.
     let (has_injection, rules) = detect_prompt_injection(content);
     if has_injection {
         if let Some(log) = audit {

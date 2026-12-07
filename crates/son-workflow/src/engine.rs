@@ -1,3 +1,30 @@
+//! Bounded DAG workflow orchestration engine (`WorkflowEngine`).
+//!
+//! # Role in SON
+//! Coordinates the full lifecycle of durable multi-step agent workflows: creation, local LLM or
+//! deterministic planning, security/DAG validation, human-in-the-loop approval gating, bounded
+//! parallel DAG step execution via `ExecutionRouter`, completion verification, pause/resume/cancel,
+//! and startup crash recovery.
+//!
+//! # Data Flow
+//! 1. `create_workflow` -> `Draft` record in SQLite + `EventBus` notification.
+//! 2. `plan_workflow` -> `WorkflowMemoryBridge` context -> `WorkflowPlanner` -> `PlanValidator` ->
+//!    `WorkflowStore::store_validated_plan` + `WorkflowSecurityCoordinator` approval tickets.
+//! 3. `execute_workflow_blocking` loops: check cancel/pause/deadline -> check
+//!    `all_required_steps_verified` -> fail fast on required `Failed` step -> pause at
+//!    `AwaitingApproval` if a dependency-ready step needs approval -> dispatch `ready_steps` batch
+//!    through a `Semaphore(max_concurrent_steps)` and `JoinSet`.
+//! 4. `run_single_step` resolves `{{dep_id.field}}` placeholders (blocking untrusted external
+//!    content from flowing into path/URL/command sinks), mints single-use execution tickets for
+//!    approved steps, invokes `ExecutionRouter::route`, verifies `CompletionCondition`, and
+//!    handles idempotent retries or permanent failure.
+//!
+//! # Concurrency & Security Invariants
+//! - Step concurrency is clamped (`1..=4`, default `2`) to stay within laptop RAM/CPU budgets.
+//! - Active workflows register per-workflow `CancellationToken` + `watch` pause channels in
+//!   `active: DashMap<String, ActiveWorkflowControl>`.
+//! - Interrupted `RecoveryRequired` steps block blind resume until explicitly retried or cancelled.
+
 use crate::dag::{all_required_steps_verified, ready_steps};
 use crate::error::WorkflowError;
 use crate::memory_bridge::{WorkflowMemoryBridge, WorkflowPlanningContext};
@@ -34,6 +61,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// Runtime concurrency, timeout, approval TTL, and planner configuration for `WorkflowEngine`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowEngineConfig {
     /// Bounded DAG step concurrency tuned for 16 GB RAM / Ryzen 7 7840HS.
@@ -54,6 +82,7 @@ impl Default for WorkflowEngineConfig {
     }
 }
 
+/// Aggregated timing and counter telemetry snapshot exposed to diagnostics/UI.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowTelemetrySnapshot {
     pub planning_ms: Option<OperationStats>,
@@ -68,6 +97,7 @@ pub struct WorkflowTelemetrySnapshot {
     pub active_workflows: usize,
 }
 
+// Live cooperative control handles for an actively executing workflow task.
 #[derive(Debug)]
 struct ActiveWorkflowControl {
     cancel: CancellationToken,
@@ -112,6 +142,7 @@ impl std::fmt::Debug for WorkflowEngine {
 }
 
 impl WorkflowEngine {
+    /// Open the SQLite store, construct planning/validation/security/memory subsystems, and return an `Arc<WorkflowEngine>`.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         db_path: impl AsRef<Path>,
@@ -167,6 +198,7 @@ impl WorkflowEngine {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Reconcile incomplete workflows left over from prior backend boots (must be called on startup).
     pub fn recover_on_startup(&self) -> Result<RecoveryReport, WorkflowError> {
         let report = recover_incomplete_workflows(&self.store, self.security.boot_id())?;
         let recovered_total =
@@ -178,6 +210,7 @@ impl WorkflowEngine {
         Ok(report)
     }
 
+    /// Authorize the caller, allocate workflow/correlation IDs, and persist a new `Draft` workflow.
     pub fn create_workflow(
         &self,
         objective: &str,
@@ -734,6 +767,7 @@ impl WorkflowEngine {
         result
     }
 
+    // Execute one validated DAG step: resolve templates, mint ticket if needed, route tool, verify output.
     async fn run_single_step(
         &self,
         wf: &WorkflowRecord,
@@ -1027,6 +1061,7 @@ impl WorkflowEngine {
         }
     }
 
+    // Retry only when the step is retry-eligible, idempotent, below max_retries, and failure is transient/timeout.
     async fn handle_step_error(
         &self,
         wf: &WorkflowRecord,
@@ -1218,6 +1253,7 @@ impl WorkflowEngine {
         self.store.get_workflow_detail(workflow_id)
     }
 
+    /// Reject a pending approval ticket, failing its step and failing the workflow if that step is required.
     pub fn reject_step(
         &self,
         workflow_id: &str,
@@ -1288,6 +1324,7 @@ impl WorkflowEngine {
         self.store.get_workflow_detail(workflow_id)
     }
 
+    /// Signal a running workflow to pause after its current batch, or transition a `Ready` workflow to `Paused`.
     pub fn pause_workflow(
         &self,
         workflow_id: &str,
@@ -1317,6 +1354,7 @@ impl WorkflowEngine {
         self.store.get_workflow_detail(workflow_id)
     }
 
+    /// Resume a `Paused`, `Ready`, or reconciled `RecoveryRequired` workflow (refusing unresolved interrupted steps).
     pub async fn resume_workflow(
         self: &Arc<Self>,
         workflow_id: &str,
@@ -1363,6 +1401,7 @@ impl WorkflowEngine {
         }
     }
 
+    /// Cooperatively cancel an active workflow or immediately mark non-terminal steps `Cancelled`.
     pub fn cancel_workflow(
         &self,
         workflow_id: &str,
@@ -1519,6 +1558,52 @@ impl WorkflowEngine {
         self.store.get_workflow_detail(workflow_id)
     }
 
+    /// Promote dynamically planned steps to `WaitingApproval` and issue HMAC approval records.
+    pub fn require_steps_approval(
+        &self,
+        workflow_id: &str,
+        step_ids: &[String],
+        actor: &str,
+    ) -> Result<WorkflowDetail, WorkflowError> {
+        if step_ids.is_empty() {
+            return self.store.get_workflow_detail(workflow_id);
+        }
+        let detail = self.store.get_workflow_detail(workflow_id)?;
+        let mut promoted = false;
+        for sid in step_ids {
+            let st = self.store.set_step_requires_approval(workflow_id, sid)?;
+            if detail
+                .approvals
+                .iter()
+                .all(|a| a.step_id != *sid || a.status != "PENDING")
+            {
+                let rec = self.security.issue_approval_record(
+                    workflow_id,
+                    &st,
+                    &detail.workflow.user_id,
+                    &detail.workflow.session_id,
+                    None,
+                    &self.audit,
+                );
+                self.store
+                    .insert_approval_record(&rec, &detail.workflow.correlation_id, actor)?;
+            }
+            promoted = true;
+        }
+        if promoted && detail.workflow.state == WorkflowState::Ready {
+            let _ = self.store.transition_workflow(
+                workflow_id,
+                WorkflowState::AwaitingApproval,
+                None,
+                None,
+                "ApprovalPolicyEnforced",
+                actor,
+                &json!({ "step_ids": step_ids }),
+            )?;
+        }
+        self.store.get_workflow_detail(workflow_id)
+    }
+
     pub fn list_workflows(
         &self,
         state_filter: Option<WorkflowState>,
@@ -1587,6 +1672,7 @@ impl WorkflowEngine {
     }
 }
 
+/// Evaluate a step's declared `CompletionCondition` against its arguments and JSON output.
 pub fn verify_completion_condition(
     cond: &CompletionCondition,
     args: &Value,
@@ -1615,6 +1701,7 @@ pub fn verify_completion_condition(
     }
 }
 
+// Return the first `WaitingApproval` step whose upstream dependencies have all `Succeeded`.
 fn find_ready_waiting_approval(detail: &WorkflowDetail) -> Option<&WorkflowStepRecord> {
     let status_map: std::collections::HashMap<&str, StepStatus> = detail
         .steps
@@ -1630,6 +1717,7 @@ fn find_ready_waiting_approval(detail: &WorkflowDetail) -> Option<&WorkflowStepR
     })
 }
 
+// Heuristic error-message classifier separating timeout, security denial, transient, and permanent failures.
 fn classify_failure_kind(err: &str) -> FailureKind {
     let lower = err.to_lowercase();
     if lower.contains("timeout") || lower.contains("timed out") {
@@ -1663,6 +1751,7 @@ fn build_honest_completion_summary(detail: &WorkflowDetail) -> String {
     )
 }
 
+// Substitute `{{dep_id.dot.path}}` placeholders from succeeded dependencies while blocking untrusted web text from sensitive sinks.
 fn resolve_dependency_placeholders(
     args: &Value,
     deps: &[String],

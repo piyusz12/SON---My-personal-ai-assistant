@@ -1,3 +1,9 @@
+// SON.Desktop/Services/SonPaths.cs — Centralized User Data & Runtime Directory Layout
+//
+// Architectural role in SON.Desktop:
+//   - Separates read-only application binaries from writable LocalAppData runtime directories (`%LOCALAPPDATA%\SON`
+//     or `SON_ROOT_DIR` override) for config, SQLite/vector memory, skills, logs, screenshots, and IPC tokens.
+//   - Provides best-effort one-time migration (`SeedLegacyUserDataIfNeeded`) from repo-local data folders.
 using System;
 using System.IO;
 
@@ -27,6 +33,7 @@ namespace SON.Desktop.Services
         public static string IpcTokenFilePath => Path.Combine(ConfigDirectory, ".ipc_session_token");
         public static string PathInData(string relativePath) => Path.Combine(DataRoot, relativePath);
 
+        /// <summary>Ensures all standard SON LocalAppData subdirectories exist on disk.</summary>
         public static void EnsureLayout()
         {
             foreach (var directory in new[] { DataRoot, DataDirectory, ConfigDirectory, MemoryDirectory, SkillsDirectory, LogsDirectory, ScreenshotsDirectory }) { }

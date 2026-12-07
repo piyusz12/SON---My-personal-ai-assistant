@@ -1,3 +1,18 @@
+//! Authoritative workflow plan validator (`PlanValidator`).
+//!
+//! # Role in SON
+//! Acts as the security and correctness gate between untrusted LLM/caller plans and durable
+//! persistence in `WorkflowStore`. Every plan must pass schema, authorization, DAG, tool
+//! registry, argument-schema, risk-tier, and idempotency checks before any step can run.
+//!
+//! # Security & Correctness Invariants
+//! - Risk classification is authoritative: `classify_risk` overrides any lower `risk_tier` or
+//!   `requires_approval: false` emitted by the LLM, and `High` risk always forces approval.
+//! - Known mutating/external-effect tools (`is_known_non_idempotent_tool` and `mcp.*`) are forced
+//!   to `idempotent = false`, `retry_eligible = false`, `max_retries = 0` so crash recovery and
+//!   error handling never auto-replay destructive or duplicate actions.
+//! - Denied operations and tools rejected by `SecurityPolicyEngine` fail closed.
+
 use crate::dag::validate_and_toposort;
 use crate::error::WorkflowError;
 use crate::model::{WorkflowPlan, WorkflowStepSpec, CURRENT_PLAN_SCHEMA_VERSION};
@@ -8,6 +23,7 @@ use son_security::SecurityPolicyEngine;
 use son_tools::DefensiveToolRegistry;
 use std::collections::HashSet;
 
+/// Resource and policy limits enforced by `PlanValidator`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanValidationConfig {
     pub max_steps: usize,
@@ -45,6 +61,7 @@ impl PlanValidator {
         Self { config }
     }
 
+    /// Validate an entire `WorkflowPlan` (schema, bounds, RBAC, DAG, and every step) and return a normalized `ValidatedPlan`.
     pub fn validate(
         &self,
         plan: &WorkflowPlan,
@@ -105,6 +122,7 @@ impl PlanValidator {
         })
     }
 
+    // Normalize and security-check a single step against registry schema and SecurityPolicyEngine.
     fn validate_step(
         &self,
         step: &WorkflowStepSpec,
@@ -234,6 +252,7 @@ impl PlanValidator {
     }
 }
 
+/// Normalized plan alongside its topological step order and whether any step requires approval.
 #[derive(Debug, Clone)]
 pub struct ValidatedPlan {
     pub plan: WorkflowPlan,

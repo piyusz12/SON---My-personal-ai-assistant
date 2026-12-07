@@ -1,3 +1,13 @@
+//! IPC sub-dispatcher for `routine.*` and `automation.*` actions.
+//!
+//! Role in SON: Invoked by `ProtocolDispatcher::route_action` to manage scheduled routines,
+//! run history, approval/rejection gates, global pause/resume, and notification preferences
+//! on `orch.automation`.
+//! Invariants:
+//! - Validates `schema_version` against `CURRENT_ROUTINE_SCHEMA_VERSION` when supplied.
+//! - Resolves and authorizes the caller actor via `orch.identity` + `orch.policy` before execution.
+//! - Enforces bounded ID/reason lengths and tokio timeouts on synchronous run/approve operations.
+
 use serde_json::{json, Value};
 use son_automation::{
     CreateRoutineRequest, NotificationPreferences, UpdateRoutineRequest,
@@ -12,12 +22,14 @@ use std::time::Duration;
 const MAX_ID_LEN: usize = 128;
 const MAX_REASON_LEN: usize = 512;
 
+/// Dispatches `routine.*` and `automation.*` IPC envelopes against `orch.automation`.
 pub async fn dispatch_automation_action(
     orch: &Arc<SonOrchestrator>,
     action: &str,
     payload: &Value,
     request_id: &str,
 ) -> Result<Value, String> {
+    // Reject mismatched client schema versions early so payload parsing cannot silently drift.
     if let Some(ver) = payload.get("schema_version").and_then(|v| v.as_str()) {
         if ver != CURRENT_ROUTINE_SCHEMA_VERSION {
             return Err(format!(
@@ -34,6 +46,7 @@ pub async fn dispatch_automation_action(
             let raw_req = payload.get("routine").unwrap_or(payload);
             let mut req: CreateRoutineRequest = serde_json::from_value(raw_req.clone())
                 .map_err(|e| format!("Invalid routine specification: {e}"))?;
+            // Always bind routine ownership to the verified IPC actor rather than trusting client JSON.
             req.user_id = actor.clone();
             let rec = orch
                 .automation
@@ -157,6 +170,7 @@ pub async fn dispatch_automation_action(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let run_override = payload.get("payload").cloned();
+            // Wait-mode blocks up to 90s for completion; fire-and-forget uses a 15s enqueue timeout.
             let timeout_secs = if wait { 90 } else { 15 };
             let fut = orch
                 .automation
@@ -438,6 +452,7 @@ fn str_field<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
     val.get(key).and_then(|v| v.as_str())
 }
 
+/// Validates and extracts a non-empty bounded identifier field from `val`.
 fn required_id<'a>(val: &'a Value, key: &str) -> Result<&'a str, String> {
     let raw = str_field(val, key)
         .map(str::trim)
@@ -449,6 +464,7 @@ fn required_id<'a>(val: &'a Value, key: &str) -> Result<&'a str, String> {
     Ok(raw)
 }
 
+/// Resolves the caller's canonical user ID and checks policy authorization for routine/automation IPC.
 fn resolve_authorized_actor(orch: &SonOrchestrator, payload: &Value) -> Result<String, String> {
     let raw = str_field(payload, "decision_by")
         .or_else(|| str_field(payload, "actor"))
@@ -466,6 +482,7 @@ fn resolve_authorized_actor(orch: &SonOrchestrator, payload: &Value) -> Result<S
     Ok(canon)
 }
 
+/// Appends a security audit event for high-impact routine/automation state changes.
 fn log_audit(
     orch: &SonOrchestrator,
     event_type: &str,

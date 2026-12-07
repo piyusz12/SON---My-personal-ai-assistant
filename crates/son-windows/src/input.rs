@@ -1,3 +1,10 @@
+//! Session-aware Win32 GDI screen capture and bounds-checked `SendInput` controller.
+//!
+//! Bridges SON to Windows desktop session/WindowStation validation (`WinSta0`),
+//! in-memory GDI `BitBlt`/`PrintWindow` JPEG capture with RAII handle cleanup,
+//! multi-monitor virtual-desktop coordinate validation, Unicode `SendInput` typing,
+//! and an explicit hotkey allowlist.
+
 use crate::monitoring::{DisplayMetrics, SystemMonitor};
 use crate::window::WindowBounds;
 use image::{codecs::jpeg::JpegEncoder, ColorType, ImageEncoder};
@@ -27,6 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
+/// Interactive availability classification of the current Windows desktop session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopCaptureState {
@@ -38,6 +46,7 @@ pub enum DesktopCaptureState {
     CaptureUnavailable,
 }
 
+/// Diagnostic snapshot of session ID, WindowStation, and input desktop readiness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureEnvironmentReport {
     pub state: DesktopCaptureState,
@@ -50,6 +59,7 @@ pub struct CaptureEnvironmentReport {
     pub detail: String,
 }
 
+// RAII guards below ensure Win32 GDI/Desktop handles are released on every return path.
 struct DesktopGuard(HDESK);
 impl Drop for DesktopGuard {
     fn drop(&mut self) {
@@ -101,6 +111,7 @@ impl Drop for BitmapGuard {
     }
 }
 
+/// Errors from bounds violations, unapproved hotkeys, GDI capture failures, or `SendInput`.
 #[derive(Debug, Error)]
 pub enum InputError {
     #[error("Security Error: Coordinates ({x}, {y}) lie outside virtual desktop bounds.")]
@@ -119,6 +130,7 @@ pub enum InputError {
     SendInputFailed(String),
 }
 
+/// In-memory JPEG screenshot along with dimensions and UNIX capture timestamp.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureResult {
     pub width: u32,
@@ -128,6 +140,7 @@ pub struct CaptureResult {
 }
 
 impl CaptureResult {
+    /// Return `true` if more than `max_age_secs` have elapsed since capture.
     pub fn is_stale(&self, max_age_secs: f64) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -137,6 +150,7 @@ impl CaptureResult {
     }
 }
 
+/// Key sequence specification for `ScreenInputController::send_approved_hotkey`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeySpec {
     pub keys: Vec<String>,
@@ -193,6 +207,7 @@ impl ScreenInputController {
                 String::new()
             };
 
+            // Reject Session 0 / non-WinSta0 service contexts where GDI cannot see user desktops.
             if proc_session == 0
                 || (!window_station.is_empty() && !window_station.eq_ignore_ascii_case("WinSta0"))
             {
@@ -208,6 +223,7 @@ impl ScreenInputController {
                 };
             }
 
+            // Reject disconnected/RDP-detached sessions not bound to the active console session.
             if active_console == u32::MAX || (active_console != 0 && proc_session != active_console)
             {
                 return CaptureEnvironmentReport {
@@ -252,6 +268,7 @@ impl ScreenInputController {
                         String::new()
                     };
 
+                    // `Winlogon` / `Screen-saver` desktops isolate secure input and render black to GDI.
                     if desktop_name.eq_ignore_ascii_case("Winlogon")
                         || desktop_name.eq_ignore_ascii_case("Screen-saver")
                     {
@@ -444,6 +461,8 @@ impl ScreenInputController {
                 )));
             }
 
+            // Convert 32-bit BGRA top-down DIB pixels to RGB8 while rejecting all-black frames
+            // that indicate a locked/headless desktop surface.
             let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
             let mut non_zero_pixels = false;
             for px in bgra.as_chunks::<4>().0 {
@@ -487,11 +506,13 @@ impl ScreenInputController {
         })
     }
 
+    /// Capture the primary monitor in-memory as a JPEG.
     pub fn capture_primary_screen_jpeg(quality: u8) -> Result<CaptureResult, InputError> {
         let m = SystemMonitor::display_metrics();
         Self::capture_region_jpeg(0, 0, m.primary_width, m.primary_height, quality)
     }
 
+    /// Capture the entire multi-monitor Win32 virtual desktop in-memory as a JPEG.
     pub fn capture_virtual_desktop_jpeg(quality: u8) -> Result<CaptureResult, InputError> {
         let m = SystemMonitor::display_metrics();
         Self::capture_region_jpeg(
@@ -503,6 +524,7 @@ impl ScreenInputController {
         )
     }
 
+    /// Capture a specific window's rectangle via desktop `BitBlt`, falling back to `PrintWindow`.
     pub fn capture_window_jpeg(hwnd: isize, quality: u8) -> Result<CaptureResult, InputError> {
         let mut rect = RECT::default();
         let target_hwnd = HWND(hwnd as *mut c_void);
@@ -623,6 +645,7 @@ impl ScreenInputController {
         }
     }
 
+    /// Return `true` if `keys` matches an entry in `APPROVED_HOTKEYS`.
     pub fn is_hotkey_approved(keys: &[String]) -> bool {
         let normalized: Vec<String> = keys
             .iter()
@@ -645,6 +668,8 @@ impl ScreenInputController {
         let metrics = SystemMonitor::display_metrics();
         Self::validate_screen_point(x, y, &metrics, target_window)?;
 
+        // Scale physical virtual-desktop coordinates into Win32's `[0, 65535]` absolute space
+        // required when `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` is set.
         let norm_x = ((x - metrics.virtual_left) as f64 * 65535.0
             / (metrics.virtual_width.max(1) as f64))
             .round() as i32;
@@ -687,6 +712,7 @@ impl ScreenInputController {
         Ok(())
     }
 
+    /// Inject a vertical mouse-wheel scroll event (`delta` in wheel notches; positive = up).
     pub fn scroll(delta: i32) -> Result<(), InputError> {
         let input = INPUT {
             r#type: INPUT_MOUSE,
@@ -711,6 +737,7 @@ impl ScreenInputController {
         Ok(())
     }
 
+    /// Type arbitrary Unicode text via paired `KEYEVENTF_UNICODE` keydown/keyup `SendInput` events.
     pub fn type_text(text: &str) -> Result<(), InputError> {
         let mut inputs = Vec::new();
         for unit in text.encode_utf16() {
@@ -752,6 +779,7 @@ impl ScreenInputController {
         Ok(())
     }
 
+    /// Inject an allowlisted keyboard shortcut (`APPROVED_HOTKEYS`), releasing keys in reverse order.
     pub fn send_approved_hotkey(keys: &[String]) -> Result<(), InputError> {
         if !Self::is_hotkey_approved(keys) {
             return Err(InputError::DisallowedHotkey(keys.join("+")));

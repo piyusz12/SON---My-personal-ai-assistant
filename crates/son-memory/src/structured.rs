@@ -1,3 +1,15 @@
+//! L2 SQLite structured persistence (`StructuredMemory`) for `memory/son_structured.db`.
+//!
+//! Role in SON: Stores user preferences, deduplicated facts, episodic events, conversation
+//! summaries, enrolled faces/people, and WhatsApp contacts for `MemoryManager`, `son-ipc`,
+//! and `son-tools`.
+//! Invariants:
+//! - Configured in SQLite WAL mode with `busy_timeout = 5000`, `synchronous = NORMAL`, and
+//!   a 64 MiB mmap window (`PRAGMA mmap_size`).
+//! - All SQLite queries serialize through `conn: Mutex<Connection>` using `prepare_cached`.
+//! - Supports non-destructive health checks (`PRAGMA quick_check(1)`) and consistent
+//!   snapshots (`VACUUM INTO`).
+
 use chrono::Local;
 use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -7,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
+/// Errors produced by `StructuredMemory` and `VectorStore` operations.
 #[derive(Debug, Error)]
 pub enum MemoryError {
     #[error("SQLite error: {0}")]
@@ -16,6 +29,7 @@ pub enum MemoryError {
     Io(#[from] std::io::Error),
 }
 
+/// Row from the `facts` table representing a persisted user or system fact.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactRecord {
     pub id: i64,
@@ -25,6 +39,7 @@ pub struct FactRecord {
     pub created_at: String,
 }
 
+/// Row from the `episodic_events` timeline table.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpisodicEventRecord {
     pub id: i64,
@@ -33,6 +48,7 @@ pub struct EpisodicEventRecord {
     pub timestamp: String,
 }
 
+/// Stored WhatsApp contact entry with case-insensitive display name and alias list.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WhatsAppContactRecord {
     pub id: String,
@@ -44,6 +60,7 @@ pub struct WhatsAppContactRecord {
     pub updated_at: String,
 }
 
+/// Snapshot of active SQLite performance and durability PRAGMAs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SqlitePragmaReport {
     pub journal_mode: String,
@@ -54,6 +71,7 @@ pub struct SqlitePragmaReport {
     pub mmap_size: i64,
 }
 
+/// Integrity and WAL/main file size report returned by `check_health`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SqliteHealthReport {
     pub integrity_ok: bool,
@@ -71,6 +89,7 @@ pub struct StructuredMemory {
 }
 
 impl StructuredMemory {
+    /// Opens `son_structured.db`, applies WAL/cache PRAGMAs, and ensures schema tables/indexes exist.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self, MemoryError> {
         let path = db_path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
@@ -94,6 +113,7 @@ impl StructuredMemory {
         Ok(instance)
     }
 
+    /// Creates all structured memory tables and secondary indexes idempotently.
     fn init_schema(&self) -> Result<(), MemoryError> {
         let conn = self.conn.lock();
         conn.execute_batch(
@@ -183,6 +203,7 @@ impl StructuredMemory {
         Ok(())
     }
 
+    /// Inserts or updates a batch of `(fact, category, confidence)` rows inside one SQLite transaction.
     pub fn store_facts_batch(&self, items: &[(&str, &str, f64)]) -> Result<usize, MemoryError> {
         if items.is_empty() {
             return Ok(0);
@@ -216,6 +237,7 @@ impl StructuredMemory {
         })
     }
 
+    /// Runs a passive WAL checkpoint without blocking concurrent readers or writers.
     pub fn checkpoint_wal(&self) -> Result<(i64, i64), MemoryError> {
         let conn = self.conn.lock();
         let (log_frames, checkpointed): (i64, i64) =
@@ -258,6 +280,7 @@ impl StructuredMemory {
         Ok(())
     }
 
+    /// Queries recent facts (optionally filtered by category), ordered newest first.
     pub fn get_facts(
         &self,
         category: Option<&str>,
@@ -293,6 +316,50 @@ impl StructuredMemory {
         Ok(count > 0)
     }
 
+    /// Updates a fact's text and category cleanly (`Phase 8` editable personal memory).
+    pub fn update_fact(
+        &self,
+        fact_id: i64,
+        new_fact: &str,
+        new_category: Option<&str>,
+    ) -> Result<bool, MemoryError> {
+        let trimmed = new_fact.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn.lock();
+        let count = if let Some(cat) = new_category.filter(|c| !c.trim().is_empty()) {
+            let mut stmt =
+                conn.prepare_cached("UPDATE facts SET fact = ?1, category = ?2 WHERE id = ?3")?;
+            stmt.execute(params![trimmed, cat.trim(), fact_id])?
+        } else {
+            let mut stmt = conn.prepare_cached("UPDATE facts SET fact = ?1 WHERE id = ?2")?;
+            stmt.execute(params![trimmed, fact_id])?
+        };
+        Ok(count > 0)
+    }
+
+    /// Deletes all facts matching `category` cleanly (`Phase 8` category wipe control).
+    pub fn clear_facts_by_category(&self, category: &str) -> Result<usize, MemoryError> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached("DELETE FROM facts WHERE category = ?1")?;
+        let count = stmt.execute(params![category.trim()])?;
+        Ok(count)
+    }
+
+    /// Lists distinct categories stored in `facts`.
+    pub fn list_fact_categories(&self) -> Result<Vec<String>, MemoryError> {
+        let conn = self.conn.lock();
+        let mut stmt =
+            conn.prepare_cached("SELECT DISTINCT category FROM facts ORDER BY category ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut cats = Vec::new();
+        for r in rows {
+            cats.push(r?);
+        }
+        Ok(cats)
+    }
+
     pub fn log_episodic_event(&self, event_type: &str, details: &Value) -> Result<(), MemoryError> {
         let conn = self.conn.lock();
         let now = Local::now().to_rfc3339();
@@ -304,6 +371,7 @@ impl StructuredMemory {
         Ok(())
     }
 
+    /// Returns `(preferences, facts, episodic_events, whatsapp_contacts)` row counts.
     pub fn table_counts(&self) -> Result<(i64, i64, i64, i64), MemoryError> {
         let conn = self.conn.lock();
         let prefs: i64 =

@@ -1,3 +1,10 @@
+//! High-level vision orchestrator bridging SON to screen capture, WinRT OCR, and Ollama Vision.
+//!
+//! Coordinates GDI screen capture (`son-windows`), SHA-256-cached WinRT OCR wrapped
+//! against prompt injection (`son-security`), bounded image resizing, local Ollama
+//! multimodal inference with automatic model fallback, visual UI grounding, and
+//! pixel-diff verified click/type execution.
+
 use crate::camera::CameraManager;
 use crate::coordinates::CoordinateMapper;
 use crate::privacy::WebcamPrivacyController;
@@ -26,6 +33,7 @@ const VISION_NUM_CTX: usize = 2048;
 const OCR_CACHE_CAPACITY: usize = 16;
 const VISION_PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// Diagnostic summary of local Ollama vision model readiness and WinRT OCR availability.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionCapabilityReport {
     pub vision_model: Option<String>,
@@ -37,6 +45,7 @@ pub struct VisionCapabilityReport {
     pub diagnostic: Option<String>,
 }
 
+/// Errors returned by vision capture, OCR, grounding, or Ollama inference operations.
 #[derive(Debug, Error)]
 pub enum VisionError {
     #[error("Screen or file read failed: {0}")]
@@ -49,6 +58,7 @@ pub enum VisionError {
     TargetNotFound(String),
 }
 
+/// Structured output from analyzing a screenshot or image file with a vision model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionAnalysisResult {
     pub width: u32,
@@ -58,6 +68,7 @@ pub struct VisionAnalysisResult {
     pub ttft_ms: f64,
 }
 
+/// Physical Win32 screen coordinates resolved from a vision model's normalized grounding output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroundedTarget {
     pub found: bool,
@@ -130,6 +141,7 @@ impl VisionManager {
         *self.vision_model.lock() = model.into();
     }
 
+    /// Capture the primary Windows display as a base64-encoded JPEG along with `(width, height)`.
     pub fn capture_screen_base64(&self, quality: u8) -> Result<(String, u32, u32), VisionError> {
         let cap = ScreenInputController::capture_primary_screen_jpeg(quality)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
@@ -137,7 +149,9 @@ impl VisionManager {
         Ok((encoded, cap.width, cap.height))
     }
 
+    /// Run WinRT OCR on raw image bytes with SHA-256 LRU caching and untrusted-content wrapping.
     pub fn ocr_bytes(&self, image_bytes: &[u8]) -> Result<String, VisionError> {
+        // Content-address the image bytes so repeated OCR queries on identical frames hit the LRU cache.
         let hash: [u8; 32] = Sha256::digest(image_bytes).into();
         if let Some(cached) = self.ocr_cache.lock().get(&hash).cloned() {
             self.ocr_hits.fetch_add(1, Ordering::Relaxed);
@@ -146,6 +160,7 @@ impl VisionManager {
         self.ocr_misses.fetch_add(1, Ordering::Relaxed);
         let text = NativeOcr::extract_text_from_image_bytes(image_bytes)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
+        // Isolate extracted on-screen text as untrusted data to defend against indirect prompt injection.
         let wrapped = wrap_untrusted_content(
             &text,
             "native_winrt_ocr",
@@ -157,12 +172,14 @@ impl VisionManager {
         Ok(wrapped)
     }
 
+    /// Capture the primary screen at high quality (90) and extract text via WinRT OCR.
     pub fn ocr_screen(&self) -> Result<String, VisionError> {
         let cap = ScreenInputController::capture_primary_screen_jpeg(90)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
         self.ocr_bytes(&cap.jpeg_bytes)
     }
 
+    /// Validate `image_path` through `SafeFilesystem` and extract text via WinRT OCR.
     pub fn ocr_image_file(&self, image_path: &str) -> Result<String, VisionError> {
         let valid = SafeFilesystem::validate_path(image_path, false)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
@@ -170,11 +187,13 @@ impl VisionManager {
         self.ocr_bytes(&bytes)
     }
 
+    /// Validate, bound-check, downscale if needed, and analyze an image file using Ollama Vision.
     pub async fn analyze_image_file(
         &self,
         image_path: &str,
         prompt: &str,
     ) -> Result<VisionAnalysisResult, VisionError> {
+        // Enforce filesystem jail rules before reading arbitrary user-supplied image paths.
         let valid = SafeFilesystem::validate_path(image_path, false)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
         let bytes = fs::read(&valid).map_err(|e| VisionError::Capture(e.to_string()))?;
@@ -191,6 +210,7 @@ impl VisionManager {
         self.analyze_base64(encoded, w, h, prompt, image_path).await
     }
 
+    /// Capture the primary desktop and analyze it with the active Ollama vision model.
     pub async fn analyze_screen(&self, prompt: &str) -> Result<VisionAnalysisResult, VisionError> {
         let (b64, width, height) = self.capture_screen_base64(75)?;
         self.analyze_base64(b64, width, height, prompt, "screen_capture")
@@ -307,6 +327,8 @@ impl VisionManager {
         img: &image::DynamicImage,
         raw_bytes: &[u8],
     ) -> Result<(String, u32, u32), VisionError> {
+        // Pass compact images through untouched; downscale oversized frames to <= 1600px JPEG
+        // so local Ollama vision context and latency stay bounded.
         if img.width() <= MAX_VISION_DIMENSION
             && img.height() <= MAX_VISION_DIMENSION
             && raw_bytes.len() <= 4 * 1024 * 1024
@@ -354,6 +376,8 @@ impl VisionManager {
         match self.chat_vision_once(&primary, b64, prompt).await {
             Ok(resp) => Ok(resp),
             Err(first_err) => {
+                // If the configured model is missing or errors out, probe Ollama for another
+                // vision-capable model and promote it on success.
                 if let Ok(probe) = self.ollama.probe_vision_models(&primary).await {
                     if let Some(alt) = probe
                         .selected_model
@@ -414,15 +438,9 @@ impl VisionManager {
             "Locate UI element '{target}' inside '{win_hint}'. Reply strictly with raw JSON only: {{\"found\": true/false, \"x\": normalized_x_0_to_1, \"y\": normalized_y_0_to_1, \"reason\": \"short explanation\"}}"
         );
         let resp = self.chat_vision_with_local_fallback(&b64, &prompt).await?;
-        let clean = resp
-            .message
-            .content
-            .trim()
-            .trim_start_matches("```json")
-            .trim_start_matches("```")
-            .trim_end_matches("```")
-            .trim();
-        let parsed: serde_json::Value = serde_json::from_str(clean)
+        let raw = resp.message.content.trim();
+        let json_slice = extract_first_json_object(raw).unwrap_or(raw);
+        let parsed: serde_json::Value = serde_json::from_str(json_slice)
             .map_err(|e| VisionError::Model(format!("Unparseable grounding JSON: {e}")))?;
 
         let found = parsed
@@ -439,7 +457,8 @@ impl VisionManager {
         }
         let nx = parsed.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0);
         let ny = parsed.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0);
-        let pt = CoordinateMapper::normalized_to_physical(nx, ny)
+        // Grounding captures the primary display, so map `[0, 1]` against primary monitor metrics.
+        let pt = CoordinateMapper::primary_normalized_to_physical(nx, ny)
             .map_err(|e| VisionError::TargetNotFound(e.to_string()))?;
 
         Ok(GroundedTarget {
@@ -468,6 +487,8 @@ impl VisionManager {
         let act = action.to_ascii_lowercase();
         let text_owned = text.map(ToOwned::to_owned);
 
+        // Offload blocking Win32 `SendInput` calls from the async runtime and constrain
+        // the click within a tight 20x20 bounding box centered on the grounded pixel.
         tokio::task::spawn_blocking(move || {
             let bounds = son_windows::window::WindowBounds {
                 left: x - 10,
@@ -499,11 +520,44 @@ impl VisionManager {
         }))
     }
 
+    /// Translate virtual-desktop normalized `[0.0, 1.0]` coordinates into physical Win32 pixels.
     pub fn map_normalized_point(&self, nx: f64, ny: f64) -> Result<(i32, i32), String> {
         CoordinateMapper::normalized_to_physical(nx, ny)
             .map(|p| (p.x, p.y))
             .map_err(|e| e.to_string())
     }
+}
+
+// Extract the first balanced `{...}` object from LLM output while ignoring braces inside strings.
+fn extract_first_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (rel_idx, ch) in raw[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..=start + rel_idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
