@@ -1,0 +1,94 @@
+{
+  "schema_version": "1.0",
+  "worker_id": "ai_ml_worker",
+  "version": "1.0.0",
+  "display_name": "AI/ML Analytics & Evaluation Worker",
+  "description": "CPU-bounded reranking, vector similarity evaluation, retrieval metrics (MRR/nDCG), structured extraction, and tabular dataset profiling without duplicating Ollama model weights.",
+  "entrypoint": "worker.py",
+  "python_min_version": "3.12",
+  "python_max_version": "3.15",
+  "required_packages": [],
+  "optional_dependency_group": "ml",
+  "enabled_by_default": true,
+  "permissions": {
+    "allowed_roots": ["workspace", "data"],
+    "allowed_write_roots": [],
+    "allow_network": false,
+    "allow_subprocess": false,
+    "allow_arbitrary_code": false,
+    "required_models": [],
+    "allowed_file_formats": [".csv", ".json", ".txt", ".md"]
+  },
+  "limits": {
+    "max_input_bytes": 4194304,
+    "max_output_bytes": 4194304,
+    "memory_budget_mb": 768,
+    "cpu_percent_budget": 60,
+    "vram_budget_mb": 0,
+    "max_concurrency": 1,
+    "default_timeout_ms": 30000,
+    "idle_shutdown_secs": 120,
+    "max_restarts": 3
+  },
+  "operations": [
+    {
+      "name": "rerank_documents",
+      "description": "Hybrid BM25-TFIDF + MMR diversity reranking of candidate text snippets against a query.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["query", "documents"],
+      "parameters": {
+        "query": { "type": "string", "description": "Search query string." },
+        "documents": { "type": "array", "description": "List of candidate text passages or {id, text} objects." },
+        "top_k": { "type": "integer", "description": "Number of ranked results to return.", "default": 5 },
+        "diversity_lambda": { "type": "number", "description": "MMR relevance vs diversity trade-off in [0.0, 1.0].", "default": 0.7 }
+      }
+    },
+    {
+      "name": "score_embeddings",
+      "description": "Compute normalized cosine similarities between a query vector and candidate embedding vectors.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["query_vector", "candidate_vectors"],
+      "parameters": {
+        "query_vector": { "type": "array", "description": "1D query embedding float list." },
+        "candidate_vectors": { "type": "array", "description": "2D list of candidate embedding vectors." },
+        "top_k": { "type": "integer", "description": "Maximum ranked indices to return.", "default": 10 }
+      }
+    },
+    {
+      "name": "profile_tabular_dataset",
+      "description": "Profile a CSV or JSON array file: row/column counts, types, nulls, distinct values, min/max/mean/stddev.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".csv", ".json"],
+      "parameters": {
+        "path": { "type": "string", "description": "Path to .csv or .json dataset within allowed roots." },
+        "max_rows": { "type": "integer", "description": "Maximum rows sampled (1..20000).", "default": 5000 }
+      }
+    },
+    {
+      "name": "extract_structured_fields",
+      "description": "Deterministically extract key-value fields, numbers, dates, and URLs from unstructured text.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["text"],
+      "parameters": {
+        "text": { "type": "string", "description": "Input text to extract structured entities/fields from." },
+        "fields": { "type": "array", "description": "Optional list of field names to look for as key: value lines." }
+      }
+    },
+    {
+      "name": "evaluate_retrieval_metrics",
+      "description": "Compute Precision@K, Recall@K, MRR, and nDCG@K across retrieval benchmark queries.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["cases"],
+      "parameters": {
+        "cases": { "type": "array", "description": "List of {relevant_ids: [...], retrieved_ids: [...]} cases." },
+        "k": { "type": "integer", "description": "Cutoff K for @K metrics (1..100).", "default": 5 }
+      }
+    }
+  ]
+}

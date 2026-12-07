@@ -1,3 +1,14 @@
+//! Fail-closed E2B cloud microVM sandbox client (`E2BSandboxClient`).
+//!
+//! Role in SON: Executes untrusted AI-generated Python, JavaScript, or shell snippets
+//! inside ephemeral remote E2B microVMs (`son-ipc` `code_exec` and `son-tools`).
+//! Invariants:
+//! - `SandboxPolicy::allow_host_fallback` is permanently `false`; attempting to enable it
+//!   returns `SandboxPolicyError::HostFallbackForbidden`.
+//! - Missing `E2B_API_KEY`, network failures, or allocation errors fail closed immediately
+//!   without ever falling back to local host shell execution.
+//! - Allocated sandboxes are always issued a `DELETE /sandboxes/{id}` cleanup call after execution.
+
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -5,6 +16,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Policy validation errors raised before or during sandbox execution.
 #[derive(Debug, Error)]
 pub enum SandboxPolicyError {
     #[error(
@@ -22,6 +34,7 @@ pub enum SandboxPolicyError {
     InvalidTimeout(u64),
 }
 
+/// Hard limits and security invariants enforced on every `SandboxExecutionRequest`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     pub max_timeout_seconds: u64,
@@ -43,8 +56,6 @@ impl Default for SandboxPolicy {
                 "shell".to_string(),
                 "javascript".to_string(),
                 "js".to_string(),
-                "typescript".to_string(),
-                "ts".to_string(),
             ],
             max_code_size_bytes: 100_000,
         }
@@ -52,6 +63,7 @@ impl Default for SandboxPolicy {
 }
 
 impl SandboxPolicy {
+    /// Verifies that host fallback remains disabled.
     pub fn validate(&self) -> Result<(), SandboxPolicyError> {
         if self.allow_host_fallback {
             return Err(SandboxPolicyError::HostFallbackForbidden);
@@ -59,6 +71,7 @@ impl SandboxPolicy {
         Ok(())
     }
 
+    /// Validates language allowlist, non-empty bounded code size, and timeout bounds.
     pub fn validate_request(
         &self,
         req: &SandboxExecutionRequest,
@@ -81,6 +94,7 @@ impl SandboxPolicy {
     }
 }
 
+/// Input request payload for executing code inside an isolated E2B microVM.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxExecutionRequest {
     pub language: String,
@@ -89,6 +103,7 @@ pub struct SandboxExecutionRequest {
     pub session_id: String,
 }
 
+/// Captured stdout/stderr, exit code, and timing returned by `E2BSandboxClient::execute`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SandboxExecutionResult {
     pub success: bool,
@@ -156,6 +171,7 @@ impl E2BSandboxClient {
             }
         };
 
+        // Fail closed when no E2B API key is present; never fall back to local PowerShell/cmd.
         let Some(api_key) = self.api_key.as_deref() else {
             return SandboxExecutionResult {
                 success: false,
@@ -222,9 +238,15 @@ impl E2BSandboxClient {
             .and_then(|v| v.as_str())
             .map(ToOwned::to_owned);
 
+        // Wrap non-shell languages inside an explicit interpreter invocation with JSON-escaped code.
         let result = if let Some(ref sb_id) = sandbox_id {
             let cmd = if matches!(normalized_lang.as_str(), "bash" | "sh" | "shell") {
                 request.code.clone()
+            } else if matches!(normalized_lang.as_str(), "javascript" | "js") {
+                format!(
+                    "node -e {}",
+                    serde_json::to_string(&request.code).unwrap_or_default()
+                )
             } else {
                 format!(
                     "python3 -c {}",

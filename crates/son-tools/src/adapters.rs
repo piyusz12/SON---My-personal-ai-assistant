@@ -1,7 +1,19 @@
+//! Constrained CLI adapters for Docker, Git, and VS Code (`son-tools`).
+//!
+//! Role in SON: Invoked by built-in tool handlers in `son-core` to run specific allowlisted
+//! developer operations without exposing raw shells.
+//! Invariants:
+//! - Every command executes through `son_windows::ControlledShellRunner` (argument-array
+//!   invocation, no shell interpolation).
+//! - Container names are strictly validated by `validate_container_name` against shell
+//!   metacharacters and length bounds.
+//! - Workspace paths passed to `VscodeAdapter::open_workspace` are checked via `SafeFilesystem`.
+
 use son_windows::shell::{ControlledShellRunner, ShellError, ShellOutput};
 use std::path::Path;
 use thiserror::Error;
 
+/// Errors returned by `DockerAdapter`, `GitAdapter`, and `VscodeAdapter`.
 #[derive(Debug, Error)]
 pub enum AdapterError {
     #[error("Shell execution error: {0}")]
@@ -11,6 +23,7 @@ pub enum AdapterError {
     InvalidIdentifier(String),
 }
 
+/// Validates a Docker container name/ID against an explicit character allowlist to block flag/shell injection.
 fn validate_container_name(name: &str) -> Result<String, AdapterError> {
     let trimmed = name.trim();
     let valid = !trimmed.is_empty()
@@ -28,6 +41,7 @@ fn s(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_string()).collect()
 }
 
+/// Safe Docker CLI adapter routed exclusively through `ControlledShellRunner`.
 #[derive(Debug, Clone)]
 pub struct DockerAdapter;
 
@@ -98,6 +112,7 @@ impl DockerAdapter {
     }
 }
 
+/// Safe read-only Git CLI adapter (`status`, `log`, `diff`) via `ControlledShellRunner`.
 #[derive(Debug, Clone)]
 pub struct GitAdapter;
 
@@ -131,6 +146,7 @@ impl GitAdapter {
     }
 }
 
+/// Safe VS Code CLI adapter validating workspace paths through `SafeFilesystem`.
 #[derive(Debug, Clone)]
 pub struct VscodeAdapter;
 

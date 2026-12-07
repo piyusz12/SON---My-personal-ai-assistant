@@ -1,3 +1,19 @@
+//! Directed Acyclic Graph (DAG) validation, topological sorting, and step scheduling helpers.
+//!
+//! # Role in SON
+//! Guarantees that every `WorkflowPlan` forms a valid, acyclic dependency graph before execution,
+//! and determines at runtime which steps have all upstream dependencies `Succeeded` so the
+//! orchestrator can dispatch parallel batches safely.
+//!
+//! # Data Flow & Invariants
+//! - `validate_and_toposort` runs during `PlanValidator::validate` using Kahn's algorithm; any
+//!   cycle, self-dependency, duplicate ID, or dangling dependency is rejected deterministically.
+//! - `ready_steps` returns `Pending`/`Ready` steps whose declared `dependencies` are all
+//!   `StepStatus::Succeeded` (note: `Skipped` or `Failed` dependencies do NOT satisfy downstream
+//!   steps automatically).
+//! - `all_required_steps_verified` is the authoritative gate for transitioning a workflow to
+//!   `WorkflowState::Completed`.
+
 use crate::error::WorkflowError;
 use crate::model::{WorkflowStepRecord, WorkflowStepSpec};
 use crate::state::StepStatus;
@@ -12,6 +28,7 @@ pub fn validate_and_toposort(steps: &[WorkflowStepSpec]) -> Result<Vec<String>, 
         ));
     }
 
+    // First pass: enforce non-empty, unique step IDs and index their slice positions.
     let mut seen_ids = HashSet::new();
     let mut index_by_id = HashMap::new();
     for (idx, step) in steps.iter().enumerate() {
@@ -33,6 +50,7 @@ pub fn validate_and_toposort(steps: &[WorkflowStepSpec]) -> Result<Vec<String>, 
     let mut indegree = vec![0usize; n];
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
 
+    // Second pass: build adjacency list (dependency -> dependent) while deduplicating repeated edges.
     for (idx, step) in steps.iter().enumerate() {
         let mut unique_deps = HashSet::new();
         for dep in &step.dependencies {
@@ -74,6 +92,7 @@ pub fn validate_and_toposort(steps: &[WorkflowStepSpec]) -> Result<Vec<String>, 
         }
     }
 
+    // Any node with remaining positive indegree belongs to or is blocked by a cycle.
     if order.len() != n {
         let cyclic: Vec<&str> = steps
             .iter()

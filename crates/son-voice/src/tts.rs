@@ -1,11 +1,30 @@
+//! Offline Text-to-Speech engine using Piper ONNX with Windows SAPI fallback.
+//!
+//! Invokes `piper.exe` via piped stdin/stdout raw PCM when provisioned, or falls
+//! back to Windows `System.Speech.Synthesis.SpeechSynthesizer` (via windowless
+//! PowerShell) to generate PCM played through `cpal` WASAPI with barge-in support.
+
 use crate::audio::{encode_wav_pcm16_mono, play_pcm_i16_interruptible_on_device};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
+const SAPI_VOICE_CACHE_TTL: Duration = Duration::from_secs(60);
+type SapiVoiceCache = Mutex<Option<(Instant, Vec<String>)>>;
+static SAPI_VOICE_CACHE: LazyLock<SapiVoiceCache> = LazyLock::new(|| Mutex::new(None));
+
+// Suppress transient console window creation when invoking PowerShell for SAPI synthesis/discovery.
+#[cfg(windows)]
+const CREATE_NO_WINDOW_FLAG: u32 = 0x08000000;
+
+/// Errors returned by TTS text synthesis or WASAPI audio playback.
 #[derive(Debug, Error)]
 pub enum TtsError {
     #[error("No TTS voice installed for language '{0}': {1}")]
@@ -18,6 +37,7 @@ pub enum TtsError {
     PlaybackFailed(String),
 }
 
+/// Identifies which local TTS backend produced a synthesized audio buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TtsBackendUsed {
@@ -25,6 +45,7 @@ pub enum TtsBackendUsed {
     WindowsSapi,
 }
 
+/// In-memory mono 16-bit PCM audio produced by Piper ONNX or Windows SAPI.
 #[derive(Debug, Clone)]
 pub struct SynthesizedAudio {
     pub pcm_i16: Vec<i16>,
@@ -42,6 +63,7 @@ pub struct LocalTtsEngine {
 }
 
 impl LocalTtsEngine {
+    /// Locate `piper.exe` and `.onnx` voice weights from explicit paths or standard install locations.
     pub fn discover(
         configured_exe: Option<&Path>,
         configured_model: Option<&Path>,
@@ -64,6 +86,7 @@ impl LocalTtsEngine {
         }
     }
 
+    /// Synthesize sanitized `text` into mono PCM via Piper ONNX, falling back to Windows SAPI.
     pub fn synthesize(&self, text: &str) -> Result<SynthesizedAudio, TtsError> {
         let clean = sanitize_tts_text(text);
         if clean.is_empty() {
@@ -89,12 +112,14 @@ impl LocalTtsEngine {
         synthesize_with_windows_sapi_pcm(&clean)
     }
 
+    /// Synthesize `text` and wrap the resulting PCM in an in-memory RIFF/WAVE container.
     pub fn synthesize_wav_bytes(&self, text: &str) -> Result<(Vec<u8>, TtsBackendUsed), TtsError> {
         let synth = self.synthesize(text)?;
         let wav = encode_wav_pcm16_mono(&synth.pcm_i16, synth.sample_rate_hz);
         Ok((wav, synth.backend))
     }
 
+    /// Synthesize and play `text` on the default output device, stopping early if `cancel_flag` is set.
     pub fn speak_interruptible(
         &self,
         text: &str,
@@ -103,6 +128,7 @@ impl LocalTtsEngine {
         self.speak_interruptible_on_device(text, None, cancel_flag)
     }
 
+    /// Synthesize and play `text` on an optional named output device with barge-in cancellation.
     pub fn speak_interruptible_on_device(
         &self,
         text: &str,
@@ -123,6 +149,7 @@ impl LocalTtsEngine {
         Ok((synth.backend, cancelled))
     }
 
+    /// Validate that a matching voice exists for `language` (e.g., `hi-IN`) before synthesizing.
     pub fn synthesize_for_language(
         &self,
         text: &str,
@@ -154,30 +181,45 @@ impl LocalTtsEngine {
         self.synthesize(text)
     }
 
+    /// Enumerate installed Windows SAPI voice cultures and names (cached 60s TTL).
     pub fn list_sapi_voices() -> Vec<String> {
-        let out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices() | ForEach-Object { \"$($_.VoiceInfo.Culture.Name)|$($_.VoiceInfo.Name)\" }; $s.Dispose()",
-            ])
-            .output();
+        if let Ok(guard) = SAPI_VOICE_CACHE.lock() {
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < SAPI_VOICE_CACHE_TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Add-Type -AssemblyName System.Speech; $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.GetInstalledVoices() | ForEach-Object { \"$($_.VoiceInfo.Culture.Name)|$($_.VoiceInfo.Name)\" }; $s.Dispose()",
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW_FLAG);
+        let out = cmd.output();
         let Ok(o) = out else {
             return Vec::new();
         };
         if !o.status.success() {
             return Vec::new();
         }
-        String::from_utf8_lossy(&o.stdout)
+        let voices: Vec<String> = String::from_utf8_lossy(&o.stdout)
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .map(ToOwned::to_owned)
-            .collect()
+            .collect();
+        if let Ok(mut guard) = SAPI_VOICE_CACHE.lock() {
+            *guard = Some((Instant::now(), voices.clone()));
+        }
+        voices
     }
 }
 
+// Strip control characters and bound utterance length before passing text to external TTS tools.
 fn sanitize_tts_text(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control() || *c == ' ')
@@ -251,6 +293,7 @@ fn parse_pcm16_wav(bytes: &[u8]) -> Result<(Vec<i16>, u32), TtsError> {
         return Err(TtsError::SynthesisFailed("Invalid WAV header".to_string()));
     }
     let sr = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]).max(8000);
+    // SAPI may write metadata subchunks (e.g., `LIST`) before `data`, so scan chunks rather than assuming offset 44.
     // Scan subchunks for `data`
     let mut pos = 12usize;
     while pos + 8 <= bytes.len() {
@@ -310,4 +353,23 @@ fn find_default_piper_model() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LocalTtsEngine;
+    use std::time::Instant;
+
+    #[test]
+    fn sapi_voice_listing_uses_cache_after_first_call() {
+        let _warm = LocalTtsEngine::list_sapi_voices();
+        let t0 = Instant::now();
+        let cached = LocalTtsEngine::list_sapi_voices();
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            elapsed_ms < 5.0,
+            "Cached SAPI voice enumeration should return instantaneously (<5ms), took {elapsed_ms:.2}ms"
+        );
+        let _ = cached;
+    }
 }

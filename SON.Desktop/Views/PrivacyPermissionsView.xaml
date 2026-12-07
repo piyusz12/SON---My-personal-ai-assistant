@@ -1,0 +1,55 @@
+<UserControl x:Class="SON.Desktop.Views.PrivacyPermissionsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="24,18,24,24" MaxWidth="920">
+            <Border Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="Privacy, Data Boundaries &amp; Modes" Style="{DynamicResource PageTitleTextStyle}" />
+                    <TextBlock Text="Control whether your assistant operates strictly offline (local_only) or with cloud consent, what data may cross the network, and export non-secret backups."
+                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                </StackPanel>
+            </Border>
+
+            <Border Style="{DynamicResource SectionCard}" Padding="20,18" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="INTELLIGENCE &amp; AGENT DEFAULTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Operating Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding OperatingModes}" SelectedItem="{Binding SelectedOperatingMode, Mode=TwoWay}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Default Agent Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                            <ComboBox ItemsSource="{Binding AgentModes}" SelectedItem="{Binding SelectedDefaultAgentMode, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Text="MEMORY &amp; CLOUD DATA CONSENT" Style="{DynamicResource SectionCaptionStyle}" Margin="0,6,0,8" />
+                    <CheckBox Content="Enable persistent personal memory for this profile" IsChecked="{Binding MemoryEnabled}" Margin="0,0,0,8" />
+                    <CheckBox Content="Allow sending conversation prompts to configured cloud AI providers" IsChecked="{Binding AllowCloudConversations}" Margin="0,0,0,8" />
+                    <CheckBox Content="Allow sending file attachments to cloud AI providers" IsChecked="{Binding AllowCloudFiles}" Margin="0,0,0,8" />
+                    <CheckBox Content="Allow sending images to cloud AI providers" IsChecked="{Binding AllowCloudImages}" Margin="0,0,0,8" />
+                    <CheckBox Content="Allow sending personal memory facts to cloud AI providers" IsChecked="{Binding AllowCloudMemory}" Margin="0,0,0,8" />
+                    <CheckBox Content="Redact API keys, emails &amp; PII tokens automatically before cloud transmission" IsChecked="{Binding RedactSensitiveContext}" Margin="0,0,0,8" />
+                    <CheckBox Content="Show explicit confirmation preview before every cloud request" IsChecked="{Binding ConfirmBeforeCloud}" Margin="0,0,0,14" />
+
+                    <WrapPanel>
+                        <Button Content="Save Privacy Policy" Command="{Binding SavePrivacySettingsCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,10,0" />
+                        <Button Content="Export Non-Secret Profile JSON" Command="{Binding ExportNonSecretProfileCommand}" Style="{DynamicResource SecondaryButton}" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{Binding StatusMessage}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" />
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

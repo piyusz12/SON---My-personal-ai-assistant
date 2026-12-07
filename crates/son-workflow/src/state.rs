@@ -1,3 +1,16 @@
+//! Authoritative finite state machines for durable workflows (`WorkflowState`) and steps (`StepStatus`).
+//!
+//! # Role in SON
+//! Enforces legal lifecycle transitions in both memory and SQLite transactions (`WorkflowStore`),
+//! preventing invalid jumps (e.g., `Draft -> Completed`, or mutating terminal `Completed`/`Cancelled`
+//! workflows).
+//!
+//! # Concurrency & Persistence Invariants
+//! - `WorkflowState::Completed` and `WorkflowState::Cancelled` are absorbing terminal states.
+//! - `StepStatus::Succeeded`, `Skipped`, and `Cancelled` are absorbing terminal step states.
+//! - Every `WorkflowStore::transition_workflow` and `update_step_status` call validates against
+//!   these transition matrices inside the SQLite write transaction before committing.
+
 use crate::error::WorkflowError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -52,15 +65,18 @@ impl WorkflowState {
         }
     }
 
+    /// Return `true` if no further execution or recovery transitions are permitted.
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
     }
 
+    /// Return `true` if this state should be inspected by startup crash recovery.
     pub fn is_incomplete_on_startup(self) -> bool {
         !self.is_terminal()
     }
 
     /// Central authoritative workflow transition matrix.
+    /// Check whether `self -> next` is permitted by the step-level state machine.
     pub fn can_transition_to(self, next: Self) -> bool {
         if self == next {
             // Self-transition is only permitted on RecoveryRequired re-evaluation or Planning revision.
@@ -220,6 +236,7 @@ impl StepStatus {
         matches!(self, Self::Succeeded | Self::Skipped | Self::Cancelled)
     }
 
+    /// Check whether `self -> next` is permitted by the step-level state machine.
     pub fn can_transition_to(self, next: Self) -> bool {
         if self == next {
             return true;
@@ -295,6 +312,7 @@ impl StepStatus {
         }
     }
 
+    /// Validate and apply a step-level status transition, returning `InvalidStepTransition` on error.
     pub fn transition(self, step_id: &str, next: Self) -> Result<Self, WorkflowError> {
         if self.can_transition_to(next) {
             Ok(next)

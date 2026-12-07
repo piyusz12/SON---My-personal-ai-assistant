@@ -1,8 +1,0 @@
-# SON V3 — Python Dependencies Retired
-# ============================================================
-# All SON V3 backend, security, OS automation, MCP, memory,
-# vision orchestration, voice WASAPI/VAD, IPC Named Pipe, WebSocket,
-# and CLI components now execute natively via Rust (apps/son-backend).
-#
-# Normal desktop startup (SON.Desktop.exe -> son-backend.exe)
-# requires ZERO Python packages or virtual environments.

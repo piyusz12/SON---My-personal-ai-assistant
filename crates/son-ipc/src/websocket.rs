@@ -1,8 +1,18 @@
+//! Local WebSocket IPC gateway for streaming `EventBus` events and handling RPC envelopes.
+//!
+//! Role in SON: Bridges companion UI / external local WebSocket clients to `ProtocolDispatcher`
+//! and `EventBus` broadcasts.
+//! Invariants:
+//! - Bounded to `MAX_CONCURRENT_WS_CLIENTS` (32) and `MAX_WS_PAYLOAD_BYTES` (10 MiB).
+//! - If `SON_IPC_TOKEN` is set, outbound `EventBus` pushes and non-`handshake`/`ping` actions
+//!   are suppressed until the client authenticates via `handshake`.
+
 use crate::dispatcher::ProtocolDispatcher;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use son_core::{IpcMessageEnvelope, IpcResponseEnvelope};
 use son_runtime::EventBus;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -12,6 +22,20 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_CONCURRENT_WS_CLIENTS: usize = 32;
 const MAX_WS_PAYLOAD_BYTES: usize = 10 * 1024 * 1024;
+static ACTIVE_WS_CONNECTIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns the current number of active WebSocket IPC client connections.
+pub fn active_ws_connections() -> usize {
+    ACTIVE_WS_CONNECTIONS.load(Ordering::Relaxed)
+}
+
+/// RAII guard that decrements `ACTIVE_WS_CONNECTIONS` when a WebSocket task ends.
+struct WsConnGuard;
+impl Drop for WsConnGuard {
+    fn drop(&mut self) {
+        ACTIVE_WS_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Local WebSocket gateway (`ws://127.0.0.1:8765`) streaming `EventBus` updates
 /// and serving JSON envelopes to companion / future mobile clients.
@@ -44,6 +68,8 @@ pub async fn serve_websocket(
                     .unwrap_or(false);
                 tokio::spawn(async move {
                     let _permit = permit;
+                    ACTIVE_WS_CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+                    let _conn_guard = WsConnGuard;
                     let Ok(ws_stream) = accept_async(stream).await else {
                         return;
                     };
@@ -52,6 +78,8 @@ pub async fn serve_websocket(
                     loop {
                         tokio::select! {
                             _ = tok.cancelled() => break,
+                            // Guard `rx.recv()` with `if authenticated` so unauthenticated sockets
+                            // cannot observe internal EventBus telemetry or workflow broadcasts.
                             Ok(evt) = rx.recv(), if authenticated => {
                                 if let Ok(txt) = serde_json::to_string(&evt) {
                                     if write.send(Message::Text(txt.into())).await.is_err() {
@@ -62,14 +90,16 @@ pub async fn serve_websocket(
                             msg_opt = read.next() => {
                                 match msg_opt {
                                     Some(Ok(Message::Text(txt))) => {
+                                        // Reject oversized text frames before parsing JSON.
                                         if txt.len() > MAX_WS_PAYLOAD_BYTES {
                                             break;
                                         }
                                         if let Ok(env) = serde_json::from_str::<IpcMessageEnvelope>(&txt) {
+                                            // Enforce handshake gate before dispatching privileged actions.
                                             if !authenticated && env.action != "handshake" && env.action != "ping" {
                                                 let mut denied = IpcResponseEnvelope::ok(
-                                                    &env.action,
                                                     &env.request_id,
+                                                    &env.action,
                                                     json!({
                                                         "status": "UNAUTHORIZED",
                                                         "message": "Authenticate via handshake before sending actions."

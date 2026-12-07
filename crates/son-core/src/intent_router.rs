@@ -1,5 +1,20 @@
+//! Deterministic sub-millisecond intent classifier for fast-path routing and tool gating.
+//!
+//! Role in SON architecture:
+//! - First stage inside `SonOrchestrator::process_request`: inspects the raw user message
+//!   to decide between zero-LLM `Command` execution, tool-enabled `Complex` ReAct reasoning,
+//!   or pure conversational `Chat`.
+//! - Avoids spinning up an 8B local LLM for deterministic desktop commands (`system info`,
+//!   `list open windows`, `git status`, `docker ps`, simple `open <app>`).
+//!
+//! Crucial invariants:
+//! - The `open <app>` / `launch <app>` fast-path strictly rejects URLs, file paths, or
+//!   multi-clause requests (> 3 words) so complex tasks like "open youtube and search..."
+//!   fall through to `Complex` with full LLM + browser/tool planning.
+
 use serde::{Deserialize, Serialize};
 
+/// Coarse routing category deciding fast-path execution vs. LLM ReAct loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IntentType {
@@ -8,6 +23,7 @@ pub enum IntentType {
     Complex,
 }
 
+/// Result of `IntentRouter::classify`, including optional fast-path tool binding and capability flags.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntentClassification {
     pub intent: IntentType,
@@ -26,10 +42,12 @@ pub struct IntentClassification {
 pub struct IntentRouter;
 
 impl IntentRouter {
+    /// Classify `input` deterministically into `Command`, `Complex`, or `Chat`.
     pub fn classify(input: &str) -> IntentClassification {
         let trimmed = input.trim();
         let lower = trimmed.to_ascii_lowercase();
 
+        // Fast-path deterministic tool matches (0 LLM latency).
         if lower == "list open windows" || lower == "list windows" || lower == "show open windows" {
             return IntentClassification {
                 intent: IntentType::Command,
@@ -114,6 +132,7 @@ impl IntentRouter {
             }
         }
 
+        // Keyword scan: enable tools + semantic memory whenever the request implies OS, file, web, or memory ops.
         let complex_markers = [
             "excel",
             "xlsx",
@@ -125,8 +144,20 @@ impl IntentRouter {
             "folder",
             "zip",
             "search",
+            "serch",
             "web",
+            "website",
+            "url",
+            "http",
             "browser",
+            "youtube",
+            "google",
+            "browse",
+            "open ",
+            "launch ",
+            "play ",
+            "weather",
+            "news",
             "docker",
             "git",
             "vscode",
@@ -144,6 +175,25 @@ impl IntentRouter {
             "maximize",
             "snap",
             "close",
+            "terminal",
+            "powershell",
+            "cpu",
+            "ram",
+            "gpu",
+            "battery",
+            "volume",
+            "mute",
+            "clipboard",
+            "read ",
+            "write ",
+            "create ",
+            "delete ",
+            "find ",
+            "list ",
+            "run ",
+            "check ",
+            "click ",
+            "type ",
         ];
         if complex_markers.iter().any(|k| lower.contains(k)) {
             return IntentClassification {
@@ -157,6 +207,7 @@ impl IntentRouter {
             };
         }
 
+        // Default conversational path: skip tools, but still fetch memory on recall-style prompts.
         IntentClassification {
             intent: IntentType::Chat,
             confidence: 0.8,
@@ -168,5 +219,19 @@ impl IntentRouter {
             needs_tools: false,
             reason: "Conversational request".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enables_tools_for_natural_web_and_youtube_queries_with_typos() {
+        let cls =
+            IntentRouter::classify("can you open youtube and serch on it dhruv rathee videos");
+        assert_eq!(cls.intent, IntentType::Complex);
+        assert!(cls.needs_tools);
+        assert!(cls.needs_memory);
     }
 }

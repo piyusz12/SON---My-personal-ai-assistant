@@ -2,6 +2,23 @@
 //!
 //! Diagnostic logs (`logs/son.log`) are strictly separate from the security
 //! audit trail (`logs/security_audit.jsonl`, owned by `son-security`).
+//!
+//! Role in SON architecture:
+//! - Initializes the global `tracing` subscriber writing to stderr (compact or JSON)
+//!   and a daily-rotating non-blocking JSON log file under `logs/`.
+//! - Exposes `PerformanceMetrics` for bounded rolling operation latency percentiles
+//!   and re-exports `DiagnosticBuffer` / `scrub_sensitive_text` from `diagnostics`.
+//!
+//! Crucial invariants:
+//! - `TelemetryGuard` holds the `WorkerGuard` for the background file writer thread;
+//!   dropping it prematurely stops flushing buffered log lines.
+//! - `init_logging` uses `try_init()` so repeated calls in tests remain idempotent.
+
+pub mod diagnostics;
+pub use diagnostics::{
+    scrub_sensitive_text, DiagnosticBuffer, DiagnosticCategory, DiagnosticRecord,
+    DiagnosticSeverity, DiagnosticsSnapshot, OperationErrorClass,
+};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -88,6 +105,7 @@ impl PerformanceMetrics {
     }
 
     /// Record a duration in milliseconds for `operation`.
+    // Cap rolling sample window at MAX_SAMPLES to keep memory O(1) across long daemon runs.
     pub fn record(&self, operation: impl Into<String>, duration_ms: f64) {
         let mut guard = self.samples.lock();
         let queue = guard.entry(operation.into()).or_default();
@@ -121,6 +139,7 @@ impl PerformanceMetrics {
         let len = sorted.len();
         let sum: f64 = sorted.iter().sum();
 
+        // Map percentile in [0, 1] to a valid sorted index without underflow/overflow.
         let idx = |pct: f64| -> usize {
             let raw = (len as f64 * pct).floor() as usize;
             raw.min(len.saturating_sub(1))

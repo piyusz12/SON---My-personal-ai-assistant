@@ -1,3 +1,12 @@
+//! Local HTTP/JSON IPC endpoint powered by `axum`.
+//!
+//! Role in SON: Exposes `GET /health` (unauthenticated health snapshot from `HealthMonitor`)
+//! and `POST /ipc` (authenticated JSON `IpcMessageEnvelope` dispatch via `ProtocolDispatcher`).
+//! Invariants:
+//! - Request bodies are capped at `MAX_HTTP_IPC_BYTES` (10 MiB).
+//! - `POST /ipc` checks `SON_IPC_TOKEN` on every request via `Authorization: Bearer`,
+//!   `X-Son-Token`, or payload `auth_token`.
+
 use crate::dispatcher::ProtocolDispatcher;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_HTTP_IPC_BYTES: usize = 10 * 1024 * 1024;
 
+/// Shared Axum handler state holding the IPC dispatcher and runtime health monitor.
 #[derive(Clone)]
 struct ApiState {
     dispatcher: Arc<ProtocolDispatcher>,
@@ -55,10 +65,12 @@ pub async fn serve_http_listener(
         .await
 }
 
+/// `GET /health` — returns the latest component health snapshot without requiring IPC auth.
 async fn health_handler(State(state): State<ApiState>) -> Json<Value> {
     Json(json!(state.health.snapshot()))
 }
 
+/// Extracts the IPC auth token from `Authorization: Bearer ...`, `x-son-token`, or JSON `payload.auth_token`.
 fn extract_http_token<'a>(headers: &'a HeaderMap, env: &'a IpcMessageEnvelope) -> Option<&'a str> {
     if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
         if let Some(bearer) = auth
@@ -77,15 +89,17 @@ fn extract_http_token<'a>(headers: &'a HeaderMap, env: &'a IpcMessageEnvelope) -
         .and_then(|v| v.as_str())
 }
 
+/// `POST /ipc` — verifies `SON_IPC_TOKEN` (if configured) and dispatches the envelope.
 async fn ipc_handler(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(env): Json<IpcMessageEnvelope>,
 ) -> (StatusCode, Json<Value>) {
+    // Constant-time token check happens per request since HTTP is stateless.
     if !ProtocolDispatcher::verify_ipc_token(extract_http_token(&headers, &env)) {
         let mut resp = IpcResponseEnvelope::ok(
-            &env.action,
             &env.request_id,
+            &env.action,
             json!({
                 "status": "UNAUTHORIZED",
                 "message": "Invalid or missing SON IPC token."

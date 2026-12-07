@@ -1,0 +1,44 @@
+[project]
+name = "son-python-workers"
+version = "4.7.0"
+description = "Isolated Python AI/ML and Document worker runtime for SON V4.7"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = { text = "MIT" }
+# Base SDK (`workers/common`) uses Python Standard Library only so protocol, logging,
+# security guards, and minimal workers start cleanly with zero mandatory third-party deps.
+dependencies = []
+
+[project.optional-dependencies]
+# Document extraction extras (isolated cleanly from ML packages).
+doc = [
+    "pypdf>=5.0.0,<6.0.0",
+    "python-docx>=1.1.2,<2.0.0",
+    "openpyxl>=3.1.5,<4.0.0",
+]
+# AI/ML evaluation, reranking, and tabular analytics extras (CPU-friendly, zero Ollama duplication).
+ml = [
+    "numpy>=2.1.0,<3.0.0",
+    "scikit-learn>=1.5.0,<2.0.0",
+]
+# Developer quality & test extras (ruff + pytest + jsonschema).
+dev = [
+    "pytest>=8.3.0,<10.0.0",
+    "ruff>=0.8.0,<1.0.0",
+    "jsonschema>=4.23.0,<5.0.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+ignore = [
+    "S101", # assert used intentionally in pytest files
+    "S314", # ElementTree used strictly on ZIP-bomb & size-validated OOXML archives
+]
+
+[tool.pytest.ini_options]
+testpaths = ["workers"]
+python_files = ["test_*.py"]

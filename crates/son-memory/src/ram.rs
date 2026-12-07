@@ -1,3 +1,12 @@
+//! L1 RAM working memory and JSONL conversation turn journal (`WorkingMemory`).
+//!
+//! Role in SON: Holds the active sliding window of recent `ConversationTurn` entries
+//! plus ephemeral `working_context` key-value state for `MemoryManager`, backed on disk by
+//! `memory/history.jsonl`.
+//! Invariants:
+//! - In-memory `history` is bounded to `max_turns` (evicting oldest turns from the front).
+//! - On startup, `load_history` replays only the last `max_turns` valid lines from disk.
+
 use chrono::Local;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -7,6 +16,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
+/// Single user/assistant/system turn persisted in `history.jsonl` and L1 RAM.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConversationTurn {
     pub role: String,
@@ -41,6 +51,7 @@ impl WorkingMemory {
         mem
     }
 
+    /// Hydrates the bounded in-memory ring buffer from `memory/history.jsonl` on startup.
     fn load_history(&self) {
         let Ok(file) = File::open(&self.history_file) else {
             return;
@@ -62,6 +73,7 @@ impl WorkingMemory {
         *self.history.write() = recent;
     }
 
+    /// Appends a turn to the bounded RAM deque (under write lock) and then to `history.jsonl`.
     pub fn add_turn(&self, role: &str, content: &str, metadata: HashMap<String, Value>) {
         let turn = ConversationTurn {
             role: role.to_string(),
@@ -69,6 +81,7 @@ impl WorkingMemory {
             timestamp: Local::now().to_rfc3339(),
             metadata,
         };
+        // Release the RwLock guard before performing synchronous file I/O.
         {
             let mut guard = self.history.write();
             if guard.len() >= self.max_turns {
@@ -87,6 +100,7 @@ impl WorkingMemory {
         }
     }
 
+    /// Returns up to `limit` most recent conversation turns in chronological order.
     pub fn recent_turns(&self, limit: usize) -> Vec<ConversationTurn> {
         let guard = self.history.read();
         let take_n = limit.min(guard.len());

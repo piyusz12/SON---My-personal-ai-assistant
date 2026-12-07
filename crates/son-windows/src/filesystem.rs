@@ -1,3 +1,10 @@
+//! Hardened filesystem sandbox, archive manager, and pure-Rust OpenXML generator.
+//!
+//! Enforces canonicalized path jail validation (`SafeFilesystem::validate_path`),
+//! blocking drive roots, Windows/Unix system directories, relative traversal,
+//! and sensitive credential markers; prevents Zip-Slip during ZIP extraction;
+//! and writes minimal `.docx`, `.xlsx`, and `.pptx` OpenXML packages natively.
+
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -7,6 +14,7 @@ use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
 use zip::ZipArchive;
 
+/// Errors returned by path security validation, filesystem I/O, or ZIP operations.
 #[derive(Debug, Error)]
 pub enum FsError {
     #[error("Security Error: {0}")]
@@ -22,6 +30,7 @@ pub enum FsError {
     Zip(#[from] zip::result::ZipError),
 }
 
+/// Directory entry metadata returned by `SafeFilesystem::list_directory`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileEntry {
     pub name: String,
@@ -30,6 +39,7 @@ pub struct FileEntry {
     pub size_bytes: u64,
 }
 
+/// Supported OpenXML Office document formats generated natively by `SafeFilesystem`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OfficeDocFormat {
     Docx,
@@ -85,6 +95,7 @@ impl SafeFilesystem {
 
         let resolved = resolve_existing_or_parent(input_path)?;
         let lossy = resolved.to_string_lossy().to_ascii_lowercase();
+        // Strip Windows `\\?\` extended-path prefix emitted by `fs::canonicalize` before prefix checks.
         let clean = lossy.strip_prefix(r"\\?\").unwrap_or(&lossy).to_string();
 
         // Block drive roots (e.g., C:\ or D:\)
@@ -114,6 +125,7 @@ impl SafeFilesystem {
             )));
         }
 
+        // Block credential files/directories (`.env`, SSH keys, AWS creds) across all operations.
         for marker in Self::SENSITIVE_MARKERS {
             if clean.contains(marker) {
                 return Err(FsError::SecurityBlocked(format!(
@@ -125,6 +137,7 @@ impl SafeFilesystem {
         Ok(resolved)
     }
 
+    /// List directory entries sorted directories-first, capped at `max_entries`.
     pub fn list_directory(path: &str, max_entries: usize) -> Result<Vec<FileEntry>, FsError> {
         let resolved = Self::validate_path(path, false)?;
         if !resolved.is_dir() {
@@ -148,6 +161,7 @@ impl SafeFilesystem {
         Ok(out)
     }
 
+    /// Read a UTF-8/lossy text file safely, truncating files larger than 2 MiB.
     pub fn read_text_file(path: &str) -> Result<String, FsError> {
         let resolved = Self::validate_path(path, false)?;
         if !resolved.is_file() {
@@ -168,6 +182,7 @@ impl SafeFilesystem {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
+    /// Validate destination path, create missing parent directories, and write UTF-8 text.
     pub fn write_text_file(path: &str, content: &str) -> Result<PathBuf, FsError> {
         let resolved = Self::validate_path(path, false)?;
         if let Some(parent) = resolved.parent() {
@@ -179,12 +194,14 @@ impl SafeFilesystem {
         Ok(resolved)
     }
 
+    /// Validate target path and create the directory (including missing parents).
     pub fn create_directory(path: &str) -> Result<PathBuf, FsError> {
         let resolved = Self::validate_path(path, false)?;
         fs::create_dir_all(&resolved)?;
         Ok(resolved)
     }
 
+    /// Safely delete a validated file or directory (with extra root-protection checks).
     pub fn delete_path(path: &str) -> Result<(), FsError> {
         let resolved = Self::validate_path(path, true)?;
         if !resolved.exists() {
@@ -198,6 +215,7 @@ impl SafeFilesystem {
         Ok(())
     }
 
+    /// Validate both source and destination paths and copy a file or directory recursively.
     pub fn copy_path(src: &str, dst: &str) -> Result<PathBuf, FsError> {
         let src_p = Self::validate_path(src, false)?;
         let dst_p = Self::validate_path(dst, false)?;
@@ -215,6 +233,7 @@ impl SafeFilesystem {
         Ok(dst_p)
     }
 
+    /// Validate both endpoints and move/rename a file or directory (cross-volume fallback via copy+delete).
     pub fn move_path(src: &str, dst: &str) -> Result<PathBuf, FsError> {
         let src_p = Self::validate_path(src, true)?;
         let dst_p = Self::validate_path(dst, false)?;
@@ -231,6 +250,7 @@ impl SafeFilesystem {
         Ok(dst_p)
     }
 
+    /// Search a validated directory tree (max depth 6, no symlink following) for filenames matching `pattern`.
     pub fn search_files(
         directory: &str,
         pattern: &str,
@@ -259,6 +279,7 @@ impl SafeFilesystem {
         Ok(results)
     }
 
+    /// Compress a validated directory tree (without following symlinks) into a ZIP archive.
     pub fn compress_folder(folder_path: &str, zip_path: &str) -> Result<PathBuf, FsError> {
         let src = Self::validate_path(folder_path, false)?;
         let dst = Self::validate_path(zip_path, false)?;
@@ -314,6 +335,7 @@ impl SafeFilesystem {
                 .name()
                 .map(|s| s.into_owned())
                 .unwrap_or_else(|_| format!("index_{i}"));
+            // Double-check Zip-Slip containment via `enclosed_name()` and canonical prefix match.
             let enclosed = item.enclosed_name().ok_or_else(|| {
                 FsError::SecurityBlocked(format!(
                     "Zip-Slip traversal blocked for archive entry '{entry_name}'"
@@ -366,6 +388,8 @@ impl SafeFilesystem {
     }
 }
 
+// Canonicalize either the path itself or its deepest existing ancestor so symlink/junction
+// redirects in parent directories are resolved before jail prefix checks run.
 fn resolve_existing_or_parent(input: &Path) -> Result<PathBuf, FsError> {
     if input.exists() {
         return Ok(fs::canonicalize(input)?);

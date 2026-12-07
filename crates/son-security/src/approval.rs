@@ -1,3 +1,16 @@
+//! Single-use HMAC-SHA256 human approval tickets for high-risk SON operations.
+//!
+//! Role in SON: Called by `SecurityPolicyEngine` to issue `appr_*` tickets when a
+//! `RiskTier::High` tool is requested, by `son-ipc` (`approval_resolve`, `approvals_list`)
+//! for human resolution, and by `ActionExecutor` / `SecurityPolicyEngine` for atomic
+//! single-use consumption (`verify_and_consume`).
+//! Invariants:
+//! - Signing uses an ephemeral 256-bit OS CSPRNG key generated per process (`ApprovalManager::new`),
+//!   so restarts fail closed on prior in-memory tickets.
+//! - Each ticket is cryptographically bound to `(approval_id, tool_name, args_hash, user_id, session_id)`
+//!   and verified in constant time via `subtle::ConstantTimeEq`.
+//! - `DashMap::get_mut` shard locking ensures only one concurrent caller can consume a ticket.
+
 use crate::audit::{
     canonical_args_hash, hex_lower, redact_secrets, AuditEventInput, SecurityAuditLogger,
 };
@@ -22,6 +35,7 @@ fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Lifecycle states of an `ApprovalRequest` ticket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ApprovalStatus {
@@ -36,6 +50,7 @@ pub enum ApprovalStatus {
     Failed,
 }
 
+/// Cryptographically bound approval ticket stored in `ApprovalManager`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRequest {
     pub request_id: String,
@@ -59,6 +74,7 @@ impl ApprovalRequest {
         now_secs() > self.expires_at
     }
 
+    /// Formats a redacted, signature-free JSON view safe to display in the desktop approval UI.
     pub fn to_public_json(&self) -> Value {
         serde_json::json!({
             "request_id": self.request_id,
@@ -113,6 +129,7 @@ impl ApprovalManager {
         }
     }
 
+    /// Computes the HMAC-SHA256 hex signature binding ticket metadata and canonical argument hash.
     fn sign_binding(
         &self,
         approval_id: &str,
@@ -194,12 +211,14 @@ impl ApprovalManager {
         identity: &IdentityManager,
         audit: Option<&SecurityAuditLogger>,
     ) -> Result<ApprovalStatus, String> {
+        // Verify human approver privilege before mutating ticket state.
         if !identity.can_user_approve(actor, audit) {
             return Err(format!(
                 "User '{actor}' is not authorized to grant approvals."
             ));
         }
 
+        // Hold the DashMap shard lock across all state checks so concurrent consumers cannot race.
         let mut entry = self
             .requests
             .get_mut(approval_id)
@@ -249,6 +268,7 @@ impl ApprovalManager {
 
     /// Cancel a pending approval ticket.
     pub fn cancel_request(&self, approval_id: &str, actor: &str) -> Result<(), String> {
+        // Hold the DashMap shard lock across all state checks so concurrent consumers cannot race.
         let mut entry = self
             .requests
             .get_mut(approval_id)
@@ -273,6 +293,7 @@ impl ApprovalManager {
         user_id: Option<&str>,
         audit: Option<&SecurityAuditLogger>,
     ) -> Result<(), String> {
+        // Hold the DashMap shard lock across all state checks so concurrent consumers cannot race.
         let mut entry = self
             .requests
             .get_mut(approval_id)
@@ -325,6 +346,7 @@ impl ApprovalManager {
             }
         }
 
+        // Verify canonical argument digest to prevent post-approval parameter substitution.
         let actual_hash = canonical_args_hash(arguments);
         if actual_hash != entry.args_hash {
             return Err("Arguments have been modified since approval was granted.".to_string());

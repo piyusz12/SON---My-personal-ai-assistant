@@ -1,4 +1,9 @@
 // SON.Desktop/Models/IpcMessages.cs — Strongly-typed IPC DTOs matching IPC_PROTOCOL.md
+//
+// Architectural role in SON.Desktop:
+//   - Defines the wire request/response envelopes (`IpcMessageEnvelope`, `IpcResponseEnvelope`) and core
+//     payload/result DTOs shared across NamedPipeIpcClient and all ViewModels (handshake, chat, hardware telemetry,
+//     security/approvals, memory facts, runtime resource governor, model list, and voice/STT capabilities).
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
@@ -6,6 +11,7 @@ using System.Text.Json.Serialization;
 
 namespace SON.Desktop.Models
 {
+    /// <summary>Standard IPC request envelope serialized inside each length-prefixed Named Pipe frame.</summary>
     public class IpcMessageEnvelope
     {
         [JsonPropertyName("protocol_version")]
@@ -31,8 +37,12 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("error")]
         public string? Error { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
     }
 
+    /// <summary>Standard IPC response envelope with a deferred <see cref="JsonElement"/> payload.</summary>
     public class IpcResponseEnvelope
     {
         [JsonPropertyName("protocol_version")]
@@ -58,8 +68,12 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("error")]
         public string? Error { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
     }
 
+    /// <summary>Authentication and client capability handshake request payload.</summary>
     public class HandshakePayload
     {
         [JsonPropertyName("client_version")]
@@ -75,16 +89,17 @@ namespace SON.Desktop.Models
         public string? AuthToken { get; set; }
     }
 
+    /// <summary>Session metadata and active model returned after a successful backend handshake.</summary>
     public class HandshakeResult
     {
         [JsonPropertyName("status")]
         public string Status { get; set; } = string.Empty;
 
         [JsonPropertyName("user_id")]
-        public string UserId { get; set; } = string.Empty;
+        public string? UserId { get; set; } = string.Empty;
 
         [JsonPropertyName("session_id")]
-        public string SessionId { get; set; } = string.Empty;
+        public string? SessionId { get; set; } = string.Empty;
 
         [JsonPropertyName("server_version")]
         public string ServerVersion { get; set; } = string.Empty;
@@ -92,10 +107,32 @@ namespace SON.Desktop.Models
         [JsonPropertyName("active_model")]
         public string ActiveModel { get; set; } = string.Empty;
 
+        [JsonPropertyName("active_profile_id")]
+        public string ActiveProfileId { get; set; } = "prof_default";
+
+        [JsonPropertyName("assistant_name")]
+        public string AssistantName { get; set; } = "SON";
+
+        [JsonPropertyName("owner_display_name")]
+        public string OwnerDisplayName { get; set; } = "Owner";
+
+        [JsonPropertyName("operating_mode")]
+        public string OperatingMode { get; set; } = "local_only";
+
+        [JsonPropertyName("default_agent_mode")]
+        public string DefaultAgentMode { get; set; } = "ask";
+
+        [JsonPropertyName("onboarding_completed")]
+        public bool OnboardingCompleted { get; set; }
+
+        [JsonPropertyName("error")]
+        public string? Error { get; set; }
+
         [JsonPropertyName("features_enabled")]
         public List<string> FeaturesEnabled { get; set; } = new();
     }
 
+    /// <summary>Chat prompt submission payload bound to user, session, and conversation IDs.</summary>
     public class ChatSendPayload
     {
         [JsonPropertyName("prompt")]
@@ -109,8 +146,24 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("conversation_id")]
         public string ConversationId { get; set; } = "conv_desktop";
+
+        [JsonPropertyName("agent_mode")]
+        public string? AgentMode { get; set; }
+
+        [JsonPropertyName("operating_mode")]
+        public string? OperatingMode { get; set; }
+
+        [JsonPropertyName("provider_id")]
+        public string? ProviderId { get; set; }
+
+        [JsonPropertyName("model")]
+        public string? Model { get; set; }
+
+        [JsonPropertyName("cloud_confirmed")]
+        public bool? CloudConfirmed { get; set; }
     }
 
+    /// <summary>Trace of a single tool invocation executed during an assistant turn.</summary>
     public class ToolResultItem
     {
         [JsonPropertyName("tool_name")]
@@ -125,6 +178,9 @@ namespace SON.Desktop.Models
         [JsonPropertyName("error")]
         public string? Error { get; set; }
 
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
+
         [JsonPropertyName("risk_tier")]
         public string RiskTier { get; set; } = "low";
 
@@ -132,6 +188,7 @@ namespace SON.Desktop.Models
         public bool RequiresApproval { get; set; }
     }
 
+    /// <summary>Response returned by <c>chat_send</c> including text, latency, tool traces, and approval gates.</summary>
     public class ChatResult
     {
         [JsonPropertyName("status")]
@@ -142,6 +199,9 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("error")]
         public string? Error { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
 
         [JsonPropertyName("duration_ms")]
         public double DurationMs { get; set; }
@@ -154,8 +214,12 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("pending_approval")]
         public JsonElement? PendingApproval { get; set; }
+
+        [JsonPropertyName("execution_metadata")]
+        public Dictionary<string, JsonElement>? ExecutionMetadata { get; set; }
     }
 
+    /// <summary>Live CPU, RAM, GPU/VRAM, Ollama, and adaptive polling metrics from <c>hardware_telemetry</c>.</summary>
     public class HardwareTelemetryResult
     {
         [JsonPropertyName("status")]
@@ -185,12 +249,28 @@ namespace SON.Desktop.Models
         [JsonPropertyName("model_name")]
         public string ModelName { get; set; } = string.Empty;
 
+        [JsonPropertyName("configured_mode")]
+        public string ConfiguredMode { get; set; } = "auto";
+
+        [JsonPropertyName("effective_mode")]
+        public string EffectiveMode { get; set; } = "balanced";
+
+        [JsonPropertyName("pressure_state")]
+        public string PressureState { get; set; } = "normal";
+
+        [JsonPropertyName("telemetry_interval_ms")]
+        public int TelemetryIntervalMs { get; set; } = 4000;
+
+        [JsonPropertyName("background_polling_interval_ms")]
+        public int BackgroundPollingIntervalMs { get; set; } = 5000;
+
         public double RamUsedGb => RamUsedBytes / (1024.0 * 1024.0 * 1024.0);
         public double RamTotalGb => RamTotalBytes / (1024.0 * 1024.0 * 1024.0);
         public double VramUsedGb => VramUsedBytes / (1024.0 * 1024.0 * 1024.0);
         public double VramTotalGb => VramTotalBytes / (1024.0 * 1024.0 * 1024.0);
     }
 
+    /// <summary>Pending human-in-the-loop tool approval request returned by <c>approvals_list</c>.</summary>
     public class ApprovalItem
     {
         [JsonPropertyName("approval_id")]
@@ -227,6 +307,7 @@ namespace SON.Desktop.Models
         }
     }
 
+    /// <summary>Security subsystem status and recent audit log entries from <c>security_status</c>.</summary>
     public class SecurityStatusResult
     {
         [JsonPropertyName("status")]
@@ -248,6 +329,7 @@ namespace SON.Desktop.Models
         public List<Dictionary<string, object>> RecentEvents { get; set; } = new();
     }
 
+    /// <summary>Persisted long-term memory fact returned by <c>memory_list</c>.</summary>
     public class MemoryFactItem
     {
         [JsonPropertyName("id")]
@@ -264,6 +346,311 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("created_at")]
         public string CreatedAt { get; set; } = string.Empty;
+    }
+
+    /// <summary>Adaptive Resource Governor throttling limits and current hardware pressure state.</summary>
+    public class RuntimeLimitsDto
+    {
+        [JsonPropertyName("configured_mode")]
+        public string ConfiguredMode { get; set; } = "auto";
+
+        [JsonPropertyName("effective_mode")]
+        public string EffectiveMode { get; set; } = "balanced";
+
+        [JsonPropertyName("pressure_state")]
+        public string PressureState { get; set; } = "normal";
+
+        [JsonPropertyName("cpu_percent")]
+        public double CpuPercent { get; set; }
+
+        [JsonPropertyName("ram_used_percent")]
+        public double RamUsedPercent { get; set; }
+
+        [JsonPropertyName("vram_used_percent")]
+        public double VramUsedPercent { get; set; }
+
+        [JsonPropertyName("on_ac_power")]
+        public bool OnAcPower { get; set; } = true;
+
+        [JsonPropertyName("max_concurrent_workflows")]
+        public int MaxConcurrentWorkflows { get; set; } = 2;
+
+        [JsonPropertyName("max_concurrent_inference")]
+        public int MaxConcurrentInference { get; set; } = 1;
+
+        [JsonPropertyName("telemetry_interval_ms")]
+        public int TelemetryIntervalMs { get; set; } = 4000;
+
+        [JsonPropertyName("background_polling_interval_ms")]
+        public int BackgroundPollingIntervalMs { get; set; } = 5000;
+
+        [JsonPropertyName("reason")]
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    /// <summary>Response wrapper for <c>runtime.get_status</c> and <c>runtime.set_mode</c>.</summary>
+    public class RuntimeStatusDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("limits")]
+        public RuntimeLimitsDto Limits { get; set; } = new();
+    }
+
+    /// <summary>Available local models and currently selected model from <c>model_list</c>.</summary>
+    public class ModelListResultDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("active_model")]
+        public string ActiveModel { get; set; } = string.Empty;
+
+        [JsonPropertyName("models")]
+        public List<string> Models { get; set; } = new();
+    }
+
+    /// <summary>Audio capture or playback device metadata from <c>voice_devices</c>.</summary>
+    public class AudioDeviceDto
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonPropertyName("is_input")]
+        public bool IsInput { get; set; }
+
+        [JsonPropertyName("is_output")]
+        public bool IsOutput { get; set; }
+
+        [JsonPropertyName("is_default")]
+        public bool IsDefault { get; set; }
+
+        public string DisplayLabel => IsDefault ? $"{Name} (Default)" : Name;
+    }
+
+    /// <summary>Voice subsystem device inventory and Piper TTS availability.</summary>
+    public class VoiceDevicesResultDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("devices")]
+        public List<AudioDeviceDto> Devices { get; set; } = new();
+
+        [JsonPropertyName("state")]
+        public string State { get; set; } = "Idle";
+
+        [JsonPropertyName("piper_available")]
+        public bool PiperAvailable { get; set; }
+    }
+
+    /// <summary>Offline Whisper speech-to-text binary and language model availability.</summary>
+    public class SttCapabilityReportDto
+    {
+        [JsonPropertyName("whisper_binary_found")]
+        public string? WhisperBinaryFound { get; set; }
+
+        [JsonPropertyName("whisper_model_found")]
+        public string? WhisperModelFound { get; set; }
+
+        [JsonPropertyName("english_offline_available")]
+        public bool EnglishOfflineAvailable { get; set; }
+
+        [JsonPropertyName("hindi_hinglish_offline_available")]
+        public bool HindiHinglishOfflineAvailable { get; set; }
+
+        [JsonPropertyName("provisioning_guide")]
+        public string? ProvisioningGuide { get; set; }
+    }
+
+    /// <summary>Response wrapper for <c>stt_capabilities</c> including Windows SAPI voices.</summary>
+    public class SttCapabilitiesResultDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("capabilities")]
+        public SttCapabilityReportDto Capabilities { get; set; } = new();
+
+        [JsonPropertyName("sapi_voices")]
+        public List<string> SapiVoices { get; set; } = new();
+    }
+
+    // --- SON V4.7 Python Extensions Runtime DTOs ---
+
+    /// <summary>Discovered Python interpreter availability and version metadata from <c>python.status</c>.</summary>
+    public class PythonRuntimeInfoDto
+    {
+        [JsonPropertyName("available")]
+        public bool Available { get; set; }
+
+        [JsonPropertyName("source")]
+        public string Source { get; set; } = "unavailable";
+
+        [JsonPropertyName("executable_path")]
+        public string? ExecutablePath { get; set; }
+
+        [JsonPropertyName("version_string")]
+        public string? VersionString { get; set; }
+
+        [JsonPropertyName("uv_available")]
+        public bool UvAvailable { get; set; }
+
+        [JsonPropertyName("uv_version")]
+        public string? UvVersion { get; set; }
+
+        [JsonPropertyName("reason")]
+        public string Reason { get; set; } = string.Empty;
+    }
+
+    /// <summary>Live status, dependencies, and resource telemetry for one isolated Python worker.</summary>
+    public class PythonWorkerSummaryDto
+    {
+        [JsonPropertyName("worker_id")]
+        public string WorkerId { get; set; } = string.Empty;
+
+        [JsonPropertyName("display_name")]
+        public string DisplayName { get; set; } = string.Empty;
+
+        [JsonPropertyName("description")]
+        public string Description { get; set; } = string.Empty;
+
+        [JsonPropertyName("version")]
+        public string Version { get; set; } = string.Empty;
+
+        [JsonPropertyName("state")]
+        public string State { get; set; } = "discovered";
+
+        [JsonPropertyName("enabled")]
+        public bool Enabled { get; set; } = true;
+
+        [JsonPropertyName("operations")]
+        public List<string> Operations { get; set; } = new();
+
+        [JsonPropertyName("required_packages")]
+        public List<string> RequiredPackages { get; set; } = new();
+
+        [JsonPropertyName("allow_network")]
+        public bool AllowNetwork { get; set; }
+
+        [JsonPropertyName("allow_subprocess")]
+        public bool AllowSubprocess { get; set; }
+
+        [JsonPropertyName("memory_budget_mb")]
+        public long MemoryBudgetMb { get; set; }
+
+        [JsonPropertyName("pid")]
+        public uint? Pid { get; set; }
+
+        [JsonPropertyName("peak_rss_mb")]
+        public double PeakRssMb { get; set; }
+
+        [JsonPropertyName("restart_count")]
+        public uint RestartCount { get; set; }
+
+        [JsonPropertyName("consecutive_failures")]
+        public uint ConsecutiveFailures { get; set; }
+
+        [JsonPropertyName("total_executions")]
+        public ulong TotalExecutions { get; set; }
+
+        [JsonPropertyName("last_execution_epoch")]
+        public double? LastExecutionEpoch { get; set; }
+
+        [JsonPropertyName("last_duration_ms")]
+        public double LastDurationMs { get; set; }
+
+        [JsonPropertyName("current_task")]
+        public string? CurrentTask { get; set; }
+
+        [JsonPropertyName("last_error")]
+        public string? LastError { get; set; }
+
+        [JsonPropertyName("circuit_breaker_state")]
+        public string CircuitBreakerState { get; set; } = "closed";
+
+        [JsonPropertyName("python_version")]
+        public string? PythonVersion { get; set; }
+
+        [JsonPropertyName("dependencies")]
+        public Dictionary<string, string?>? Dependencies { get; set; }
+
+        public bool IsRunning => State is "ready" or "busy" or "starting";
+        public string ToggleEnabledLabel => Enabled ? "Disable" : "Enable";
+        public string StateBadge => $"{State.ToUpperInvariant()} ({(Enabled ? "Enabled" : "Disabled")})";
+        public string ResourceSummary => Pid.HasValue
+            ? $"PID {Pid} | RSS {PeakRssMb:F1}/{MemoryBudgetMb} MB | Restarts: {RestartCount} | Breaker: {CircuitBreakerState}"
+            : $"Budget {MemoryBudgetMb} MB | Ops: {Operations.Count} | Restarts: {RestartCount} | Breaker: {CircuitBreakerState}";
+        public string ExecutionSummary
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(CurrentTask)) return $"Running: {CurrentTask}";
+                if (TotalExecutions > 0) return $"Calls: {TotalExecutions} | Last: {LastDurationMs:F1} ms";
+                return "Idle (starts on demand)";
+            }
+        }
+        public string DependencySummary => Dependencies != null && Dependencies.Count > 0
+            ? string.Join(", ", System.Linq.Enumerable.Select(Dependencies, kv => $"{kv.Key}={kv.Value ?? "missing"}"))
+            : (RequiredPackages.Count > 0 ? $"Required: {string.Join(", ", RequiredPackages)}" : "Stdlib / optional extras");
+    }
+
+    /// <summary>Snapshot returned by <c>python.status</c> and <c>python.refresh</c>.</summary>
+    public class PythonRuntimeSnapshotDto
+    {
+        [JsonPropertyName("runtime")]
+        public PythonRuntimeInfoDto Runtime { get; set; } = new();
+
+        [JsonPropertyName("workers_dir")]
+        public string WorkersDir { get; set; } = string.Empty;
+
+        [JsonPropertyName("max_concurrent_workers")]
+        public int MaxConcurrentWorkers { get; set; }
+
+        [JsonPropertyName("active_workers")]
+        public int ActiveWorkers { get; set; }
+
+        [JsonPropertyName("manifest_errors")]
+        public List<string> ManifestErrors { get; set; } = new();
+
+        [JsonPropertyName("workers")]
+        public List<PythonWorkerSummaryDto> Workers { get; set; } = new();
+    }
+
+    /// <summary>Installed package versions checked by <c>python.env.check</c>.</summary>
+    public class PythonEnvironmentCheckDto
+    {
+        [JsonPropertyName("runtime_available")]
+        public bool RuntimeAvailable { get; set; }
+
+        [JsonPropertyName("python_version")]
+        public string? PythonVersion { get; set; }
+
+        [JsonPropertyName("packages")]
+        public Dictionary<string, string?> Packages { get; set; } = new();
+
+        [JsonPropertyName("missing_packages")]
+        public List<string> MissingPackages { get; set; } = new();
+    }
+
+    /// <summary>Detailed worker inspection payload returned by <c>python.worker.inspect</c>.</summary>
+    public class PythonWorkerInspectDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("worker")]
+        public PythonWorkerSummaryDto? Worker { get; set; }
+
+        [JsonPropertyName("environment")]
+        public PythonEnvironmentCheckDto? Environment { get; set; }
+
+        [JsonPropertyName("permissions")]
+        public JsonElement Permissions { get; set; }
+
+        [JsonPropertyName("limits")]
+        public JsonElement Limits { get; set; }
     }
 }
 

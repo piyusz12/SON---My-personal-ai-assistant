@@ -1,3 +1,18 @@
+//! Guarded browser file download and upload validation.
+//!
+//! # Role in SON
+//! Separates risky file transfers from raw Chromium auto-downloads: downloads are fetched via
+//! a dedicated `reqwest::Client` with manual redirect validation, size caps, path-traversal
+//! confinement, executable/script rejection, SHA-256 hashing, and optional Windows Defender scan.
+//! Uploads are pre-validated to block exfiltration of OS/secret paths before user confirmation.
+//!
+//! # Security & Persistence Invariants
+//! - Redirects are disabled on `DOWNLOAD_HTTP_CLIENT` (`Policy::none()`) so every hop up to
+//!   `MAX_REDIRECT_HOPS` passes through `BrowserNetworkPolicy::validate_redirect`.
+//! - Executable extensions (`DANGEROUS_EXECUTABLE_EXTENSIONS`) and Windows PE (`MZ`) magic bytes
+//!   are rejected before writing to disk; accepted files are never auto-executed.
+//! - `allocate_unique_path` canonicalizes `download_dir` and verifies `target.starts_with(&canon_dir)`.
+
 use crate::error::BrowserError;
 use crate::policy::BrowserNetworkPolicy;
 use reqwest::Client;
@@ -8,16 +23,30 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 use std::time::Duration;
 
+// Manual redirect handling ensures each hop is re-checked against SSRF and cross-domain policy.
+static DOWNLOAD_HTTP_CLIENT: LazyLock<Client> = LazyLock::new(|| {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(45))
+        .tcp_nodelay(true)
+        .build()
+        .unwrap_or_else(|_| Client::new())
+});
+
+/// Hard upper bound (50 MiB) on downloaded and uploaded file sizes.
 pub const DEFAULT_MAX_DOWNLOAD_BYTES: usize = 50 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 
+// Extensions rejected outright on download to prevent accidental execution of active payloads.
 const DANGEROUS_EXECUTABLE_EXTENSIONS: &[&str] = &[
     "exe", "bat", "cmd", "ps1", "psm1", "msi", "vbs", "vbe", "js", "jse", "wsf", "scr", "com",
     "dll", "hta", "cpl", "reg", "lnk", "pif",
 ];
 
+/// Summary of a completed sandboxed download, including SHA-256 digest and scan status.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadOutcome {
     pub url: String,
@@ -32,6 +61,7 @@ pub struct DownloadOutcome {
     pub notification: String,
 }
 
+/// Preflight summary shown to the user/approval gate before attaching a local file to a web form.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadApprovalSummary {
     pub local_file_path: PathBuf,
@@ -42,6 +72,7 @@ pub struct UploadApprovalSummary {
     pub approval_description: String,
 }
 
+/// Strip Windows-reserved characters, leading/trailing dots, and device names from a candidate filename.
 pub fn sanitize_filename(raw: &str) -> String {
     let trimmed = raw
         .trim()
@@ -58,6 +89,7 @@ pub fn sanitize_filename(raw: &str) -> String {
     clean.chars().take(160).collect()
 }
 
+/// Allocate a collision-free file path confined inside `dir`, rejecting any path-traversal escape.
 pub fn allocate_unique_path(dir: &Path, filename: &str) -> Result<PathBuf, BrowserError> {
     fs::create_dir_all(dir)?;
     let canon_dir = dir.canonicalize()?;
@@ -109,15 +141,10 @@ pub async fn download_safely(
         .url
         .to_string();
 
-    let client = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|e| BrowserError::DownloadRejected(e.to_string()))?;
-
+    // Manually follow up to MAX_REDIRECT_HOPS so each Location target is policy-checked.
     let mut resp = None;
     for _hop in 0..=MAX_REDIRECT_HOPS {
-        let r = client
+        let r = DOWNLOAD_HTTP_CLIENT
             .get(&current_url)
             .send()
             .await
@@ -156,6 +183,7 @@ pub async fn download_safely(
         )));
     }
 
+    // Fail fast on Content-Length before buffering body in memory, then re-check actual byte length.
     if let Some(len) = resp.content_length() {
         if len as usize > cap {
             return Err(BrowserError::DownloadRejected(format!(
@@ -201,6 +229,7 @@ pub async fn download_safely(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+    // Inspect leading magic bytes in addition to file extension to catch disguised PE binaries.
     let is_pe_magic = bytes.starts_with(b"MZ");
     let is_zip_magic = bytes.starts_with(b"PK\x03\x04");
     let is_pdf_magic = bytes.starts_with(b"%PDF");
@@ -268,6 +297,7 @@ pub fn validate_upload_target(
         )));
     }
 
+    // Canonicalize before substring checks so relative `..` segments cannot bypass forbidden-path rules.
     let canon = local_path.canonicalize()?;
     let lower = canon.to_string_lossy().to_ascii_lowercase();
     for forbidden in [
@@ -298,6 +328,7 @@ pub fn validate_upload_target(
         )));
     }
 
+    // Stream-hash in 8 KiB chunks to compute SHA-256 without loading large uploads twice.
     let mut file = fs::File::open(&canon)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
@@ -340,6 +371,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
+// Run Windows Defender custom file scan if installed; degrades gracefully when unavailable.
 fn run_optional_local_defender_scan(path: &Path) -> String {
     let defender = Path::new(r"C:\Program Files\Windows Defender\MpCmdRun.exe");
     if !defender.is_file() {

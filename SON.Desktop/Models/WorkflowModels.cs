@@ -1,4 +1,8 @@
 // SON.Desktop/Models/WorkflowModels.cs — Typed DTOs for SON V4 Durable Workflow Engine IPC
+//
+// Architectural role in SON.Desktop:
+//   - Represents durable multi-step workflows, individual tool steps, step-level approval gates,
+//     checkpoint state, progress percentages, and sequential event streams for WorkflowViewModel.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -7,6 +11,7 @@ using System.Text.Json.Serialization;
 
 namespace SON.Desktop.Models
 {
+    /// <summary>Persisted workflow header record and state-transition capability helpers.</summary>
     public class WorkflowRecordDto
     {
         [JsonPropertyName("workflow_id")]
@@ -65,6 +70,7 @@ namespace SON.Desktop.Models
         public bool CanReplan => State is "Failed" or "Paused" or "RecoveryRequired";
     }
 
+    /// <summary>Individual planned or executed step within a durable workflow.</summary>
     public class WorkflowStepDto
     {
         [JsonPropertyName("workflow_id")]
@@ -159,6 +165,7 @@ namespace SON.Desktop.Models
         public string DurationText => DurationMs is { } d ? $"{d:F0} ms" : "-";
     }
 
+    /// <summary>Pending or resolved approval request guarding a high-risk workflow step.</summary>
     public class WorkflowApprovalDto
     {
         [JsonPropertyName("approval_id")]
@@ -209,6 +216,7 @@ namespace SON.Desktop.Models
         public bool IsPending => Status == "PENDING";
     }
 
+    /// <summary>Durable execution checkpoint persisted by the workflow engine for crash recovery.</summary>
     public class WorkflowCheckpointDto
     {
         [JsonPropertyName("checkpoint_id")]
@@ -233,6 +241,7 @@ namespace SON.Desktop.Models
         public string CreatedAt { get; set; } = string.Empty;
     }
 
+    /// <summary>Step completion counts and overall percentage progress for a workflow.</summary>
     public class WorkflowProgressDto
     {
         [JsonPropertyName("total_steps")]
@@ -261,6 +270,7 @@ namespace SON.Desktop.Models
             : $"{CompletedSteps}/{TotalSteps} verified ({Percent:F0}%)";
     }
 
+    /// <summary>Sequential audit/timeline event emitted during workflow planning and execution.</summary>
     public class WorkflowEventDto
     {
         [JsonPropertyName("id")]
@@ -310,6 +320,7 @@ namespace SON.Desktop.Models
         }
     }
 
+    /// <summary>Full workflow inspection payload combining record, steps, approvals, checkpoint, and progress.</summary>
     public class WorkflowDetailDto
     {
         [JsonPropertyName("status")]
@@ -336,6 +347,7 @@ namespace SON.Desktop.Models
         public List<WorkflowApprovalDto> PendingApprovals => Approvals.Where(a => a.IsPending).ToList();
     }
 
+    /// <summary>Summary entry returned in <c>workflow.list</c> for the workflow sidebar list.</summary>
     public class WorkflowListItemDto
     {
         [JsonPropertyName("workflow")]
@@ -348,6 +360,7 @@ namespace SON.Desktop.Models
         public int PendingApprovals { get; set; }
     }
 
+    /// <summary>Top-level response envelope for <c>workflow.list</c>.</summary>
     public class WorkflowListResultDto
     {
         [JsonPropertyName("status")]

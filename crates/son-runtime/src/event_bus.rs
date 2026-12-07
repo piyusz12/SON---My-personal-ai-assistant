@@ -1,3 +1,18 @@
+//! Bounded async pub-sub EventBus with a 500-event in-memory history ring buffer.
+//!
+//! Role in SON architecture:
+//! - Decouples subsystem event producers (`SonOrchestrator`, `HostAgent`, `RuntimeSupervisor`,
+//!   `WorkflowEngine`, `AutomationEngine`) from consumers such as the WebSocket gateway
+//!   (`son-ipc`) streaming live status updates to the WPF desktop UI.
+//!
+//! Crucial invariants:
+//! - Uses `tokio::sync::broadcast` so slow or disconnected subscribers never backpressure
+//!   publishers.
+//! - Retains at most 500 recent `SonEvent` records in a bounded `VecDeque` for replay on
+//!   new client connections.
+//! - Logs a warning if a security-critical event (`ApprovalRequested`, `ApprovalResolved`,
+//!   `Error`, `SonShutdown`) fails delivery while receivers are registered.
+
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +44,17 @@ pub enum EventType {
     WorkflowCreated,
     WorkflowUpdated,
     WorkflowCompleted,
+    WorkflowFailed,
+    BrowserSessionCrashed,
+    ComputerUseFailed,
+    ApprovalExpired,
+    BackendRecovered,
+    RoutineTriggered,
+    RoutineRunStarted,
+    RoutineRunCompleted,
+    RoutineRunFailed,
+    AutomationPaused,
+    AutomationResumed,
 }
 
 impl EventType {
@@ -113,6 +139,7 @@ impl EventBus {
     ) -> SonEvent {
         let event = SonEvent::new(event_type, source, payload, session_id, request_id);
 
+        // Lock history briefly to record event before broadcasting to live subscribers.
         {
             let mut hist = self.history.write();
             if hist.len() >= self.history_cap {

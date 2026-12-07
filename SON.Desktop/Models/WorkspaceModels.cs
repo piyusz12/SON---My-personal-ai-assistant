@@ -1,10 +1,16 @@
 // SON.Desktop/Models/WorkspaceModels.cs — Core Models for SON V3 Workspaces
+//
+// Architectural role in SON.Desktop:
+//   - Holds client-side UI models for the Ctrl+K Command Palette (`CommandPaletteItem`), legacy/quick automations
+//     (`AutomationItem`), local workspace file/code tree explorers (`FileWorkspaceItem`, `CodeTreeNode`),
+//     and step-by-step agent task visualization (`AgentTaskStep`).
 using System;
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace SON.Desktop.Models
 {
+    /// <summary>Action or navigation entry displayed in the Ctrl+K Command Palette.</summary>
     public class CommandPaletteItem
     {
         public string Title { get; set; } = string.Empty;
@@ -15,6 +21,7 @@ namespace SON.Desktop.Models
         public Action ExecuteAction { get; set; } = () => { };
     }
 
+    /// <summary>Observable automation item model used for quick task/routine display.</summary>
     public partial class AutomationItem : ObservableObject
     {
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -47,6 +54,7 @@ namespace SON.Desktop.Models
         private ObservableCollection<string> steps = new();
     }
 
+    /// <summary>Metadata row representing a local workspace file in <see cref="ViewModels.FilesViewModel"/>.</summary>
     public partial class FileWorkspaceItem : ObservableObject
     {
         public string Name { get; set; } = string.Empty;
@@ -61,6 +69,7 @@ namespace SON.Desktop.Models
             : $"{SizeBytes / 1024.0:F1} KB";
     }
 
+    /// <summary>Recursive tree node representing a directory or source file in <see cref="ViewModels.CodeViewModel"/>.</summary>
     public partial class CodeTreeNode : ObservableObject
     {
         public string Name { get; set; } = string.Empty;
@@ -75,6 +84,7 @@ namespace SON.Desktop.Models
         private bool isSelected = false;
     }
 
+    /// <summary>Observable step entry displayed in <see cref="ViewModels.TasksViewModel"/>.</summary>
     public partial class AgentTaskStep : ObservableObject
     {
         public int StepNumber { get; set; } = 1;

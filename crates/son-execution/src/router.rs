@@ -1,3 +1,14 @@
+//! Four-tier execution router (`ExecutionRouter`) with post-execution verification and safe hybrid GUI fallback.
+//!
+//! Role in SON: Called by `son-core` (`HostAgent`), `son-workflow`, and `ComputerUseRouter` to
+//! classify tools into Tier 1 (Native) through Tier 4 (Visual), execute them through
+//! `ActionExecutor`, and verify filesystem post-conditions.
+//! Invariants:
+//! - Never bypasses `ActionExecutor` or `SecurityPolicyEngine`.
+//! - `route_hybrid` attempts Tier 3 UI Automation first and only falls back to Tier 4 Visual
+//!   when `ctx.allow_visual_fallback` is true AND the Tier 3 error proves zero mutation occurred
+//!   (`not found` / `elementnotfound` / `windownotfound`).
+
 use crate::executor::{ActionExecutor, ActionOutcome, ActionStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -7,6 +18,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Execution tier hierarchy from deterministic native APIs (Tier 1) to visual grounding (Tier 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TierLevel {
@@ -16,6 +28,7 @@ pub enum TierLevel {
     Tier4Visual,
 }
 
+/// High-level execution result status exposed to `son-core` and workflow runners.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionStatus {
@@ -27,6 +40,7 @@ pub enum ExecutionStatus {
     Unavailable,
 }
 
+/// Request-scoped context passed into `ExecutionRouter::route` and `route_hybrid`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionContext {
     pub security: SecurityContext,
@@ -34,6 +48,7 @@ pub struct ExecutionContext {
     pub allow_visual_fallback: bool,
 }
 
+/// Unified result returned by `ExecutionRouter` with tier attribution and verification flag.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionResult {
     pub status: ExecutionStatus,
@@ -58,6 +73,7 @@ impl ExecutionRouter {
         Self { registry, executor }
     }
 
+    /// Resolves the `TierLevel` from the registered `ToolDefinition`, or infers it from name prefixes.
     pub fn infer_tier(&self, tool_name: &str) -> TierLevel {
         if let Some(def) = self.registry.get_definition(tool_name) {
             return match def.execution_tier.as_str() {
@@ -81,6 +97,7 @@ impl ExecutionRouter {
         }
     }
 
+    /// Routes a tool call through `ActionExecutor` and performs post-execution state verification.
     pub async fn route(
         &self,
         tool_name: &str,
@@ -162,6 +179,8 @@ impl ExecutionRouter {
             return uia_res;
         }
 
+        // Only fall back to Tier 4 Visual when Tier 3 confirms the target/window was not found
+        // (ambiguous errors or timeouts after click dispatch must NOT re-fire blindly).
         let err_lower = uia_res
             .error
             .as_deref()
@@ -198,6 +217,7 @@ fn map_status(status: ActionStatus) -> ExecutionStatus {
     }
 }
 
+/// Verifies observable post-conditions for filesystem-mutating tools after `ActionExecutor` succeeds.
 fn verify_post_execution(tool_name: &str, args: &Value, outcome: &ActionOutcome) -> bool {
     if outcome.error.is_some() {
         return false;

@@ -1,3 +1,30 @@
+//! Isolated Chromium session lifecycle, CDP DOM/action execution, and crash recovery.
+//!
+//! # Role in SON
+//! `BrowserManager` is the primary facade of `son-browser`. It launches isolated Chromium-family
+//! processes, manages multi-tab CDP WebSocket connections, runs DOM observations and verified
+//! interactions (`navigate`, `click`, `fill`, `select_option`, `scroll`, `press_key`), captures
+//! bounded screenshots, coordinates safe downloads/uploads, and reconciles crashed sessions.
+//!
+//! # Data Flow
+//! 1. `launch_session` allocates a free loopback debug port, creates an ephemeral or named
+//!    isolated `--user-data-dir`, spawns Chromium with extensions/sync disabled, and polls
+//!    `/json/version` until CDP is ready.
+//! 2. `get_or_connect_tab` attaches a `CdpConnection` with `Fetch.enable` (`Document` stage) so
+//!    `BrowserNetworkPolicy` inspects document requests and redirects before they hit the network.
+//! 3. `navigate` and `click` also revalidate the post-navigation `location.href` and reset to
+//!    `about:blank` if a client-side redirect crossed domains or targeted a restricted IP.
+//! 4. `inspect_page` extracts capped DOM text + interactive elements, runs prompt-injection
+//!    detection, wraps text via `son_security::wrap_untrusted_content`, and flags CAPTCHA/MFA gates.
+//!
+//! # Security & Concurrency Invariants
+//! - Sessions (`MAX_BROWSER_SESSIONS`) and tabs (`MAX_TABS_PER_SESSION`) are bounded to contain
+//!   resource usage; screenshots are pruned per-session (`MAX_RETAINED_SCREENSHOTS`).
+//! - State maps (`sessions`, `browser_ws`, `tab_ws`) use `DashMap` with per-session `RwLock`/`Mutex`
+//!   and an `AtomicBool` (`in_flight_non_idempotent`) so crash recovery refuses automatic relaunch
+//!   when a form submit or file transfer was mid-flight.
+//! - `Drop` kills and cleans up all active browser child processes.
+
 use crate::cdp::{fetch_browser_ws_url, fetch_page_targets, CdpConnection};
 use crate::discovery::{detect_installed_browsers, select_preferred_browser, BrowserKind};
 use crate::error::BrowserError;
@@ -21,15 +48,21 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// Hard cap on simultaneous isolated Chromium sessions managed by one `BrowserManager`.
 pub const MAX_BROWSER_SESSIONS: usize = 2;
+/// Maximum open tabs allowed inside a single browser session.
 pub const MAX_TABS_PER_SESSION: usize = 6;
+/// Default character cap on extracted `document.body.innerText` during page observation.
 pub const MAX_DOM_TEXT_CHARS: usize = 16_000;
+/// Maximum PNG screenshots retained per session before oldest files are deleted.
 pub const MAX_RETAINED_SCREENSHOTS: usize = 8;
 
+/// Configuration options for launching a new isolated browser session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchSessionOptions {
     pub preferred_browser: Option<BrowserKind>,
@@ -55,6 +88,7 @@ fn default_true() -> bool {
     true
 }
 
+/// Lifecycle state of a managed Chromium child process.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
@@ -63,6 +97,7 @@ pub enum SessionState {
     Closed,
 }
 
+/// Metadata describing an open page tab inside a browser session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserTabInfo {
     pub tab_id: String,
@@ -71,6 +106,7 @@ pub struct BrowserTabInfo {
     pub is_active: bool,
 }
 
+/// Public snapshot of a managed browser session's identity, process status, and active tab.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserSessionInfo {
     pub session_id: String,
@@ -87,6 +123,7 @@ pub struct BrowserSessionInfo {
     pub created_at: String,
 }
 
+/// Compact DOM summary of an interactive control discovered by `inspect_page`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InteractiveElementInfo {
     pub kind: String,
@@ -96,6 +133,7 @@ pub struct InteractiveElementInfo {
     pub href: String,
 }
 
+/// Structured, prompt-injection-isolated observation of a loaded web page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageObservation {
     pub session_id: String,
@@ -114,6 +152,7 @@ pub struct PageObservation {
     pub captcha_or_mfa_detected: Option<String>,
 }
 
+/// Confirmation returned by mutating browser actions (`click`, `fill`, `select`, `scroll`, `press_key`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserActionVerification {
     pub verified: bool,
@@ -123,11 +162,21 @@ pub struct BrowserActionVerification {
     pub page_title: String,
 }
 
+// Per-session mutable runtime state held behind Arc in `BrowserManager::sessions`.
 struct SessionRuntime {
     info: RwLock<BrowserSessionInfo>,
     options: LaunchSessionOptions,
     child: Mutex<Option<Child>>,
     screenshots: Mutex<Vec<PathBuf>>,
+    in_flight_non_idempotent: AtomicBool,
+}
+
+/// Summary returned by `BrowserManager::reconcile_sessions` after probing child process liveness.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BrowserRecoveryReport {
+    pub active_sessions: usize,
+    pub crashed_sessions: Vec<String>,
+    pub skipped_unsafe_recovery: Vec<String>,
 }
 
 /// Manages isolated Chromium CDP browser sessions, tabs, SSRF/network guardrails,
@@ -151,6 +200,7 @@ impl std::fmt::Debug for BrowserManager {
 }
 
 impl BrowserManager {
+    /// Initialize a `BrowserManager` and ensure profile, download, and screenshot directories exist.
     pub fn new(
         data_dir: impl AsRef<Path>,
         screenshots_dir: impl AsRef<Path>,
@@ -210,6 +260,7 @@ impl BrowserManager {
         };
         fs::create_dir_all(&profile_dir)?;
 
+        // Harden Chromium launch: isolated profile, no extensions/sync/background networking.
         let debug_port = allocate_free_loopback_port()?;
         let mut cmd = Command::new(&browser.executable_path);
         cmd.arg(format!("--remote-debugging-port={debug_port}"))
@@ -278,6 +329,7 @@ impl BrowserManager {
             options,
             child: Mutex::new(Some(child)),
             screenshots: Mutex::new(Vec::new()),
+            in_flight_non_idempotent: AtomicBool::new(false),
         });
 
         self.sessions.insert(session_id.clone(), runtime);
@@ -298,6 +350,7 @@ impl BrowserManager {
         Ok(info)
     }
 
+    /// List all tracked sessions after refreshing child-process liveness.
     pub fn list_sessions(&self) -> Vec<BrowserSessionInfo> {
         self.refresh_all_process_states();
         self.sessions
@@ -306,6 +359,7 @@ impl BrowserManager {
             .collect()
     }
 
+    /// Return current session metadata after verifying the Chromium process has not exited.
     pub fn get_session_info(&self, session_id: &str) -> Result<BrowserSessionInfo, BrowserError> {
         self.refresh_process_state(session_id)?;
         let entry = self
@@ -316,6 +370,7 @@ impl BrowserManager {
         Ok(out)
     }
 
+    /// List open page targets for an active session with audit-sanitized URLs.
     pub async fn list_tabs(&self, session_id: &str) -> Result<Vec<BrowserTabInfo>, BrowserError> {
         let info = self.get_session_info(session_id)?;
         if info.state != SessionState::Active {
@@ -333,6 +388,7 @@ impl BrowserManager {
             .collect())
     }
 
+    /// Open a new tab (enforcing `MAX_TABS_PER_SESSION` and URL policy) and make it active.
     pub async fn new_tab(
         &self,
         session_id: &str,
@@ -393,6 +449,7 @@ impl BrowserManager {
         })
     }
 
+    /// Activate an existing tab target by ID and update the session's active tab pointer.
     pub async fn switch_tab(
         &self,
         session_id: &str,
@@ -426,6 +483,7 @@ impl BrowserManager {
         })
     }
 
+    /// Close a tab target via CDP and drop its cached page WebSocket connection.
     pub async fn close_tab(&self, session_id: &str, tab_id: &str) -> Result<(), BrowserError> {
         let _ = self.get_session_info(session_id)?;
         let bws = self
@@ -463,6 +521,7 @@ impl BrowserManager {
         let nav_res = conn
             .send("Page.navigate", json!({ "url": target_url }), timeout)
             .await?;
+        // Reset tab to about:blank if the pre-connect Fetch interceptor blocked a redirect.
         if let Some((blocked_to, reason)) = conn.take_blocked_navigation() {
             let _ = conn
                 .send(
@@ -514,6 +573,7 @@ impl BrowserManager {
         Ok(obs)
     }
 
+    /// Step backward one entry in the tab's CDP navigation history and observe the resulting page.
     pub async fn go_back(
         &self,
         session_id: &str,
@@ -554,6 +614,7 @@ impl BrowserManager {
         self.inspect_page(session_id, Some(&tid), None).await
     }
 
+    /// Step forward one entry in the tab's CDP navigation history and observe the resulting page.
     pub async fn go_forward(
         &self,
         session_id: &str,
@@ -589,6 +650,7 @@ impl BrowserManager {
         self.inspect_page(session_id, Some(&tid), None).await
     }
 
+    /// Reload the active or specified tab and return a fresh `PageObservation`.
     pub async fn refresh(
         &self,
         session_id: &str,
@@ -655,6 +717,7 @@ impl BrowserManager {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
 
+        // Wrap DOM text as untrusted data and check for prompt injection or CAPTCHA/MFA gates.
         let (inj_found, inj_rules) = detect_prompt_injection(raw_text);
         let safe_src = sanitize_url_for_audit(&url);
         let wrapped = wrap_untrusted_content(
@@ -842,6 +905,7 @@ impl BrowserManager {
         })
     }
 
+    /// Select a `<select>` option by `value` or visible text and dispatch a bubbling `change` event.
     pub async fn select_option(
         &self,
         session_id: &str,
@@ -905,6 +969,7 @@ impl BrowserManager {
         })
     }
 
+    /// Scroll the viewport (`up`, `down`, `top`, `bottom`) and report the before/after Y offset.
     pub async fn scroll(
         &self,
         session_id: &str,
@@ -942,6 +1007,7 @@ impl BrowserManager {
         })
     }
 
+    /// Dispatch a safe allowlisted navigation/editing key (`Enter`, `Tab`, `Escape`, arrows, etc.).
     pub async fn press_key(
         &self,
         session_id: &str,
@@ -1001,6 +1067,7 @@ impl BrowserManager {
         })
     }
 
+    /// Capture a PNG screenshot of the tab surface and retain at most `MAX_RETAINED_SCREENSHOTS` per session.
     pub async fn capture_screenshot(
         &self,
         session_id: &str,
@@ -1041,6 +1108,7 @@ impl BrowserManager {
         Ok(path)
     }
 
+    /// Download a remote file into the session's sandboxed downloads directory using `download_safely`.
     pub async fn download_file(
         &self,
         session_id: &str,
@@ -1069,6 +1137,7 @@ impl BrowserManager {
         Ok(outcome)
     }
 
+    /// Validate a local file against the active tab's destination URL prior to upload approval.
     pub async fn prepare_upload(
         &self,
         session_id: &str,
@@ -1084,6 +1153,7 @@ impl BrowserManager {
         validate_upload_target(local_file_path, current_url, &policy, Some(&self.audit))
     }
 
+    /// Attach a pre-validated local file to a `<input type="file">` element via `DOM.setFileInputFiles`.
     pub async fn upload_file(
         &self,
         session_id: &str,
@@ -1190,27 +1260,124 @@ impl BrowserManager {
         Ok(())
     }
 
-    /// Recover cleanly if a browser process crashed by closing remnants and relaunching in an isolated session.
+    /// Recover cleanly if a browser process crashed ONLY when no non-idempotent form/transfer action is in flight.
     pub async fn recover_session(
         &self,
         session_id: &str,
     ) -> Result<BrowserSessionInfo, BrowserError> {
-        let opts = {
+        let (opts, unsafe_in_flight) = {
             let rt = self
                 .sessions
                 .get(session_id)
                 .ok_or_else(|| BrowserError::SessionNotFound(session_id.to_string()))?;
-            rt.options.clone()
+            (
+                rt.options.clone(),
+                rt.in_flight_non_idempotent.load(Ordering::Acquire),
+            )
         };
+        if unsafe_in_flight {
+            self.log_browser_audit(
+                "BROWSER_RECOVERY_BLOCKED_UNSAFE",
+                session_id,
+                None,
+                "HIGH",
+                "BLOCKED",
+                json!({ "reason": "non-idempotent action was in flight before crash" }),
+            );
+            return Err(BrowserError::ProcessCrashed(format!(
+                "Session '{session_id}' crashed during a non-idempotent action; manual confirmation required before retry"
+            )));
+        }
         let _ = self.close_session(session_id, false);
         self.launch_session(opts).await
     }
 
+    /// Mark whether a non-idempotent action (e.g., form submit/payment/upload) is currently in flight.
+    pub fn set_non_idempotent_in_flight(&self, session_id: &str, active: bool) {
+        if let Some(rt) = self.sessions.get(session_id) {
+            rt.in_flight_non_idempotent.store(active, Ordering::Release);
+        }
+    }
+
+    /// Audit all tracked sessions and identify crashed processes and unsafe-to-auto-recover sessions.
+    pub fn reconcile_sessions(&self) -> BrowserRecoveryReport {
+        self.refresh_all_process_states();
+        let mut active_sessions = 0usize;
+        let mut crashed_sessions = Vec::new();
+        let mut skipped_unsafe_recovery = Vec::new();
+        for entry in self.sessions.iter() {
+            let info = entry.value().info.read().clone();
+            match info.state {
+                SessionState::Active => active_sessions += 1,
+                SessionState::Crashed => {
+                    crashed_sessions.push(info.session_id.clone());
+                    if entry
+                        .value()
+                        .in_flight_non_idempotent
+                        .load(Ordering::Acquire)
+                    {
+                        skipped_unsafe_recovery.push(info.session_id);
+                    }
+                }
+                SessionState::Closed => {}
+            }
+        }
+        BrowserRecoveryReport {
+            active_sessions,
+            crashed_sessions,
+            skipped_unsafe_recovery,
+        }
+    }
+
+    /// Terminate and purge all active and crashed browser sessions (called on shutdown/Drop).
     pub fn close_all_sessions(&self) {
         let ids: Vec<String> = self.sessions.iter().map(|e| e.key().clone()).collect();
         for id in ids {
             let _ = self.close_session(&id, true);
         }
+    }
+
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.len()
+    }
+
+    /// Prune stale PNG screenshots in `screenshots_dir` beyond `max_retained` to bound disk usage.
+    pub fn prune_idle_screenshots(&self, max_retained: usize) -> usize {
+        let cap = max_retained.max(1);
+        let Ok(entries) = fs::read_dir(&self.screenshots_dir) else {
+            return 0;
+        };
+        let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let path = e.path();
+                let is_png = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+                if !is_png || !path.is_file() {
+                    return None;
+                }
+                let modified = e
+                    .metadata()
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((modified, path))
+            })
+            .collect();
+        if files.len() <= cap {
+            return 0;
+        }
+        files.sort_by_key(|a| a.0);
+        let to_remove = files.len().saturating_sub(cap);
+        let mut removed = 0usize;
+        for (_, path) in files.into_iter().take(to_remove) {
+            if fs::remove_file(path).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     fn refresh_all_process_states(&self) {
@@ -1261,6 +1428,7 @@ impl BrowserManager {
         Ok(rt.options.network_policy.clone())
     }
 
+    // Reuse cached page WebSocket or attach a new guarded CdpConnection with Document Fetch interception.
     async fn get_or_connect_tab(
         &self,
         session_id: &str,
@@ -1306,6 +1474,7 @@ impl BrowserManager {
         Ok((target_id, conn))
     }
 
+    // Poll `document.readyState` until interactive/complete or `max_wait` elapses.
     async fn wait_for_ready(&self, conn: &CdpConnection, max_wait: Duration) {
         let deadline = std::time::Instant::now() + max_wait;
         while std::time::Instant::now() < deadline {
@@ -1380,6 +1549,7 @@ fn headless_flag(sessions: &DashMap<String, Arc<SessionRuntime>>, id: &str) -> b
     sessions.get(id).is_some_and(|e| e.options.headless)
 }
 
+// Ephemeral port bind on loopback; port is immediately released for Chromium's debug server.
 fn allocate_free_loopback_port() -> Result<u16, BrowserError> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     Ok(listener.local_addr()?.port())

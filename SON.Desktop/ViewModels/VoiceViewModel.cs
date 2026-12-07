@@ -1,13 +1,26 @@
-// SON.Desktop/ViewModels/VoiceViewModel.cs — Voice Interface ViewModel
+// SON.Desktop/ViewModels/VoiceViewModel.cs — Local WASAPI Speech & Honest Multilingual Voice ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Manages local WASAPI microphone capture (`voice_listen` / `voice_stop`), local TTS playback (`voice_speak`),
+//     and audio device discovery (`voice_devices`, `stt_capabilities`).
+//   - Enforces honest capability reporting: if Hindi/Hinglish Whisper GGML weights are not provisioned,
+//     surfaces the missing-model notice instead of silently falling back to English STT.
 using System;
+using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using SON.Desktop.Models;
 using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for local speech recognition, neural/SAPI voice synthesis, and audio device selection.
+    /// </summary>
     public partial class VoiceViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -17,41 +30,189 @@ namespace SON.Desktop.ViewModels
         private bool isRecording = false;
 
         [ObservableProperty]
+        private bool isSpeaking = false;
+
+        [ObservableProperty]
+        private string voiceStateLabel = "Idle"; // Idle, Listening, Processing, Speaking, Cancelled, Unavailable
+
+        [ObservableProperty]
         private string voiceStatus = "Standby — Microphone ready";
+
+        [ObservableProperty]
+        private string recognizedTranscript = string.Empty;
+
+        [ObservableProperty]
+        private string assistantVoiceResponse = string.Empty;
+
+        [ObservableProperty]
+        private AudioDeviceDto? selectedInputDevice;
+
+        [ObservableProperty]
+        private AudioDeviceDto? selectedOutputDevice;
 
         [ObservableProperty]
         private string selectedAudioDevice = "Default System Microphone (WASAPI)";
 
         [ObservableProperty]
-        private string selectedTtsEngine = "Piper ONNX (Neural Local) + SAPI Fallback";
+        private string selectedLanguage = "English (Offline)";
 
         [ObservableProperty]
-        private string selectedSttEngine = "Offline Windows Speech / Whisper";
+        private string selectedTtsEngine = "Checking...";
+
+        [ObservableProperty]
+        private string selectedSttEngine = "Checking...";
+
+        [ObservableProperty]
+        private bool englishAvailable = true;
+
+        [ObservableProperty]
+        private bool hindiHinglishAvailable = false;
+
+        [ObservableProperty]
+        private string languageAvailabilityNote = "Checking offline speech model availability...";
 
         [ObservableProperty]
         private string backendStatus = "Offline";
 
+        public ObservableCollection<AudioDeviceDto> InputDevices { get; } = new();
+        public ObservableCollection<AudioDeviceDto> OutputDevices { get; } = new();
+        public ObservableCollection<string> LanguageChoices { get; } = new()
+        {
+            "English (Offline)",
+            "Hindi / Hinglish (Whisper GGML)"
+        };
+
+        public bool IsAudioActive => IsRecording || IsSpeaking;
+
         public VoiceViewModel(IIpcClient ipcClient)
         {
             _ipcClient = ipcClient;
-            _ipcClient.ConnectionChanged += (s, connected) =>
+            _ipcClient.ConnectionChanged += (_, connected) =>
             {
-                BackendStatus = connected ? "Online (Native Rust Voice Ready)" : "Offline (Backend disconnected)";
+                RunOnUi(() =>
+                {
+                    BackendStatus = connected ? "Online" : "Offline";
+                    if (connected)
+                    {
+                        _ = RefreshCapabilitiesAndDevicesAsync();
+                    }
+                    else
+                    {
+                        VoiceStateLabel = "Unavailable";
+                        SelectedTtsEngine = "Unavailable (Backend offline)";
+                        SelectedSttEngine = "Unavailable (Backend offline)";
+                    }
+                });
             };
         }
 
+        partial void OnIsRecordingChanged(bool value) => OnPropertyChanged(nameof(IsAudioActive));
+        partial void OnIsSpeakingChanged(bool value) => OnPropertyChanged(nameof(IsAudioActive));
+
+        partial void OnSelectedLanguageChanged(string value)
+        {
+            UpdateLanguageHonestyNotice();
+        }
+
+        partial void OnSelectedInputDeviceChanged(AudioDeviceDto? value)
+        {
+            if (value != null)
+            {
+                SelectedAudioDevice = value.DisplayLabel;
+            }
+        }
+
+        /// <summary>Discovers audio input/output devices and installed STT/TTS engines on navigation.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
-            BackendStatus = _ipcClient.IsConnected ? "Online (Native Rust Voice Ready)" : "Offline (Backend disconnected)";
+            BackendStatus = _ipcClient.IsConnected ? "Online" : "Offline";
+            if (_ipcClient.IsConnected)
+            {
+                _ = RefreshCapabilitiesAndDevicesAsync();
+            }
+            else
+            {
+                VoiceStateLabel = "Unavailable";
+                LanguageAvailabilityNote = "Connect SON Rust backend to inspect installed STT/TTS engines and audio devices.";
+            }
         }
 
+        /// <summary>Queries <c>voice_devices</c> and <c>stt_capabilities</c> to update device lists and engine readiness.</summary>
+        [RelayCommand]
+        public async Task RefreshCapabilitiesAndDevicesAsync()
+        {
+            if (!_ipcClient.IsConnected)
+            {
+                BackendStatus = "Offline";
+                VoiceStateLabel = "Unavailable";
+                return;
+            }
+
+            var devResp = await _ipcClient.GetVoiceDevicesAsync();
+            var sttResp = await _ipcClient.GetSttCapabilitiesAsync();
+
+            RunOnUi(() =>
+            {
+                BackendStatus = "Online";
+                if (devResp != null)
+                {
+                    InputDevices.Clear();
+                    OutputDevices.Clear();
+                    foreach (var d in devResp.Devices)
+                    {
+                        if (d.IsInput) InputDevices.Add(d);
+                        if (d.IsOutput) OutputDevices.Add(d);
+                    }
+                    SelectedInputDevice = InputDevices.FirstOrDefault(d => d.IsDefault) ?? InputDevices.FirstOrDefault();
+                    SelectedOutputDevice = OutputDevices.FirstOrDefault(d => d.IsDefault) ?? OutputDevices.FirstOrDefault();
+
+                    SelectedTtsEngine = devResp.PiperAvailable
+                        ? "Piper ONNX (Neural Local) + SAPI Fallback"
+                        : "Windows SAPI5 Local Voices (Piper ONNX not provisioned)";
+                }
+
+                if (sttResp != null)
+                {
+                    EnglishAvailable = sttResp.Capabilities.EnglishOfflineAvailable;
+                    HindiHinglishAvailable = sttResp.Capabilities.HindiHinglishOfflineAvailable;
+                    SelectedSttEngine = HindiHinglishAvailable
+                        ? "Whisper CLI Multilingual + Windows System.Speech (EN)"
+                        : "Windows System.Speech (EN-US / EN-IN)";
+                }
+
+                VoiceStateLabel = IsRecording ? "Listening" : (IsSpeaking ? "Speaking" : "Idle");
+                UpdateLanguageHonestyNotice(sttResp?.Capabilities.ProvisioningGuide);
+            });
+        }
+
+        /// <summary>Updates the UI availability notice so unprovisioned offline language packs are clearly disclosed.</summary>
+        private void UpdateLanguageHonestyNotice(string? guide = null)
+        {
+            if (SelectedLanguage.Contains("Hindi", StringComparison.OrdinalIgnoreCase))
+            {
+                LanguageAvailabilityNote = HindiHinglishAvailable
+                    ? "Hindi/Hinglish Whisper GGML model is installed and ready for offline transcription."
+                    : (string.IsNullOrWhiteSpace(guide)
+                        ? "Hindi/Hinglish Whisper GGML model is NOT installed. SON will NOT silently substitute English."
+                        : $"Unavailable: Hindi/Hinglish model missing. {guide}");
+            }
+            else
+            {
+                LanguageAvailabilityNote = EnglishAvailable
+                    ? "English offline STT & TTS ready locally."
+                    : "English offline STT engine unavailable.";
+            }
+        }
+
+        /// <summary>Starts or cancels a local WASAPI voice capture and auto-chat turn.</summary>
         [RelayCommand(AllowConcurrentExecutions = true)]
         private async Task ToggleRecordingAsync()
         {
             if (!_ipcClient.IsConnected)
             {
-                VoiceStatus = "Cannot record: Native Rust backend is offline.";
+                VoiceStatus = "Cannot record: SON Rust backend is offline.";
+                VoiceStateLabel = "Unavailable";
                 IsRecording = false;
                 return;
             }
@@ -61,12 +222,22 @@ namespace SON.Desktop.ViewModels
                 IsRecording = false;
                 _listenCts?.Cancel();
                 await _ipcClient.VoiceStopAsync();
-                VoiceStatus = "Stopped listening / playback cancelled.";
+                VoiceStateLabel = "Cancelled";
+                VoiceStatus = "Listening stopped cleanly.";
+                return;
+            }
+
+            if (SelectedLanguage.Contains("Hindi", StringComparison.OrdinalIgnoreCase) && !HindiHinglishAvailable)
+            {
+                VoiceStateLabel = "Model Missing";
+                VoiceStatus = "Hindi/Hinglish Whisper model is not provisioned on this machine. Select English or provision GGML weights.";
                 return;
             }
 
             IsRecording = true;
-            VoiceStatus = "Listening via WASAPI microphone...";
+            VoiceStateLabel = "Listening";
+            VoiceStatus = "Listening via local WASAPI microphone...";
+            _listenCts?.Dispose();
             _listenCts = new CancellationTokenSource();
 
             try
@@ -74,21 +245,27 @@ namespace SON.Desktop.ViewModels
                 var outcome = await _ipcClient.VoiceListenAsync(8, _listenCts.Token);
                 if (outcome.Success)
                 {
+                    RecognizedTranscript = outcome.Transcript;
+                    AssistantVoiceResponse = outcome.Response;
+                    VoiceStateLabel = string.IsNullOrWhiteSpace(outcome.Transcript) ? "Idle" : "Completed";
                     VoiceStatus = string.IsNullOrWhiteSpace(outcome.Transcript)
-                        ? "No speech recognized — try speaking clearly closer to mic."
-                        : $"Heard: \"{outcome.Transcript}\" → {(string.IsNullOrWhiteSpace(outcome.Response) ? "Processed" : outcome.Response)}";
+                        ? "No speech recognized — speak closer to your microphone."
+                        : $"Heard: \"{outcome.Transcript}\"";
                 }
                 else
                 {
-                    VoiceStatus = $"Voice capture notice: {outcome.Response}";
+                    VoiceStateLabel = "Error";
+                    VoiceStatus = $"Voice notice: {outcome.Response}";
                 }
             }
             catch (OperationCanceledException)
             {
+                VoiceStateLabel = "Cancelled";
                 VoiceStatus = "Voice capture cancelled.";
             }
             catch (Exception ex)
             {
+                VoiceStateLabel = "Error";
                 VoiceStatus = $"Voice error: {ex.Message}";
             }
             finally
@@ -96,5 +273,46 @@ namespace SON.Desktop.ViewModels
                 IsRecording = false;
             }
         }
+
+        /// <summary>Speaks the latest assistant voice response (or a readiness test phrase) via local TTS.</summary>
+        [RelayCommand]
+        public async Task SpeakLastResponseAsync()
+        {
+            if (!_ipcClient.IsConnected) return;
+            string toSpeak = string.IsNullOrWhiteSpace(AssistantVoiceResponse)
+                ? "SON local voice playback check ready."
+                : AssistantVoiceResponse;
+
+            IsSpeaking = true;
+            VoiceStateLabel = "Speaking";
+            VoiceStatus = "Speaking locally...";
+            try
+            {
+                var (ok, backend, interrupted) = await _ipcClient.VoiceSpeakAsync(toSpeak);
+                VoiceStateLabel = interrupted ? "Cancelled" : (ok ? "Idle" : "Error");
+                VoiceStatus = ok ? $"Playback complete ({backend})." : $"Playback failed ({backend}).";
+            }
+            finally
+            {
+                IsSpeaking = false;
+            }
+        }
+
+        /// <summary>Cancels any active voice capture and stops backend TTS playback.</summary>
+        [RelayCommand]
+        public async Task StopSpeakingAsync()
+        {
+            _listenCts?.Cancel();
+            if (_ipcClient.IsConnected)
+            {
+                await _ipcClient.VoiceStopAsync();
+            }
+            IsRecording = false;
+            IsSpeaking = false;
+            VoiceStateLabel = "Cancelled";
+            VoiceStatus = "Audio playback & listening stopped.";
+        }
+
+        private static void RunOnUi(Action action) => UiThread.Run(action);
     }
 }

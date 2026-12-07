@@ -1,10 +1,27 @@
+//! Central IPC protocol router for all SON transports (Named Pipe, WebSocket, HTTP).
+//!
+//! Role in SON: Receives `IpcMessageEnvelope` frames from transport servers, enforces
+//! `SON_IPC_TOKEN` verification (`verify_ipc_token` / `handshake`), routes core actions
+//! to `HostAgent` / `SonOrchestrator` subsystems, and delegates prefixed domains
+//! (`workflow.*`, `browser.*`/`computer.*`, `routine.*`/`automation.*`) to specialized handlers.
+//! Invariants:
+//! - Every envelope dispatch records latency and error diagnostics into `orch.diagnostics`.
+//! - Sensitive actions (`system.recovery_action`, `diagnostics.export_bundle`) require explicit
+//!   `confirmed: true` flags, and desktop shell execution is restricted to `ControlledShellRunner`.
+
+use crate::automation_handlers::dispatch_automation_action;
 use crate::computer_use_handlers::dispatch_computer_use_action;
+use crate::diagnostics::{export_support_bundle, preview_support_bundle};
+use crate::python_handlers::dispatch_python_action;
+use crate::v5_handlers::dispatch_v5_action;
 use crate::workflow_handlers::dispatch_workflow_action;
 use chrono::Local;
 use serde_json::{json, Value};
 use son_core::{HostAgent, InterfaceRequest, IpcMessageEnvelope, IpcResponseEnvelope};
 use son_execution::SandboxExecutionRequest;
+use son_runtime::ComponentHealthState;
 use son_security::audit::AuditEventInput;
+use son_telemetry::{DiagnosticCategory, DiagnosticSeverity, OperationErrorClass};
 use son_windows::{ControlledShellRunner, SystemMonitor};
 use std::collections::BTreeMap;
 use std::env;
@@ -23,7 +40,9 @@ impl ProtocolDispatcher {
         Self { host_agent }
     }
 
+    /// Constant-time comparison against `SON_IPC_TOKEN`; returns `true` if no token is configured.
     pub fn verify_ipc_token(provided: Option<&str>) -> bool {
+        // When SON_IPC_TOKEN is unset or blank, local-only IPC transports allow unauthenticated calls.
         let Ok(expected) = env::var("SON_IPC_TOKEN") else {
             return true;
         };
@@ -31,12 +50,15 @@ impl ProtocolDispatcher {
             return true;
         }
         let candidate = provided.unwrap_or_default().trim();
+        // Constant-time byte comparison prevents timing side-channel leaks on the IPC secret.
         bool::from(candidate.as_bytes().ct_eq(expected.trim().as_bytes()))
     }
 
+    /// Dispatches an `IpcMessageEnvelope`, wrapping errors into an envelope and logging slow/failed calls.
     pub async fn dispatch_envelope(&self, req: IpcMessageEnvelope) -> IpcResponseEnvelope {
         let payload = req.payload.unwrap_or_else(|| json!({}));
         let request_id = req.request_id.clone();
+        let t0 = Instant::now();
 
         let (result_payload, error) =
             match self.route_action(&req.action, &payload, &request_id).await {
@@ -47,11 +69,44 @@ impl ProtocolDispatcher {
                 ),
             };
 
-        let mut resp = IpcResponseEnvelope::ok(&req.action, &request_id, result_payload);
+        // Emit diagnostic telemetry for failed calls or slow IPC operations (>= 1000 ms).
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if let Some(ref err_msg) = error {
+            self.host_agent.orchestrator.diagnostics.record(
+                DiagnosticSeverity::Warn,
+                DiagnosticCategory::Error,
+                "ipc",
+                Some(request_id.clone()),
+                None,
+                None,
+                &req.action,
+                elapsed_ms,
+                "error",
+                OperationErrorClass::Transient,
+                err_msg,
+            );
+        } else if elapsed_ms >= 1000.0 {
+            self.host_agent.orchestrator.diagnostics.record(
+                DiagnosticSeverity::Warn,
+                DiagnosticCategory::SlowOperation,
+                "ipc",
+                Some(request_id.clone()),
+                None,
+                None,
+                &req.action,
+                elapsed_ms,
+                "ok",
+                OperationErrorClass::None,
+                format!("Slow IPC call '{}'", req.action),
+            );
+        }
+
+        let mut resp = IpcResponseEnvelope::ok(&request_id, &req.action, result_payload);
         resp.error = error;
         resp
     }
 
+    /// Routes an IPC `action` string to the appropriate orchestrator or sub-handler.
     async fn route_action(
         &self,
         action: &str,
@@ -73,6 +128,7 @@ impl ProtocolDispatcher {
                 let requested_user =
                     str_field(payload, "requested_user_id").unwrap_or("usr_primary");
 
+                // Validate auth_token in constant time and audit-log denied handshakes.
                 if let Ok(expected_token) = env::var("SON_IPC_TOKEN") {
                     if !expected_token.is_empty() {
                         let provided = str_field(payload, "auth_token").unwrap_or_default();
@@ -107,6 +163,17 @@ impl ProtocolDispatcher {
                     .identity
                     .resolve_user_id(requested_user)
                     .unwrap_or_else(|| "usr_primary".to_string());
+                orch.health.set_component_health(
+                    "wpf_desktop",
+                    ComponentHealthState::Healthy,
+                    true,
+                    true,
+                    vec![client_type.to_string(), format!("v{client_version}")],
+                    0.0,
+                    format!("Connected ({client_type})"),
+                    OperationErrorClass::None,
+                    None,
+                );
                 let sess = orch
                     .sessions
                     .create_session(
@@ -133,12 +200,19 @@ impl ProtocolDispatcher {
                     details,
                 });
 
+                let active_prof = orch.v5.profiles.active_profile();
                 Ok(json!({
                     "status": "AUTHENTICATED",
                     "user_id": canon_user,
                     "session_id": sess.session_id,
-                    "server_version": "3.0.0",
+                    "server_version": "5.0.0",
                     "active_model": orch.active_model(),
+                    "active_profile_id": active_prof.profile_id,
+                    "assistant_name": active_prof.identity.name,
+                    "owner_display_name": active_prof.owner_display_name,
+                    "operating_mode": active_prof.operating_mode,
+                    "default_agent_mode": active_prof.default_agent_mode,
+                    "onboarding_completed": active_prof.onboarding.completed,
                     "features_enabled": [
                         "rust_host_agent",
                         "policy_engine",
@@ -151,6 +225,10 @@ impl ProtocolDispatcher {
                         "piper_tts",
                         "winrt_ocr",
                         "durable_workflows_v4",
+                        "v5_multi_profile",
+                        "v5_multi_provider",
+                        "v5_connectors",
+                        "v5_skills",
                     ],
                 }))
             }
@@ -182,6 +260,19 @@ impl ProtocolDispatcher {
                     req.metadata
                         .insert("approval_id".to_string(), json!(app_id));
                 }
+                for key in [
+                    "agent_mode",
+                    "operating_mode",
+                    "provider_id",
+                    "model",
+                    "cloud_confirmed",
+                    "has_file_attachments",
+                    "has_image_attachments",
+                ] {
+                    if let Some(val) = payload.get(key) {
+                        req.metadata.insert(key.to_string(), val.clone());
+                    }
+                }
 
                 let start = Instant::now();
                 let resp = self.host_agent.handle_request(req).await;
@@ -192,6 +283,7 @@ impl ProtocolDispatcher {
                     "response": resp.response_text,
                     "tool_results": resp.tool_results,
                     "pending_approval": resp.pending_approval,
+                    "execution_metadata": resp.execution_metadata,
                     "error": resp.error,
                     "duration_ms": duration_ms,
                     "session_id": payload.get("session_id"),
@@ -262,13 +354,15 @@ impl ProtocolDispatcher {
             }
 
             "memory_list" => {
-                let cat = str_field(payload, "category");
+                let cat = str_field(payload, "category").map(ToOwned::to_owned);
                 let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-                let facts = orch
-                    .memory
-                    .structured
-                    .get_facts(cat, limit)
-                    .map_err(|e| e.to_string())?;
+                let mem = orch.active_memory();
+                let facts = tokio::task::spawn_blocking(move || {
+                    mem.structured.get_facts(cat.as_deref(), limit)
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
                 Ok(json!({
                     "status": "SUCCESS",
                     "facts": facts,
@@ -285,6 +379,9 @@ impl ProtocolDispatcher {
                     return Ok(json!({ "status": "ERROR", "message": "Fact cannot be empty." }));
                 }
                 let cat = str_field(payload, "category").unwrap_or("general");
+                let active_mem = orch.active_memory();
+                // Best-effort semantic indexing: embed via Ollama first, falling back to
+                // structured-only persistence if embedding fails or returns an empty vector.
                 let mut semantic_stored = false;
                 if let Ok(mut embs) = orch
                     .ollama
@@ -293,7 +390,7 @@ impl ProtocolDispatcher {
                 {
                     if let Some(emb) = embs.pop() {
                         if !emb.is_empty() {
-                            orch.memory
+                            active_mem
                                 .remember_fact_with_embedding(&fact, cat, &emb)
                                 .map_err(|e| e.to_string())?;
                             semantic_stored = true;
@@ -301,7 +398,7 @@ impl ProtocolDispatcher {
                     }
                 }
                 if !semantic_stored {
-                    orch.memory
+                    active_mem
                         .remember_fact(&fact, cat)
                         .map_err(|e| e.to_string())?;
                 }
@@ -315,10 +412,12 @@ impl ProtocolDispatcher {
                     .get("id")
                     .and_then(|v| v.as_i64())
                     .ok_or_else(|| "Fact id is required.".to_string())?;
-                let deleted = orch
-                    .memory
-                    .delete_fact_and_vector(fact_id)
-                    .map_err(|e| e.to_string())?;
+                let mem = orch.active_memory();
+                let deleted =
+                    tokio::task::spawn_blocking(move || mem.delete_fact_and_vector(fact_id))
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
                 if deleted {
                     Ok(
                         json!({ "status": "SUCCESS", "message": format!("Fact {fact_id} deleted.") }),
@@ -331,49 +430,109 @@ impl ProtocolDispatcher {
             }
 
             "memory_search" => {
-                let query = str_field(payload, "query").unwrap_or_default().trim();
+                let query = str_field(payload, "query")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
                 if query.is_empty() {
                     return Ok(json!({ "status": "ERROR", "message": "Query cannot be empty." }));
                 }
-                let col = str_field(payload, "collection").unwrap_or("facts");
+                let col = str_field(payload, "collection")
+                    .unwrap_or("facts")
+                    .to_string();
                 let top_k = payload.get("top_k").and_then(|v| v.as_u64()).unwrap_or(5) as usize;
                 let mut embs = orch
                     .ollama
-                    .embed(&orch.config.models.embed_model, &[query.to_string()])
+                    .embed(
+                        &orch.config.models.embed_model,
+                        std::slice::from_ref(&query),
+                    )
                     .await
                     .map_err(|e| e.to_string())?;
                 let qvec = embs.pop().unwrap_or_default();
-                let mut hits = orch
-                    .memory
-                    .vectors
-                    .query(col, &qvec, top_k)
-                    .map_err(|e| e.to_string())?;
-                if hits.len() < top_k {
-                    if let Ok(legacy) = son_memory::VectorStore::search_chroma_documents_readonly(
-                        orch.config.paths.memory_dir.join("chroma.sqlite3"),
-                        query,
-                        top_k - hits.len(),
-                    ) {
-                        hits.extend(legacy);
+                let mem = orch.active_memory();
+                let legacy_chroma = mem.memory_dir.join("chroma.sqlite3");
+                let hits = tokio::task::spawn_blocking(move || -> Result<_, String> {
+                    let mut hits = mem
+                        .vectors
+                        .query(&col, &qvec, top_k)
+                        .map_err(|e| e.to_string())?;
+                    // Backfill remaining slots from legacy read-only Chroma SQLite if available.
+                    if hits.len() < top_k {
+                        if let Ok(legacy) =
+                            son_memory::VectorStore::search_chroma_documents_readonly(
+                                legacy_chroma,
+                                &query,
+                                top_k - hits.len(),
+                            )
+                        {
+                            hits.extend(legacy);
+                        }
                     }
-                }
+                    Ok(hits)
+                })
+                .await
+                .map_err(|e| e.to_string())??;
                 Ok(json!({ "status": "SUCCESS", "matches": hits, "count": hits.len() }))
             }
 
             "hardware_telemetry" => {
-                let sys = SystemMonitor::snapshot();
-                let gpu = orch.gpu.snapshot();
+                let orch_clone = Arc::clone(orch);
+                let ((cpu_percent, _cores, ram_used_bytes, ram_total_bytes), gpu, limits) =
+                    tokio::task::spawn_blocking(move || {
+                        let sys = SystemMonitor::cpu_and_memory();
+                        let gpu = orch_clone.gpu.snapshot();
+                        let limits = orch_clone.refresh_governor_telemetry();
+                        (sys, gpu, limits)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let ollama_active = orch.ollama.is_healthy().await;
                 Ok(json!({
                     "status": "SUCCESS",
-                    "cpu_percent": sys.cpu_percent,
-                    "ram_used_bytes": sys.ram_used_bytes,
-                    "ram_total_bytes": sys.ram_total_bytes,
+                    "cpu_percent": cpu_percent,
+                    "ram_used_bytes": ram_used_bytes,
+                    "ram_total_bytes": ram_total_bytes,
                     "gpu_percent": gpu.gpu_util_percent,
                     "vram_used_bytes": gpu.vram_used_mb * 1024 * 1024,
                     "vram_total_bytes": gpu.vram_total_mb * 1024 * 1024,
                     "ollama_active": ollama_active,
                     "model_name": orch.active_model(),
+                    "configured_mode": limits.configured_mode,
+                    "effective_mode": limits.effective_mode,
+                    "pressure_state": limits.pressure_state,
+                    "telemetry_interval_ms": limits.telemetry_interval_ms,
+                    "background_polling_interval_ms": limits.background_polling_interval_ms,
+                }))
+            }
+
+            "runtime.get_status" | "runtime.get_policy" => {
+                let orch_clone = Arc::clone(orch);
+                let limits =
+                    tokio::task::spawn_blocking(move || orch_clone.refresh_governor_telemetry())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "policy": orch.governor.policy(),
+                    "limits": limits,
+                    "models": orch.model_manager.snapshot(),
+                    "embed_cache": orch.ollama.embed_cache_stats(),
+                }))
+            }
+
+            "runtime.set_mode" => {
+                let raw_mode = str_field(payload, "mode").ok_or_else(|| {
+                    "mode is required (auto, balanced, performance, battery_saver).".to_string()
+                })?;
+                let parsed = son_config::RuntimeMode::from_str_lossy(raw_mode)
+                    .ok_or_else(|| format!("Unsupported runtime mode '{raw_mode}'."))?;
+                let limits = orch.governor.set_mode(parsed);
+                orch.automation.set_governor(Arc::clone(&orch.governor));
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "limits": limits,
+                    "policy": orch.governor.policy(),
                 }))
             }
 
@@ -414,6 +573,7 @@ impl ProtocolDispatcher {
                     .map(str::trim)
                     .filter(|p| !p.is_empty());
 
+                // Fast local path: Windows.Media.Ocr avoids invoking the vision LLM when only OCR is requested.
                 if ocr_only {
                     let ocr_text =
                         if let Some(p) = image_path.filter(|p| std::path::Path::new(p).is_file()) {
@@ -515,7 +675,9 @@ impl ProtocolDispatcher {
                     .into_iter()
                     .find(|i| i.id == id)
                     .ok_or_else(|| format!("Automation '{id}' not found"))?;
-                let output = run_safe_desktop_command(&target.command).await?;
+                let output =
+                    run_safe_desktop_command(&target.command, Some(&orch.config.paths.root_dir))
+                        .await?;
                 let _ = orch.desktop_automations.mark_run(id, "Success");
                 Ok(json!({
                     "status": "SUCCESS",
@@ -527,7 +689,8 @@ impl ProtocolDispatcher {
             "task_execute" => {
                 let cmd = str_field(payload, "command")
                     .ok_or_else(|| "command is required".to_string())?;
-                let output = run_safe_desktop_command(cmd).await?;
+                let output =
+                    run_safe_desktop_command(cmd, Some(&orch.config.paths.root_dir)).await?;
                 Ok(json!({ "status": "SUCCESS", "output": output }))
             }
 
@@ -771,6 +934,123 @@ impl ProtocolDispatcher {
                 "sapi_voices": son_voice::LocalTtsEngine::list_sapi_voices(),
             })),
 
+            "system.health" => {
+                let force = payload
+                    .get("force")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let health_snapshot = orch.health_probes_cached_or_refresh(force).await;
+                let limits = orch.governor.evaluate_current();
+                let sample = orch.governor.latest_sample();
+                let breakers = orch.circuit_breakers.snapshots();
+                let tasks = orch.supervision.tasks_snapshot();
+                let stages = orch.supervision.startup_stages();
+                let shutdown_steps = orch.supervision.shutdown_steps();
+                let mm = orch.model_manager.snapshot();
+                let active_workflows = orch
+                    .workflow
+                    .store
+                    .list_workflows(Some(son_workflow::WorkflowState::Running), 200)
+                    .map(|list| list.len())
+                    .unwrap_or(0);
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "overall_status": health_snapshot.status,
+                    "health_snapshot": health_snapshot,
+                    "limits": limits,
+                    "resource_sample": sample,
+                    "circuit_breakers": breakers,
+                    "supervised_tasks": tasks,
+                    "startup_stages": stages,
+                    "shutdown_steps": shutdown_steps,
+                    "model_resources": mm,
+                    "active_workflows": active_workflows,
+                    "active_browser_sessions": orch.browser.active_session_count(),
+                    "ipc_connections": crate::active_ipc_connections(),
+                }))
+            }
+
+            "system.diagnostics" => {
+                let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+                let comp = str_field(payload, "component");
+                let cat = str_field(payload, "category").and_then(|c| match c {
+                    "operation" => Some(DiagnosticCategory::Operation),
+                    "error" => Some(DiagnosticCategory::Error),
+                    "slow_operation" => Some(DiagnosticCategory::SlowOperation),
+                    "recovery" => Some(DiagnosticCategory::Recovery),
+                    "health_transition" => Some(DiagnosticCategory::HealthTransition),
+                    "resource_pressure" => Some(DiagnosticCategory::ResourcePressure),
+                    "circuit_breaker" => Some(DiagnosticCategory::CircuitBreaker),
+                    "lifecycle" => Some(DiagnosticCategory::Lifecycle),
+                    _ => None,
+                });
+                let snap = orch.diagnostics.snapshot(limit, cat, comp);
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "diagnostics": snap,
+                    "circuit_breakers": orch.circuit_breakers.snapshots(),
+                }))
+            }
+
+            "system.diagnostics.clear" => {
+                orch.diagnostics.clear_records();
+                orch.audit.log_event(AuditEventInput {
+                    event_type: "DIAGNOSTICS_BUFFER_CLEARED",
+                    actor: "usr_primary",
+                    session_id: "",
+                    request_id: Some(request_id),
+                    tool_name: Some("system.diagnostics.clear"),
+                    arguments: None,
+                    risk_level: Some("LOW"),
+                    approval_id: None,
+                    status: "ALLOWED",
+                    details: BTreeMap::new(),
+                });
+                Ok(json!({ "status": "SUCCESS", "cleared": true }))
+            }
+
+            "system.recovery_action" => {
+                let comp = str_field(payload, "component")
+                    .ok_or_else(|| "component is required".to_string())?;
+                let confirmed = payload
+                    .get("confirmed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                // Disruptive recovery actions (DB backup restore, browser/MCP reset) require explicit confirmation.
+                if matches!(
+                    comp.trim().to_ascii_lowercase().as_str(),
+                    "sqlite_backup" | "browser" | "browser_sessions" | "mcp"
+                ) && !confirmed
+                {
+                    return Err(format!(
+                        "Explicit user confirmation ('confirmed: true') is required before recovering '{comp}'."
+                    ));
+                }
+                let res = orch.recover_subsystem(comp, Some(request_id)).await?;
+                Ok(json!({ "status": "SUCCESS", "result": res }))
+            }
+
+            "diagnostics.preview_bundle" => {
+                let preview = preview_support_bundle(orch).await;
+                Ok(json!({ "status": "SUCCESS", "preview": preview }))
+            }
+
+            "diagnostics.export_bundle" => {
+                let confirmed = payload
+                    .get("confirmed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !confirmed {
+                    return Err(
+                        "Support bundle export requires user inspection and confirmation ('confirmed: true').".to_string()
+                    );
+                }
+                let path = str_field(payload, "path")
+                    .ok_or_else(|| "Target .zip path is required".to_string())?;
+                export_support_bundle(orch, path, Some(request_id)).await
+            }
+
+            // Domain sub-dispatchers grouped by action prefix.
             a if a.starts_with("workflow.") => {
                 dispatch_workflow_action(orch, a, payload, request_id).await
             }
@@ -779,12 +1059,36 @@ impl ProtocolDispatcher {
                 dispatch_computer_use_action(orch, a, payload, request_id).await
             }
 
+            a if a.starts_with("routine.") || a.starts_with("automation.") => {
+                dispatch_automation_action(orch, a, payload, request_id).await
+            }
+
+            a if a.starts_with("python.") => {
+                dispatch_python_action(orch, a, payload, request_id).await
+            }
+
+            a if a.starts_with("profile.")
+                || a.starts_with("onboarding.")
+                || a.starts_with("privacy.")
+                || a.starts_with("provider.")
+                || a.starts_with("usage.")
+                || a.starts_with("connector.")
+                || a.starts_with("skill.")
+                || a.starts_with("memory.") =>
+            {
+                dispatch_v5_action(orch, a, payload, request_id).await
+            }
+
             _ => Err(format!("Unknown IPC action: '{action}'")),
         }
     }
 }
 
-async fn run_safe_desktop_command(command: &str) -> Result<String, String> {
+/// Executes desktop automation/task commands through an explicit allowlist (`git`, `docker`, `get-process`).
+async fn run_safe_desktop_command(
+    command: &str,
+    workspace_root: Option<&std::path::Path>,
+) -> Result<String, String> {
     let trimmed = command.trim();
     if trimmed.is_empty() {
         return Err("Empty command".to_string());
@@ -799,7 +1103,7 @@ async fn run_safe_desktop_command(command: &str) -> Result<String, String> {
             .map(ToOwned::to_owned)
             .collect();
         let out = runner
-            .run("git", &parts, None, 20)
+            .run("git", &parts, workspace_root, 20)
             .await
             .map_err(|e| e.to_string())?;
         return Ok(if out.stdout.is_empty() {

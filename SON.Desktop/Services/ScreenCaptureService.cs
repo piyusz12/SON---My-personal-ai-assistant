@@ -1,4 +1,9 @@
 // SON.Desktop/Services/ScreenCaptureService.cs — High-Performance Native GDI Screen Capture with Handle Guards
+//
+// Architectural role in SON.Desktop:
+//   - Uses Win32 GDI BitBlt directly to capture the primary display without spawning external tools.
+//   - Freezes the resulting BitmapSource so it can be safely bound across threads, and guarantees all GDI/DC
+//     handles are released in the finally block.
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -8,6 +13,9 @@ using System.Windows.Media.Imaging;
 
 namespace SON.Desktop.Services
 {
+    /// <summary>
+    /// Win32 GDI screen capture implementation with deterministic DC/bitmap cleanup.
+    /// </summary>
     public class ScreenCaptureService : IScreenCaptureService
     {
         [DllImport("user32.dll")]
@@ -44,6 +52,9 @@ namespace SON.Desktop.Services
         private const int SM_CXSCREEN = 0;
         private const int SM_CYSCREEN = 1;
 
+        /// <summary>
+        /// Captures the primary display via GDI <c>BitBlt</c> and returns a frozen WPF <see cref="BitmapSource"/>.
+        /// </summary>
         public BitmapSource? CapturePrimaryDisplay()
         {
             IntPtr hDesk = IntPtr.Zero;
@@ -104,6 +115,10 @@ namespace SON.Desktop.Services
             }
         }
 
+        /// <summary>
+        /// Captures the primary display and writes a PNG file into <see cref="SonPaths.ScreenshotsDirectory"/>
+        /// (or <paramref name="targetFilePath"/> if specified).
+        /// </summary>
         public string CaptureAndSaveDisplay(string? targetFilePath = null)
         {
             var bsrc = CapturePrimaryDisplay();

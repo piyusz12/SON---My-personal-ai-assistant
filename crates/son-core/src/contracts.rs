@@ -1,3 +1,18 @@
+//! Canonical wire and domain contracts shared across Rust IPC, C# WPF, CLI, Voice, and Automation.
+//!
+//! Role in SON architecture:
+//! - Defines `InterfaceRequest` / `InterfaceResponse` (internal orchestration contract)
+//!   and `IpcMessageEnvelope` / `IpcResponseEnvelope` / `HandshakePayload` (wire contract
+//!   matching `SON.Desktop/Models/IpcMessages.cs`).
+//! - Enforces the client interface allowlist (`VALID_INTERFACE_IDENTIFIERS`) at the
+//!   untrusted boundary before requests reach `HostAgent` or `SonOrchestrator`.
+//!
+//! Crucial invariants:
+//! - Empty `user_id` or unknown `interface` identifiers are rejected immediately via
+//!   `InterfaceRequest::validate`.
+//! - Enum serialization uses `snake_case` (e.g. `PendingApproval` -> `"pending_approval"`)
+//!   for exact parity with Python and C# clients.
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -234,6 +249,7 @@ pub struct IpcResponseEnvelope {
 }
 
 impl IpcResponseEnvelope {
+    /// Construct a successful `RESPONSE` envelope correlating `request_id` and `action`.
     pub fn ok(request_id: impl Into<String>, action: impl Into<String>, payload: Value) -> Self {
         Self {
             protocol_version: "1.0".to_string(),
@@ -247,6 +263,7 @@ impl IpcResponseEnvelope {
         }
     }
 
+    /// Construct an error `RESPONSE` envelope preserving the correlated `request_id` and `action`.
     pub fn err(
         request_id: impl Into<String>,
         action: impl Into<String>,

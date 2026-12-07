@@ -1,3 +1,13 @@
+//! Central policy-gated tool executor (`ActionExecutor`).
+//!
+//! Role in SON: Invoked by `ExecutionRouter` (and directly in tests) as the mandatory gate
+//! before any tool registered in `DefensiveToolRegistry` runs.
+//! Invariants:
+//! - Order of checks: registry lookup -> JSON schema argument validation ->
+//!   `SecurityPolicyEngine::evaluate_action` -> 1.5s per-session call deduplication ->
+//!   optional `windows_lock` serialization for GUI/desktop tools -> bounded `tokio::time::timeout`.
+//! - All successful tool outputs are scrubbed with `redact_secrets` before returning.
+
 use dashmap::DashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,6 +20,7 @@ use tokio::sync::Mutex;
 
 const DEDUP_WINDOW_SECS: f64 = 1.5;
 
+/// Windows desktop/UIA tools that mutate shared foreground/OS state and must not run concurrently.
 const WINDOWS_SERIALIZED_TOOLS: &[&str] = &[
     "open_application",
     "close_application",
@@ -26,6 +37,7 @@ const WINDOWS_SERIALIZED_TOOLS: &[&str] = &[
     "uia_set_element_value",
 ];
 
+/// Terminal outcome state of a single `ActionExecutor::execute` call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
@@ -36,6 +48,7 @@ pub enum ActionStatus {
     Error,
 }
 
+/// Complete execution record returned by `ActionExecutor::execute`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionOutcome {
     pub tool: String,
@@ -75,6 +88,7 @@ impl ActionExecutor {
         }
     }
 
+    /// Validates, authorizes, deduplicates, optionally serializes, and runs `tool_name` with timeout.
     pub async fn execute(
         &self,
         tool_name: &str,
@@ -83,6 +97,7 @@ impl ActionExecutor {
         approval_id: Option<&str>,
     ) -> ActionOutcome {
         let start = Instant::now();
+        // 1. Registry check: fail closed on unknown/hallucinated tool names.
         let def = match self.registry.get_definition(tool_name) {
             Some(d) => d,
             None => {
@@ -101,6 +116,7 @@ impl ActionExecutor {
             }
         };
 
+        // 2. Schema validation: coerce defaults and reject missing/mistyped arguments.
         let validated_args = match def.validate_arguments(&arguments) {
             Ok(v) => v,
             Err(e) => {
@@ -117,6 +133,7 @@ impl ActionExecutor {
             }
         };
 
+        // 3. Zero-trust policy + HMAC approval check (consumes approval_id on High-risk calls).
         let decision = self.policy_engine.evaluate_action(
             tool_name,
             &validated_args,
@@ -143,6 +160,7 @@ impl ActionExecutor {
             };
         }
 
+        // 4. Short-window deduplication suppresses accidental double-fires within the same session.
         let args_hash = canonical_args_hash(&validated_args);
         let dedup_key = format!("{}:{tool_name}:{args_hash}", ctx.session_id);
         if let Some(entry) = self.recent_calls.get(&dedup_key) {
@@ -153,6 +171,7 @@ impl ActionExecutor {
             }
         }
 
+        // 5. Serialize GUI/OS-mutating tools under `windows_lock` and enforce tool timeout.
         let needs_lock = WINDOWS_SERIALIZED_TOOLS.contains(&tool_name);
         let timeout_dur = Duration::from_secs_f64(def.timeout_seconds.clamp(1.0, 300.0));
 
@@ -171,6 +190,7 @@ impl ActionExecutor {
             .await
         };
 
+        // 6. Redact any credentials in tool output and cache successful calls for dedup window.
         let outcome = match exec_res {
             Ok(Ok(val)) => ActionOutcome {
                 tool: tool_name.to_string(),

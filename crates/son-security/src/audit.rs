@@ -1,3 +1,14 @@
+//! Append-only JSONL security audit logger, secret scrubber, and canonical argument hasher.
+//!
+//! Role in SON: Persists all security-relevant events (approvals, policy blocks, IPC auth,
+//! sandbox denials, privacy toggles) to `logs/security_audit.jsonl`, and supplies `redact_secrets`
+//! / `canonical_args_hash` across `son-security`, `son-execution`, and `son-ipc`.
+//! Invariants:
+//! - Both `arguments` and `details` are recursively redacted before writing to disk.
+//! - File appends and tail reads synchronize on `write_lock` (`parking_lot::Mutex`) to keep
+//!   JSONL lines atomic without partial writes.
+//! - `canonical_args_hash` sorts object keys recursively so HMAC bindings are key-order invariant.
+
 use chrono::Utc;
 use parking_lot::Mutex;
 use regex::Regex;
@@ -202,6 +213,7 @@ impl SecurityAuditLogger {
             details: safe_details,
         };
 
+        // Serialize writes and reads under `write_lock` so appended JSONL lines are never interleaved.
         let _guard = self.write_lock.lock();
         match OpenOptions::new()
             .create(true)
@@ -227,6 +239,7 @@ impl SecurityAuditLogger {
 
     /// Read up to `limit` most recent audit events (compatible with existing Python JSONL records).
     pub fn get_recent_events(&self, limit: usize) -> Vec<Value> {
+        // Maintain a bounded sliding window (`VecDeque`) so reading large logs stays O(limit) memory.
         let _guard = self.write_lock.lock();
         let Ok(file) = fs::File::open(&self.log_path) else {
             return Vec::new();

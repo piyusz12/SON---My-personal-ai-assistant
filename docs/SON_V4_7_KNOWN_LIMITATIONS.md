@@ -1,0 +1,7 @@
+# SON V4.7 — Known Limitations
+
+1. **OS Kernel Network Firewall (WFP) Not Installed:** Outbound socket calls from unprivileged Python workers are blocked cooperatively in-process (`common/protocol.py`) and child shell trees are blocked by `WinJobObject` `ActiveProcessLimit`, rather than per-PID Windows Filtering Platform (WFP) kernel firewall rules. Native C extensions calling raw WinSock directly without Python's `socket` module would not hit the cooperative Python wrapper.
+2. **Optional C++ Layer Deferred:** No C++ extension DLL was added in V4.7 because all existing hot paths are native Rust (`windows`, `nvml-wrapper`, `cpal`, `rusqlite`) or Python (`numpy`, `pypdf`). Future C++ extensions must follow the C ABI profiling gate in `docs/SON_V4_7_LANGUAGE_RESPONSIBILITY_MATRIX.md`.
+3. **Host Pre-Existing Voice & External Items:** As in V4.6, offline Hindi/Hinglish Whisper GGML weights, external E2B microVM execution (`E2B_API_KEY`), and external live MCP servers remain environment-dependent.
+4. **Windows-Focused Sandbox:** Process containment (`WinJobObject`) specifically targets Windows 11 x64 (`crates/son-windows`).
+5. **Virtualenv Launcher Process Count:** `uv`-managed `.venv\Scripts\python.exe` on Windows uses a trampoline launcher alongside `python.exe` (2 processes); `ActiveProcessLimit` accounts for this (`2` for venvs vs `1` for direct executables) while still blocking child `subprocess` trees when `allow_subprocess = false`.

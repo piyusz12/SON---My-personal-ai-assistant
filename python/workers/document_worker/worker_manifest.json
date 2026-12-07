@@ -1,0 +1,107 @@
+{
+  "schema_version": "1.0",
+  "worker_id": "document_worker",
+  "version": "1.0.0",
+  "display_name": "Document Processing Worker",
+  "description": "Bounded PDF, DOCX, CSV, JSON, and Markdown extraction, table parsing, metadata, hashing, and extractive summaries.",
+  "entrypoint": "worker.py",
+  "python_min_version": "3.12",
+  "python_max_version": "3.15",
+  "required_packages": [],
+  "optional_dependency_group": "doc",
+  "enabled_by_default": true,
+  "permissions": {
+    "allowed_roots": ["workspace", "data"],
+    "allowed_write_roots": [],
+    "allow_network": false,
+    "allow_subprocess": false,
+    "allow_arbitrary_code": false,
+    "required_models": [],
+    "allowed_file_formats": [".pdf", ".docx", ".txt", ".md", ".csv", ".json"]
+  },
+  "limits": {
+    "max_input_bytes": 1048576,
+    "max_output_bytes": 4194304,
+    "memory_budget_mb": 512,
+    "cpu_percent_budget": 50,
+    "vram_budget_mb": 0,
+    "max_concurrency": 1,
+    "default_timeout_ms": 30000,
+    "idle_shutdown_secs": 120,
+    "max_restarts": 3
+  },
+  "operations": [
+    {
+      "name": "extract_text",
+      "description": "Extract bounded plain text and SHA-256 digest from PDF, DOCX, CSV, JSON, Markdown, or TXT files.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".pdf", ".docx", ".txt", ".md", ".csv", ".json"],
+      "parameters": {
+        "path": { "type": "string", "description": "Readable file path within allowed roots." },
+        "max_chars": { "type": "integer", "description": "Maximum characters returned (100..200000).", "default": 50000 }
+      }
+    },
+    {
+      "name": "extract_metadata",
+      "description": "Extract document metadata, size, SHA-256 hash, page/paragraph counts without full text dump.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".pdf", ".docx", ".txt", ".md", ".csv", ".json"],
+      "parameters": {
+        "path": { "type": "string", "description": "Readable file path within allowed roots." }
+      }
+    },
+    {
+      "name": "extract_tables",
+      "description": "Extract structured tables from DOCX documents or delimited CSV files.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".docx", ".csv"],
+      "parameters": {
+        "path": { "type": "string", "description": "Path to .docx or .csv file." },
+        "max_rows": { "type": "integer", "description": "Maximum rows per table (1..500).", "default": 200 }
+      }
+    },
+    {
+      "name": "extract_pdf",
+      "description": "Extract bounded page-by-page text, metadata, and SHA-256 hash from a PDF document.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".pdf"],
+      "parameters": {
+        "path": { "type": "string", "description": "Path to .pdf file." },
+        "max_pages": { "type": "integer", "description": "Maximum pages to inspect (1..100).", "default": 30 },
+        "max_chars": { "type": "integer", "description": "Maximum total characters returned.", "default": 50000 }
+      }
+    },
+    {
+      "name": "extract_docx",
+      "description": "Extract bounded paragraphs, tables, metadata, and SHA-256 hash from a DOCX document.",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".docx"],
+      "parameters": {
+        "path": { "type": "string", "description": "Path to .docx file." },
+        "max_chars": { "type": "integer", "description": "Maximum text characters returned.", "default": 50000 }
+      }
+    },
+    {
+      "name": "extract_structured_summary",
+      "description": "Produce a structured JSON document brief (headings, metadata, hash, and extractive key sentences).",
+      "risk_tier": "low",
+      "idempotent": true,
+      "required": ["path"],
+      "allowed_file_formats": [".pdf", ".docx", ".txt", ".md", ".csv", ".json"],
+      "parameters": {
+        "path": { "type": "string", "description": "Readable file path within allowed roots." },
+        "max_sentences": { "type": "integer", "description": "Number of key sentences (1..12).", "default": 5 }
+      }
+    }
+  ]
+}

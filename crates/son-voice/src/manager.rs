@@ -1,3 +1,9 @@
+//! Voice session coordinator managing turn state, VAD barge-in, STT, and TTS.
+//!
+//! Coordinates `cpal` WASAPI capture and playback with `EnergyVad` speech
+//! detection, `OfflineSttEngine` transcription, and `LocalTtsEngine` synthesis
+//! so incoming user speech can interrupt active TTS playback immediately.
+
 use crate::audio::{list_audio_devices, record_utterance_pcm_i16, AudioDeviceSummary};
 use crate::stt::{OfflineSttEngine, SttError, SttResult};
 use crate::tts::{LocalTtsEngine, TtsBackendUsed, TtsError};
@@ -9,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Lifecycle state of the voice pipeline used to coordinate barge-in and capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceState {
@@ -18,6 +25,7 @@ pub enum VoiceState {
     Speaking,
 }
 
+/// Configuration for wake word, audio sampling, VAD sensitivity, and optional model binaries.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceConfig {
     pub wake_word: String,
@@ -45,6 +53,7 @@ impl Default for VoiceConfig {
     }
 }
 
+/// Outcome metrics and transcript from a single capture-transcribe-speak voice turn.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceTurnResult {
     pub transcript: String,
@@ -105,28 +114,34 @@ impl VoiceManager {
         list_audio_devices().unwrap_or_default()
     }
 
+    /// Process an incoming PCM frame through VAD and raise barge-in if speech interrupts TTS.
     pub fn feed_audio_frame(&self, pcm_i16: &[i16]) -> (VadDecision, f32) {
         let (decision, rms) = self.vad.write().process_pcm_i16(pcm_i16);
+        // Trigger barge-in cancellation whenever sustained speech is detected while speaking.
         if decision == VadDecision::Speech && *self.state.read() == VoiceState::Speaking {
             self.barge_in_requested.store(true, Ordering::SeqCst);
         }
         (decision, rms)
     }
 
+    /// Signal both active microphone capture and TTS playback to abort immediately.
     pub fn request_stop_all(&self) {
         self.listen_stop_requested.store(true, Ordering::SeqCst);
         self.barge_in_requested.store(true, Ordering::SeqCst);
     }
 
+    /// Atomically read and clear the pending barge-in interruption flag.
     pub fn consume_barge_in(&self) -> bool {
         self.barge_in_requested.swap(false, Ordering::SeqCst)
     }
 
+    /// Case-insensitive substring check for the configured wake word.
     pub fn contains_wake_word(&self, transcript: &str) -> bool {
         let clean = transcript.trim().to_ascii_lowercase();
         clean.contains(&self.config.wake_word.to_ascii_lowercase())
     }
 
+    /// Record a VAD-endpointed microphone utterance and transcribe it offline.
     pub fn capture_and_transcribe(&self, max_secs: u64) -> Result<SttResult, SttError> {
         self.listen_stop_requested.store(false, Ordering::SeqCst);
         self.set_state(VoiceState::Listening);
@@ -138,6 +153,7 @@ impl VoiceManager {
         );
         self.set_state(VoiceState::Processing);
 
+        // Ensure state returns to Idle if microphone capture fails before transcription.
         let (samples, _) = cap.map_err(|e| {
             self.set_state(VoiceState::Idle);
             SttError::RecognitionFailed(e.to_string())
@@ -151,10 +167,12 @@ impl VoiceManager {
         res
     }
 
+    /// Synthesize and play `text` on the default output device, aborting on barge-in.
     pub fn speak_interruptible(&self, text: &str) -> Result<(TtsBackendUsed, bool), TtsError> {
         self.speak_on_device(text, None)
     }
 
+    /// Synthesize and play `text` on an optional named output device, aborting on barge-in.
     pub fn speak_on_device(
         &self,
         text: &str,

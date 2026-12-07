@@ -1,3 +1,16 @@
+//! Versioned SQLite schema migrations for `WorkflowStore`.
+//!
+//! # Role in SON
+//! Creates and upgrades the relational schema for workflows, DAG steps, append-only monotonic
+//! event logs, workflow-scoped HMAC approvals, and execution checkpoints inside `son_workflows.db`.
+//!
+//! # Persistence Invariants
+//! - Each migration runs inside a single SQLite transaction and records its version in
+//!   `schema_migrations` so partial DDL states cannot persist on crash.
+//! - Child tables (`workflow_steps`, `workflow_events`, `workflow_approvals`,
+//!   `workflow_checkpoints`) enforce `FOREIGN KEY ... ON DELETE CASCADE` (enabled via
+//!   `PRAGMA foreign_keys = ON` in `WorkflowStore::open`).
+
 use crate::error::WorkflowError;
 use chrono::Utc;
 use rusqlite::Connection;
@@ -8,6 +21,7 @@ struct Migration {
     sql: &'static str,
 }
 
+// Ordered list of idempotent SQLite schema migrations; append new versions rather than editing v1.
 const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
     name: "initial_v4_workflow_schema",
@@ -131,6 +145,7 @@ const MIGRATIONS: &[Migration] = &[Migration {
     "#,
 }];
 
+/// Apply any pending SQLite migrations transactionally against `conn`.
 pub fn run_migrations(conn: &mut Connection) -> Result<(), WorkflowError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -159,6 +174,7 @@ pub fn run_migrations(conn: &mut Connection) -> Result<(), WorkflowError> {
     Ok(())
 }
 
+/// Return the highest applied migration version, or `0` if none have run.
 pub fn schema_version(conn: &Connection) -> Result<i64, WorkflowError> {
     let ver: Option<i64> =
         conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {

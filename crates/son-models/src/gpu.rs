@@ -1,12 +1,32 @@
+//! Hardware GPU telemetry via NVIDIA NVML and 95% VRAM budget enforcement.
+//!
+//! Role in SON architecture:
+//! - Supplies real-time RTX 4060 (8 GB) VRAM usage, GPU utilization, and temperature
+//!   to `SonOrchestrator` (`son-core`), `AdaptiveResourceGovernor` (`son-runtime`),
+//!   and `ModelResourceManager` (`resource_manager.rs`).
+//! - Tracks logical per-slot VRAM reservations (`reserve` / `release`) to block
+//!   allocations that would push projected usage past `MAX_VRAM_PERCENT` (95%).
+//!
+//! Crucial invariants:
+//! - NVML initialization happens once lazily (`SHARED_NVML`); if NVML drivers are
+//!   unavailable, `snapshot` degrades gracefully to an 8188 MB fallback budget backed
+//!   by tracked reservations without crashing.
+
 use nvml_wrapper::Nvml;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use thiserror::Error;
 
+static SHARED_NVML: LazyLock<Mutex<Option<Nvml>>> = LazyLock::new(|| Mutex::new(Nvml::init().ok()));
+
+/// Hard upper ceiling on VRAM occupancy percentage (safety guardrail).
 pub const MAX_VRAM_PERCENT: f64 = 95.0;
+/// Hard upper ceiling on GPU compute utilization percentage (safety guardrail).
 pub const MAX_COMPUTE_PERCENT: f64 = 95.0;
 
+/// GPU telemetry and VRAM reservation errors.
 #[derive(Debug, Error)]
 pub enum GpuError {
     #[error("NVML unavailable: {0}")]
@@ -16,6 +36,7 @@ pub enum GpuError {
     VramCeilingExceeded { projected_mb: u64, limit_mb: u64 },
 }
 
+/// Point-in-time hardware GPU metrics combined with logical slot reservations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GpuMetricsSnapshot {
     pub nvml_available: bool,
@@ -31,7 +52,6 @@ pub struct GpuMetricsSnapshot {
 
 /// Hardware-aware RTX 4060 (8 GB VRAM) NVML telemetry & 95% budget guard.
 pub struct GpuManager {
-    nvml: Option<Nvml>,
     reservations: Mutex<HashMap<String, u64>>,
     fallback_total_mb: u64,
 }
@@ -39,7 +59,7 @@ pub struct GpuManager {
 impl std::fmt::Debug for GpuManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuManager")
-            .field("nvml_available", &self.nvml.is_some())
+            .field("nvml_available", &SHARED_NVML.lock().is_some())
             .finish()
     }
 }
@@ -52,17 +72,18 @@ impl Default for GpuManager {
 
 impl GpuManager {
     pub fn new() -> Self {
-        let nvml = Nvml::init().ok();
+        let _ = &*SHARED_NVML;
         Self {
-            nvml,
             reservations: Mutex::new(HashMap::new()),
             fallback_total_mb: 8188,
         }
     }
 
+    /// Query live NVML device 0 metrics, falling back to tracked reservations if NVML is absent.
     pub fn snapshot(&self) -> GpuMetricsSnapshot {
         let reserved_mb: u64 = self.reservations.lock().values().copied().sum();
-        if let Some(ref nvml) = self.nvml {
+        let guard = SHARED_NVML.lock();
+        if let Some(ref nvml) = *guard {
             if let Ok(dev) = nvml.device_by_index(0) {
                 let name = dev
                     .name()
@@ -95,6 +116,7 @@ impl GpuManager {
             }
         }
 
+        // Fallback path for headless/non-NVIDIA environments using logical reservation accounting.
         let used_pct = (reserved_mb as f64 / self.fallback_total_mb as f64) * 100.0;
         GpuMetricsSnapshot {
             nvml_available: false,
@@ -109,10 +131,12 @@ impl GpuManager {
         }
     }
 
+    /// Reserve `vram_mb` for `slot` unless total reservations would exceed 95% of `vram_total_mb`.
     pub fn reserve(&self, slot: &str, vram_mb: u64) -> Result<(), GpuError> {
         let snap = self.snapshot();
         let limit_mb = ((snap.vram_total_mb as f64) * (MAX_VRAM_PERCENT / 100.0)) as u64;
         let mut guard = self.reservations.lock();
+        // Exclude `slot` itself so re-reserving or resizing an existing slot is idempotent.
         let current_other: u64 = guard
             .iter()
             .filter(|(k, _)| k.as_str() != slot)

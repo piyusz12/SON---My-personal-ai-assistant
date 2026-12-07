@@ -1,3 +1,12 @@
+//! Concurrent session registry enforcing user ownership, TTL expiration, and revocation.
+//!
+//! Role in SON: Called by `create_trusted_context`, `son-ipc` handshakes, and workflow handlers
+//! to issue and validate `sess_*` identifiers.
+//! Invariants:
+//! - Sessions are stored in a `DashMap` keyed by `session_id` for lock-free sharded concurrency.
+//! - Cross-user session access is rejected and logged as `CROSS_USER_SESSION_REJECTED`.
+//! - Expired sessions are marked `SessionStatus::Expired` lazily upon validation.
+
 use crate::audit::{AuditEventInput, SecurityAuditLogger};
 use crate::identity::IdentityManager;
 use dashmap::DashMap;
@@ -7,6 +16,7 @@ use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
+/// Lifecycle state of an authenticated user session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SessionStatus {
@@ -15,6 +25,7 @@ pub enum SessionStatus {
     Revoked,
 }
 
+/// In-memory session record binding a `session_id` to a canonical user and interface.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub session_id: String,
@@ -61,6 +72,7 @@ impl SessionManager {
         }
     }
 
+    /// Creates a new active session for a validated non-guest user and optionally audits it.
     pub fn create_session(
         &self,
         user_id: &str,
@@ -167,6 +179,7 @@ impl SessionManager {
             return Err(format!("Session '{session_id}' has expired."));
         }
 
+        // Compare resolved canonical user IDs so aliases (e.g. "father" vs "usr_primary") match cleanly.
         let caller_canon = identity
             .resolve_user_id(user_id)
             .unwrap_or_else(|| user_id.to_string());
@@ -212,6 +225,7 @@ impl SessionManager {
         Ok(cloned)
     }
 
+    /// Marks an existing session as `Revoked` so subsequent validations fail immediately.
     pub fn revoke_session(&self, session_id: &str) -> bool {
         if let Some(mut entry) = self.sessions.get_mut(session_id) {
             entry.status = SessionStatus::Revoked;

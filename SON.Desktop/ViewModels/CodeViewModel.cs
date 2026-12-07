@@ -1,4 +1,8 @@
 // SON.Desktop/ViewModels/CodeViewModel.cs — AI Developer Coding Workspace
+//
+// Architectural role in SON.Desktop:
+//   - Auxiliary developer studio for loading/saving local source files, running AI code actions
+//     (Explain, Refactor, Bugs, Tests) via `SendChatAsync`, and executing policy-checked commands via `ExecuteTaskCommandAsync`.
 using System;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
@@ -11,6 +15,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for editing local code files, requesting AI code reviews/tests, and running policy-gated terminal commands.
+    /// </summary>
     public partial class CodeViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -48,6 +55,7 @@ namespace SON.Desktop.ViewModels
             TerminalLogs.Add($"[{DateTime.Now:HH:mm:ss}] [SON Terminal] Ready. Workspace: C:\\AI\\SON");
         }
 
+        /// <summary>Loads the specified source file into the code editor buffer.</summary>
         [RelayCommand]
         public void LoadSourceFile(string path)
         {
@@ -71,6 +79,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Writes the edited <see cref="CodeSnippet"/> buffer back to <see cref="ActiveFilePath"/>.</summary>
         [RelayCommand]
         public void SaveActiveFile()
         {
@@ -88,6 +97,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Runs an AI code-assistance prompt (Explain, Refactor, Bugs, Tests) against the active buffer.</summary>
         [RelayCommand]
         public async Task ExecuteCodeActionAsync(string action)
         {
@@ -143,6 +153,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Executes <see cref="TerminalInput"/> through the Rust backend's policy-enforced <c>task_execute</c> RPC.</summary>
         [RelayCommand]
         public async Task RunTerminalCommandAsync()
         {
@@ -151,7 +162,7 @@ namespace SON.Desktop.ViewModels
             string cmd = TerminalInput.Trim();
             IsRunningTerminal = true;
             StatusMessage = $"Executing via Rust IPC: {cmd}...";
-            TerminalLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] > {cmd}");
+            TerminalLogs.Add($"[{DateTime.Now:HH:mm:ss}] > {cmd}");
 
             var sw = Stopwatch.StartNew();
 
@@ -165,16 +176,16 @@ namespace SON.Desktop.ViewModels
                     var lines = outcome.Output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
                     foreach (var line in lines)
                     {
-                        TerminalLogs.Insert(0, $"  {line}");
+                        TerminalLogs.Add($"  {line}");
                     }
                 }
 
-                TerminalLogs.Insert(0, $"[{DateTime.Now:HH:mm:ss}] Command {(outcome.Success ? "succeeded" : "blocked/failed")} in {sw.ElapsedMilliseconds}ms");
+                TerminalLogs.Add($"[{DateTime.Now:HH:mm:ss}] Command {(outcome.Success ? "succeeded" : "blocked/failed")} in {sw.ElapsedMilliseconds}ms");
                 StatusMessage = $"Command {(outcome.Success ? "finished" : "rejected")} in {sw.ElapsedMilliseconds}ms.";
             }
             catch (Exception ex)
             {
-                TerminalLogs.Insert(0, $"[ERROR] Failed to run command: {ex.Message}");
+                TerminalLogs.Add($"[ERROR] Failed to run command: {ex.Message}");
                 StatusMessage = "Execution failed.";
             }
             finally

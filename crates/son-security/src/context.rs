@@ -1,3 +1,13 @@
+//! Trusted request security context creation and interface validation.
+//!
+//! Role in SON: Produces `SecurityContext` instances for `son-core` and `son-ipc`
+//! after verifying that the interface identifier is allowlisted and binding the
+//! request to an active, user-owned `SessionRecord`.
+//! Invariants:
+//! - Only interfaces in `VALID_INTERFACE_IDENTIFIERS` are accepted.
+//! - `create_trusted_context` always resolves canonical identities and validates/creates
+//!   a backing session before returning an authenticated context.
+
 use crate::identity::IdentityManager;
 use crate::session::SessionManager;
 use serde::{Deserialize, Serialize};
@@ -7,6 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
+/// Allowlisted entry-point interfaces permitted to construct a `SecurityContext`.
 pub const VALID_INTERFACE_IDENTIFIERS: &[&str] = &[
     "cli",
     "voice",
@@ -23,6 +34,7 @@ pub const VALID_INTERFACE_IDENTIFIERS: &[&str] = &[
     "test",
 ];
 
+/// Errors raised when constructing or validating a `SecurityContext`.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SecurityContextError {
     #[error("Missing SecurityContext. Direct execution without security context is rejected.")]
@@ -68,6 +80,7 @@ pub fn create_trusted_context(
         return Err(SecurityContextError::EmptyUserId);
     }
 
+    // Normalize interface names to lowercase before checking the static allowlist.
     let clean_iface = interface_type.trim().to_ascii_lowercase();
     if !VALID_INTERFACE_IDENTIFIERS.contains(&clean_iface.as_str()) {
         return Err(SecurityContextError::InvalidInterface(
@@ -75,6 +88,7 @@ pub fn create_trusted_context(
         ));
     }
 
+    // Reuse and verify ownership of an existing session ID, or mint a fresh one.
     let rec = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(sid) => sessions
             .ensure_session(sid, clean_uid, &clean_iface, identity)

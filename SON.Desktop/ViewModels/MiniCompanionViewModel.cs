@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/MiniCompanionViewModel.cs — ViewModel for Floating Mini AI Companion
+//
+// Architectural role in SON.Desktop:
+//   - Drives the compact MiniCompanionWindow overlay when MainWindow is minimized into companion mode.
+//   - Supports quick chat prompt submission (`SendChatAsync`), one-click screen capture + vision analysis
+//     (`SnapAndAnalyzeScreenAsync`), local WASAPI voice capture (`ToggleVoiceAsync`), and window restore/minimize events.
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -12,6 +17,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for the floating mini companion overlay providing quick chat, screen analysis, and voice turns.
+    /// </summary>
     public partial class MiniCompanionViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -56,8 +64,16 @@ namespace SON.Desktop.ViewModels
             {
                 ActiveModel = _ipcClient.ActiveModel;
             }
+            _ipcClient.ConnectionChanged += (_, connected) =>
+            {
+                if (connected && !string.IsNullOrEmpty(_ipcClient.ActiveModel))
+                {
+                    UiThread.Run(() => ActiveModel = _ipcClient.ActiveModel);
+                }
+            };
         }
 
+        /// <summary>Submits the mini overlay prompt to <c>chat_send</c>, connecting IPC on demand if needed.</summary>
         [RelayCommand]
         public async Task SubmitPromptAsync()
         {
@@ -72,9 +88,13 @@ namespace SON.Desktop.ViewModels
 
             try
             {
-                if (!_ipcClient.IsConnected)
+                if (!_ipcClient.IsConnected && await _ipcClient.ConnectAsync())
                 {
-                    await _ipcClient.ConnectAsync();
+                    await _ipcClient.HandshakeAsync();
+                }
+                if (!string.IsNullOrEmpty(_ipcClient.ActiveModel))
+                {
+                    ActiveModel = _ipcClient.ActiveModel;
                 }
 
                 var resp = await _ipcClient.SendChatAsync(query);
@@ -109,6 +129,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Dispatches quick-action buttons (SnapScreen, FixError, Summarize, Explain).</summary>
         [RelayCommand]
         public async Task ExecuteQuickActionAsync(string? actionType)
         {
@@ -135,6 +156,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Captures the primary display via GDI and analyzes it with <c>vision_analyze</c> in HUD mode.</summary>
         [RelayCommand]
         public async Task SnapAndAnalyzeScreenAsync(string? customPrompt = null)
         {
@@ -149,9 +171,13 @@ namespace SON.Desktop.ViewModels
                 string savedPath = CaptureAndSaveDisplay();
 
                 StatusText = "Analyzing screen context with vision AI...";
-                if (!_ipcClient.IsConnected)
+                if (!_ipcClient.IsConnected && await _ipcClient.ConnectAsync())
                 {
-                    await _ipcClient.ConnectAsync();
+                    await _ipcClient.HandshakeAsync();
+                }
+                if (!string.IsNullOrEmpty(_ipcClient.ActiveModel))
+                {
+                    ActiveModel = _ipcClient.ActiveModel;
                 }
 
                 string prompt = customPrompt ?? "Analyze this screen screenshot and provide a concise summary of what is visible.";
@@ -189,6 +215,7 @@ namespace SON.Desktop.ViewModels
             return _screenCaptureService.CaptureAndSaveDisplay();
         }
 
+        /// <summary>Toggles local WASAPI microphone capture and auto-chat voice response.</summary>
         [RelayCommand(AllowConcurrentExecutions = true)]
         public async Task ToggleVoiceAsync()
         {
@@ -264,8 +291,12 @@ namespace SON.Desktop.ViewModels
         {
             if (!string.IsNullOrEmpty(LatestResponse))
             {
-                Clipboard.SetText(LatestResponse);
-                StatusText = "Response copied to clipboard!";
+                try
+                {
+                    Clipboard.SetText(LatestResponse);
+                    StatusText = "Response copied to clipboard!";
+                }
+                catch { }
             }
         }
 

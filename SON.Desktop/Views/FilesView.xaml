@@ -36,7 +36,7 @@
         </Border>
 
         <!-- Directory Navigation Bar -->
-        <Border Grid.Row="1" Background="#101726B3" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12,6" Margin="0,0,0,16">
+        <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="12,6" Margin="0,0,0,16">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -87,7 +87,7 @@
                              VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:FileWorkspaceItem}">
-                                <Border Background="#121826CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,6">
+                                <Border Background="{DynamicResource ElevatedSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,6">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
@@ -125,7 +125,7 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <TextBlock Text="{Binding SelectedFile.Name, StringFormat='FILE PREVIEW — {0}'}" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,10" />
-                        <TextBox Grid.Row="1" Text="{Binding FilePreviewContent, Mode=OneWay}" IsReadOnly="True" Background="#0A0E17CC" BorderThickness="0" FontFamily="Consolas, monospace" FontSize="11.5" Foreground="{StaticResource TextSecondaryBrush}" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Padding="10" />
+                        <TextBox Grid.Row="1" Text="{Binding FilePreviewContent, Mode=OneWay}" IsReadOnly="True" Background="{DynamicResource SubtleSurfaceBrush}" BorderThickness="0" FontFamily="Consolas, monospace" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Padding="10" />
                     </Grid>
                 </Border>
 
@@ -137,9 +137,9 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <TextBlock Text="AI ARCHITECTURAL SUMMARY" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,10" />
-                        <Border Grid.Row="1" Background="#090E17CC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+                        <Border Grid.Row="1" Background="{DynamicResource SubtleSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                <TextBlock Text="{Binding AiSummary}" FontSize="12.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding AiSummary}" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
                             </ScrollViewer>
                         </Border>
                     </Grid>

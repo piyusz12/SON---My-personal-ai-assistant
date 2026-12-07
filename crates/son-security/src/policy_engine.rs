@@ -1,3 +1,13 @@
+//! Zero-trust authorization and approval-gating engine (`SecurityPolicyEngine`).
+//!
+//! Role in SON: Single enforcement point evaluated by `ActionExecutor`, `son-ipc` handlers,
+//! and `son-mcp` / `son-tools` before any tool runs. Combines `IdentityManager`,
+//! `ApprovalManager`, `SecurityAuditLogger`, and `policy::classify_risk`.
+//! Invariants:
+//! - Evaluation order is strictly fail-closed: denied operation -> user allowlist ->
+//!   tool allowlist -> risk classification -> HMAC approval ticket issuance/consumption.
+//! - Returned `PolicyDecision.sanitized_arguments` always has credentials redacted.
+
 use crate::approval::ApprovalManager;
 use crate::audit::{redact_secrets, AuditEventInput, SecurityAuditLogger};
 use crate::identity::IdentityManager;
@@ -119,6 +129,7 @@ const DEFAULT_AUTHORIZED_TOOLS: &[&str] = &[
     "visual_hotkey",
 ];
 
+/// Outcome of a `SecurityPolicyEngine::evaluate_action` check.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PolicyDecision {
     pub allowed: bool,
@@ -169,6 +180,7 @@ impl SecurityPolicyEngine {
         self.authorized_tools.write().insert(tool_name.into());
     }
 
+    /// Checks whether `user_id` (or its canonical alias) is in the authorized users allowlist.
     pub fn is_user_authorized(&self, user_id: &str, session_id: &str) -> bool {
         let clean = user_id.trim();
         if clean.is_empty() {
@@ -202,6 +214,7 @@ impl SecurityPolicyEngine {
         ok
     }
 
+    /// Checks that `tool_name` is neither permanently denied nor absent from `authorized_tools`.
     pub fn is_tool_authorized(&self, tool_name: &str) -> bool {
         !is_denied_operation(tool_name) && self.authorized_tools.read().contains(tool_name)
     }
@@ -218,6 +231,7 @@ impl SecurityPolicyEngine {
     ) -> PolicyDecision {
         let sanitized_arguments = redact_secrets(arguments);
 
+        // Step 1: Fail closed on permanently denied operations before any allowlist check.
         if is_denied_operation(tool_name) {
             self.audit.log_event(AuditEventInput {
                 event_type: "DENIED_OPERATION_BLOCKED",
@@ -243,6 +257,7 @@ impl SecurityPolicyEngine {
             };
         }
 
+        // Step 2: Enforce caller identity allowlist.
         if !self.is_user_authorized(user_id, session_id) {
             return PolicyDecision {
                 allowed: false,
@@ -254,6 +269,7 @@ impl SecurityPolicyEngine {
             };
         }
 
+        // Step 3: Enforce registered/approved tool allowlist (blocks unregistered tool hallucination).
         if !self.is_tool_authorized(tool_name) {
             self.audit.log_event(AuditEventInput {
                 event_type: "UNREGISTERED_TOOL_BLOCKED",
@@ -277,6 +293,7 @@ impl SecurityPolicyEngine {
             };
         }
 
+        // Step 4: Low/Medium risk actions run autonomously; High-risk actions require an approval ticket.
         let risk = classify_risk(tool_name, arguments, registered_risk);
         if risk != RiskTier::High {
             return PolicyDecision {
@@ -289,6 +306,7 @@ impl SecurityPolicyEngine {
             };
         }
 
+        // Step 5: Without an approval_id, mint a pending single-use ticket and pause execution.
         let Some(aid) = approval_id else {
             let req = self.approvals.create_request(
                 tool_name,
@@ -312,6 +330,7 @@ impl SecurityPolicyEngine {
             };
         };
 
+        // Step 6: Verify and atomically consume the supplied approval_id bound to tool/session/user/args.
         match self.approvals.verify_and_consume(
             aid,
             arguments,

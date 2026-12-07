@@ -1,3 +1,24 @@
+//! Hardware-aware structured workflow planner (`WorkflowPlanner`).
+//!
+//! # Role in SON
+//! Translates a natural-language objective plus distilled `WorkflowPlanningContext` into a
+//! structured `WorkflowPlan` DAG using strictly local inference (Ollama) or deterministic offline
+//! diagnostic templates—never silently falling back to cloud APIs.
+//!
+//! # Data Flow
+//! 1. `select_local_model` checks `GpuManager` VRAM usage against the 95% hardware ceiling and
+//!    picks an installed non-embedding/non-whisper chat model from Ollama.
+//! 2. `generate_plan` builds a constrained prompt listing enabled tools from
+//!    `DefensiveToolRegistry`, runs `ollama.chat` under timeout and `CancellationToken`, extracts
+//!    the `{...}` JSON plan, and stamps `schema_version` and `planner_model`.
+//! 3. When Ollama is offline or errors on supported diagnostic prompts, `try_deterministic_plan`
+//!    synthesizes a safe local inspection plan.
+//!
+//! # Invariants
+//! - Planner output is untrusted until normalized and checked by `PlanValidator::validate`.
+//! - `extract_json_object` tracks string/escape state so braces inside JSON string values never
+//!   truncate the extracted plan prematurely.
+
 use crate::error::WorkflowError;
 use crate::memory_bridge::WorkflowPlanningContext;
 use crate::model::{
@@ -10,6 +31,7 @@ use son_tools::DefensiveToolRegistry;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+/// Configuration controlling local planner model selection, timeouts, and context size.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowPlannerConfig {
     pub default_model: String,
@@ -36,6 +58,7 @@ impl Default for WorkflowPlannerConfig {
     }
 }
 
+/// Output returned by `WorkflowPlanner::generate_plan`, including latency and fallback metadata.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanGenerationResult {
     pub plan: WorkflowPlan,
@@ -226,6 +249,7 @@ impl WorkflowPlanner {
     }
 }
 
+// Serialize up to 35 enabled tool schemas plus distilled context into a single JSON-only prompt.
 fn build_planner_prompt(
     objective: &str,
     context: &WorkflowPlanningContext,
@@ -281,6 +305,7 @@ pub fn extract_json_object(raw: &str) -> Option<String> {
         return Some(stripped.to_string());
     }
 
+    // Strip optional markdown code fences and scan balanced braces while respecting JSON strings/escapes.
     let start = stripped.find('{')?;
     let mut depth = 0i32;
     let mut in_string = false;

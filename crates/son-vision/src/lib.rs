@@ -1,3 +1,9 @@
+//! Vision, OCR, visual grounding, and fail-closed camera privacy crate for SON.
+//!
+//! Bridges SON to Windows screen capture (`son-windows`), native WinRT OCR,
+//! multi-monitor Win32 coordinate mapping, local Ollama multimodal inference,
+//! pre/post visual diff verification, and hardware camera privacy controls.
+
 pub mod camera;
 pub mod coordinates;
 pub mod manager;

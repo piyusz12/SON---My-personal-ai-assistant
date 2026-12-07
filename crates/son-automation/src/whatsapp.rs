@@ -1,3 +1,17 @@
+//! Privacy-first WhatsApp Click-to-Chat draft preparation and user-confirmed opening (`WhatsAppService`).
+//!
+//! # Role in SON
+//! Resolves contacts from `StructuredMemory` (or fallback JSON contacts), constructs a strict
+//! `https://wa.me/<7-15 digits>?text=<encoded>` draft URL, holds it in memory behind an explicit
+//! TTL (`DraftStatus::AwaitingConfirmation`), and opens it via `NativeProcessManager` ONLY after
+//! the user explicitly confirms the matching `draft_id`.
+//!
+//! # Security Invariants
+//! - Never auto-sends messages and never automates WhatsApp Web UI without confirmation.
+//! - `validate_url` enforces `https` scheme, exact host `wa.me`, and a 7-15 ASCII digit path so
+//!   malicious schemes or arbitrary hosts can never be launched.
+//! - Drafts expire automatically after `ttl` and require an exact `draft_id` match on confirmation.
+
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use son_memory::{StructuredMemory, WhatsAppContactRecord};
@@ -10,6 +24,7 @@ use thiserror::Error;
 use url::{form_urlencoded, Url};
 use uuid::Uuid;
 
+/// Errors returned during WhatsApp contact resolution, URL construction, or draft confirmation.
 #[derive(Debug, Error)]
 pub enum WhatsAppError {
     #[error("Contact '{0}' not found")]
@@ -28,6 +43,7 @@ pub enum WhatsAppError {
     ForbiddenUrl,
 }
 
+/// Lifecycle state of an in-memory WhatsApp Click-to-Chat draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftStatus {
@@ -39,6 +55,7 @@ pub enum DraftStatus {
     Expired,
 }
 
+/// Prepared WhatsApp Click-to-Chat draft awaiting explicit user confirmation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WhatsAppDraft {
     pub draft_id: String,
@@ -83,6 +100,7 @@ impl std::fmt::Debug for WhatsAppService {
 }
 
 impl WhatsAppService {
+    /// Create a service backed by `StructuredMemory` and an optional fallback JSON contact seed file.
     pub fn new(memory: Arc<StructuredMemory>, contacts_json_path: Option<&Path>) -> Self {
         let fallback_contacts = contacts_json_path
             .and_then(|p| fs::read_to_string(p).ok())
@@ -95,6 +113,7 @@ impl WhatsAppService {
         }
     }
 
+    /// Strip non-digit phone characters, URL-encode `message`, and verify against the `wa.me` allowlist.
     pub fn build_click_to_chat_url(phone: &str, message: &str) -> Result<String, WhatsAppError> {
         let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
         if !(7..=15).contains(&digits.len()) {
@@ -112,6 +131,7 @@ impl WhatsAppService {
         Ok(url_str)
     }
 
+    /// Verify `raw_url` is strictly `https://wa.me/<7..=15 digits>`.
     pub fn validate_url(raw_url: &str) -> bool {
         let Ok(parsed) = Url::parse(raw_url) else {
             return false;
@@ -123,6 +143,7 @@ impl WhatsAppService {
         (7..=15).contains(&path_digits.len()) && path_digits.chars().all(|c| c.is_ascii_digit())
     }
 
+    /// Resolve a contact by exact display-name/alias match first, then substring match.
     pub fn resolve_contact(&self, query: &str) -> Result<WhatsAppContactRecord, WhatsAppError> {
         let needle = query.trim().to_ascii_lowercase();
         let mut candidates = self.memory.list_whatsapp_contacts().unwrap_or_default();
@@ -159,6 +180,7 @@ impl WhatsAppService {
         Err(WhatsAppError::ContactNotFound(query.to_string()))
     }
 
+    /// Stage a new `AwaitingConfirmation` draft with a bounded TTL (`>= 15s`) without launching any browser/app.
     pub fn create_draft(
         &self,
         contact_query: &str,
@@ -188,6 +210,7 @@ impl WhatsAppService {
         Ok(draft)
     }
 
+    /// Verify TTL, `draft_id`, state, and `wa.me` allowlist before opening the prefilled draft URL.
     pub fn confirm_and_open(&self, draft_id: &str) -> Result<WhatsAppDraft, WhatsAppError> {
         let mut guard = self.active_draft.lock();
         let entry = guard
@@ -215,6 +238,7 @@ impl WhatsAppService {
         Ok(entry.draft.clone())
     }
 
+    /// Cancel the currently staged draft, if any.
     pub fn cancel_active(&self) -> Option<WhatsAppDraft> {
         let mut guard = self.active_draft.lock();
         if let Some(ref mut entry) = *guard {

@@ -60,3 +60,9 @@ gui_error.log
 .pytest_cache/
 .coverage
 htmlcov/
+
+# SON V5 Runtime Profiles, DPAPI Vaults & Migration Backups
+profiles/
+global/
+*.dpapi
+*.dpapi.tmp

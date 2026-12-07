@@ -1,7 +1,15 @@
-// SON.Desktop/ViewModels/HomeViewModel.cs — Dashboard and System Telemetry ViewModel
+// SON.Desktop/ViewModels/HomeViewModel.cs — SON V4.6 Central Dashboard & Overview ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Powers the Home landing page: greeting, quick-prompt hero bar (forwards directly into ChatViewModel),
+//     live CPU/RAM/GPU/VRAM telemetry, active workflow/routine/approval counters, and recent activity cards.
+//   - Lifecycle-aware: starts adaptive-interval telemetry polling in OnNavigatedTo and cancels it in OnNavigatedFrom.
 using System;
+using System.Collections.ObjectModel;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using SON.Desktop.Models;
@@ -9,11 +17,29 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// Lightweight summary item displayed in the Home "Recent Activity" feed with click-through navigation.
+    /// </summary>
+    public class HomeActivityItem
+    {
+        public string Kind { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string Detail { get; set; } = string.Empty;
+        public string Status { get; set; } = string.Empty;
+        public NavigationPage TargetPage { get; set; } = NavigationPage.Home;
+    }
+
+    /// <summary>
+    /// ViewModel for the Home dashboard aggregating hardware telemetry, health status, active work, and quick actions.
+    /// </summary>
     public partial class HomeViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
         private readonly INavigationService _navigationService;
         private CancellationTokenSource? _telemetryCts;
+
+        [ObservableProperty]
+        private string greetingTitle = BuildTimeGreeting();
 
         [ObservableProperty]
         private string connectionStatus = "Connecting...";
@@ -22,19 +48,40 @@ namespace SON.Desktop.ViewModels
         private bool isConnected = false;
 
         [ObservableProperty]
-        private string activeUser = "Dad (Primary Owner)";
+        private string activeUser = "Owner";
 
         [ObservableProperty]
-        private string activeModel = "llama3.2:latest";
+        private string activeAssistantName = "Assistant";
+
+        [ObservableProperty]
+        private string activeOperatingModeLabel = "Local Only";
+
+        [ObservableProperty]
+        private string activeModel = "Unavailable";
+
+        [ObservableProperty]
+        private string runtimeModeText = "Unavailable";
+
+        [ObservableProperty]
+        private string systemHealthText = "Unavailable";
+
+        [ObservableProperty]
+        private string resourcePressureText = "Unavailable";
+
+        [ObservableProperty]
+        private string lastInteractionText = "None in current session";
 
         [ObservableProperty]
         private double cpuPercent = 0;
 
         [ObservableProperty]
+        private string cpuDisplayText = "Unavailable";
+
+        [ObservableProperty]
         private double ramPercent = 0;
 
         [ObservableProperty]
-        private string ramUsageText = "0 / 16 GB";
+        private string ramUsageText = "Unavailable";
 
         [ObservableProperty]
         private double gpuPercent = 0;
@@ -43,10 +90,24 @@ namespace SON.Desktop.ViewModels
         private double vramPercent = 0;
 
         [ObservableProperty]
-        private string vramUsageText = "0 / 8 GB (RTX 4060)";
+        private string vramUsageText = "Unavailable";
 
         [ObservableProperty]
         private string uptimeText = "0m";
+
+        [ObservableProperty]
+        private int runningWorkflowsCount = 0;
+
+        [ObservableProperty]
+        private int pendingApprovalsCount = 0;
+
+        [ObservableProperty]
+        private int activeRoutinesCount = 0;
+
+        [ObservableProperty]
+        private string heroPromptText = string.Empty;
+
+        public ObservableCollection<HomeActivityItem> RecentActivity { get; } = new();
 
         private readonly DateTime _sessionStart = DateTime.Now;
 
@@ -57,28 +118,61 @@ namespace SON.Desktop.ViewModels
             _ipcClient.ConnectionChanged += OnConnectionChanged;
         }
 
-        private void OnConnectionChanged(object? sender, bool connected)
+        private static string BuildTimeGreeting()
         {
-            IsConnected = connected;
-            ConnectionStatus = connected ? "Connected" : "Disconnected (Searching for backend)";
-            if (connected && !string.IsNullOrEmpty(_ipcClient.ActiveModel))
-            {
-                ActiveModel = _ipcClient.ActiveModel;
-            }
+            int hour = DateTime.Now.Hour;
+            if (hour < 12) return "Good morning";
+            if (hour < 18) return "Good afternoon";
+            return "Good evening";
         }
 
+        private void OnConnectionChanged(object? sender, bool connected)
+        {
+            UiThread.Run(() =>
+            {
+                IsConnected = connected;
+                ConnectionStatus = connected ? "Connected" : "Disconnected";
+                if (connected && !string.IsNullOrEmpty(_ipcClient.ActiveModel))
+                {
+                    ActiveModel = _ipcClient.ActiveModel;
+                }
+                else if (!connected)
+                {
+                    MarkUnavailableState();
+                }
+            });
+        }
+
+        private void MarkUnavailableState()
+        {
+            SystemHealthText = "Unavailable";
+            RuntimeModeText = "Unavailable";
+            ResourcePressureText = "Unavailable";
+            CpuDisplayText = "Unavailable";
+            RamUsageText = "Unavailable";
+            VramUsageText = "Unavailable";
+        }
+
+        /// <summary>Starts dashboard refresh and adaptive telemetry polling when Home becomes visible.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
+            GreetingTitle = BuildTimeGreeting();
             IsConnected = _ipcClient.IsConnected;
             ConnectionStatus = IsConnected ? "Connected" : "Disconnected";
             if (!string.IsNullOrEmpty(_ipcClient.ActiveModel))
             {
                 ActiveModel = _ipcClient.ActiveModel;
             }
+            if (!IsConnected)
+            {
+                MarkUnavailableState();
+            }
+            _ = RefreshDashboardOnceAsync(CancellationToken.None);
             StartTelemetryPolling();
         }
 
+        /// <summary>Stops the background telemetry polling loop when leaving the Home page.</summary>
         public override void OnNavigatedFrom()
         {
             base.OnNavigatedFrom();
@@ -87,62 +181,191 @@ namespace SON.Desktop.ViewModels
             _telemetryCts = null;
         }
 
+        /// <summary>
+        /// Polls backend telemetry at the interval recommended by the Adaptive Resource Governor (2s–15s, or 6s minimized).
+        /// </summary>
         private void StartTelemetryPolling()
         {
             _telemetryCts?.Cancel();
+            _telemetryCts?.Dispose();
             _telemetryCts = new CancellationTokenSource();
             var token = _telemetryCts.Token;
 
-            Task.Run(async () =>
+            _ = Task.Run(async () =>
             {
+                int nextDelayMs = 4000;
                 while (!token.IsCancellationRequested)
                 {
                     try
                     {
-                        if (_ipcClient.IsConnected)
+                        bool isMinimized = false;
+                        if (Application.Current?.Dispatcher != null)
+                        {
+                            isMinimized = await Application.Current.Dispatcher.InvokeAsync(
+                                () => Application.Current?.MainWindow?.WindowState == WindowState.Minimized);
+                        }
+
+                        if (!isMinimized && _ipcClient.IsConnected)
                         {
                             var telemetry = await _ipcClient.GetTelemetryAsync(token);
                             if (telemetry != null)
                             {
-                                if (System.Windows.Application.Current?.Dispatcher != null)
-                                {
-                                    await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => UpdateTelemetry(telemetry));
-                                }
-                                else
-                                {
-                                    UpdateTelemetry(telemetry);
-                                }
+                                nextDelayMs = Math.Clamp(telemetry.TelemetryIntervalMs, 2000, 15000);
                             }
+                            await RefreshDashboardOnceAsync(token, telemetry);
                         }
 
-                        await Task.Delay(2000, token);
+                        await Task.Delay(isMinimized ? 6000 : nextDelayMs, token);
                     }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    catch (Exception) { }
+                    catch (OperationCanceledException) { break; }
+                    catch { }
                 }
             }, token);
+        }
+
+        /// <summary>
+        /// Queries telemetry, health, workflows, automation status, and pending approvals concurrently and updates UI bindings.
+        /// </summary>
+        public async Task RefreshDashboardOnceAsync(CancellationToken ct = default, HardwareTelemetryResult? existingTelemetry = null)
+        {
+            if (!_ipcClient.IsConnected)
+            {
+                RunOnUi(MarkUnavailableState);
+                return;
+            }
+
+            var telemetryTask = existingTelemetry != null
+                ? Task.FromResult<HardwareTelemetryResult?>(existingTelemetry)
+                : _ipcClient.GetTelemetryAsync(ct);
+            var healthTask = _ipcClient.GetSystemHealthAsync(ct);
+            var workflowsTask = _ipcClient.ListWorkflowsAsync(null, 8, ct);
+            var autoTask = _ipcClient.GetAutomationCenterStatusAsync(ct);
+            var approvalsTask = _ipcClient.GetPendingApprovalsAsync(ct);
+            var profileTask = _ipcClient.GetActiveProfileAsync(ct);
+
+            await Task.WhenAll(telemetryTask, healthTask, workflowsTask, autoTask, approvalsTask, profileTask);
+
+            var profileRec = profileTask.Result;
+            if (profileRec != null)
+            {
+                RunOnUi(() =>
+                {
+                    ActiveUser = profileRec.OwnerDisplayName;
+                    ActiveAssistantName = profileRec.Identity.Name;
+                    ActiveOperatingModeLabel = profileRec.OperatingMode switch
+                    {
+                        "cloud_powered" => "Cloud",
+                        "hybrid" => "Hybrid",
+                        _ => "Local Only"
+                    };
+                    GreetingTitle = $"{BuildTimeGreeting()}, {ActiveUser} — {ActiveAssistantName} is ready";
+                });
+            }
+
+            var telemetry = telemetryTask.Result;
+            var health = healthTask.Result;
+            var workflows = workflowsTask.Result;
+            var autoStatus = autoTask.Result;
+            var approvals = approvalsTask.Result;
+
+            RunOnUi(() =>
+            {
+                if (telemetry != null)
+                {
+                    UpdateTelemetry(telemetry);
+                }
+
+                if (health != null)
+                {
+                    SystemHealthText = health.OverallStatus;
+                    RuntimeModeText = health.Limits.EffectiveMode;
+                    ResourcePressureText = health.Limits.PressureState;
+                    RunningWorkflowsCount = health.ActiveWorkflows;
+                }
+
+                if (autoStatus != null)
+                {
+                    ActiveRoutinesCount = autoStatus.AutomationStatus.EnabledRoutines;
+                    if (!string.IsNullOrWhiteSpace(autoStatus.AutomationStatus.LastSuccessfulExecution))
+                    {
+                        LastInteractionText = autoStatus.AutomationStatus.LastSuccessfulExecution!;
+                    }
+                }
+
+                int wfPending = workflows?.Workflows.Sum(w => w.PendingApprovals) ?? 0;
+                PendingApprovalsCount = (approvals?.Count ?? 0) + wfPending + (autoStatus?.AutomationStatus.WaitingApprovals ?? 0);
+
+                RecentActivity.Clear();
+                if (workflows != null)
+                {
+                    foreach (var w in workflows.Workflows.Take(4))
+                    {
+                        RecentActivity.Add(new HomeActivityItem
+                        {
+                            Kind = "Workflow",
+                            Title = w.Workflow.Objective,
+                            Detail = w.Progress.DisplayProgressText,
+                            Status = w.Workflow.State,
+                            TargetPage = NavigationPage.Workflows
+                        });
+                    }
+                }
+                if (autoStatus != null)
+                {
+                    foreach (var n in autoStatus.Notifications.Take(4))
+                    {
+                        RecentActivity.Add(new HomeActivityItem
+                        {
+                            Kind = "Automation",
+                            Title = n.Title,
+                            Detail = n.Message,
+                            Status = n.Severity,
+                            TargetPage = NavigationPage.Automation
+                        });
+                    }
+                }
+            });
         }
 
         private void UpdateTelemetry(HardwareTelemetryResult t)
         {
             CpuPercent = Math.Round(t.CpuPercent, 1);
+            CpuDisplayText = $"{CpuPercent:F1}%";
+
             if (t.RamTotalBytes > 0)
             {
                 RamPercent = Math.Round((double)t.RamUsedBytes / t.RamTotalBytes * 100, 1);
-                RamUsageText = $"{t.RamUsedGb:F1} / {t.RamTotalGb:F1} GB";
+                RamUsageText = $"{t.RamUsedGb:F1} / {t.RamTotalGb:F1} GB ({RamPercent:F0}%)";
             }
+            else
+            {
+                RamPercent = 0;
+                RamUsageText = "Unavailable";
+            }
+
             GpuPercent = Math.Round(t.GpuPercent, 1);
             if (t.VramTotalBytes > 0)
             {
                 VramPercent = Math.Round((double)t.VramUsedBytes / t.VramTotalBytes * 100, 1);
-                VramUsageText = $"{t.VramUsedGb:F1} / {t.VramTotalGb:F1} GB";
+                VramUsageText = $"{t.VramUsedGb:F1} / {t.VramTotalGb:F1} GB ({VramPercent:F0}%)";
             }
+            else
+            {
+                VramPercent = 0;
+                VramUsageText = "Unavailable";
+            }
+
             if (!string.IsNullOrEmpty(t.ModelName))
             {
                 ActiveModel = t.ModelName;
+            }
+            if (!string.IsNullOrEmpty(t.EffectiveMode))
+            {
+                RuntimeModeText = t.EffectiveMode;
+            }
+            if (!string.IsNullOrEmpty(t.PressureState))
+            {
+                ResourcePressureText = t.PressureState;
             }
 
             var elapsed = DateTime.Now - _sessionStart;
@@ -151,9 +374,6 @@ namespace SON.Desktop.ViewModels
                 : $"{elapsed.Minutes}m {elapsed.Seconds:D2}s";
         }
 
-        [ObservableProperty]
-        private string heroPromptText = string.Empty;
-
         [RelayCommand]
         private void NavigateToChat() => _navigationService.NavigateTo(NavigationPage.Chat);
 
@@ -161,29 +381,32 @@ namespace SON.Desktop.ViewModels
         private void NavigateToVoice() => _navigationService.NavigateTo(NavigationPage.Voice);
 
         [RelayCommand]
-        private void NavigateToMemory() => _navigationService.NavigateTo(NavigationPage.Memory);
+        private void NavigateToWorkflows() => _navigationService.NavigateTo(NavigationPage.Workflows);
 
         [RelayCommand]
-        private void NavigateToVision() => _navigationService.NavigateTo(NavigationPage.Vision);
+        private void NavigateToComputerUse() => _navigationService.NavigateTo(NavigationPage.ComputerUse);
 
         [RelayCommand]
         private void NavigateToAutomation() => _navigationService.NavigateTo(NavigationPage.Automation);
 
         [RelayCommand]
-        private void NavigateToFiles() => _navigationService.NavigateTo(NavigationPage.Files);
-
-        [RelayCommand]
-        private void NavigateToCode() => _navigationService.NavigateTo(NavigationPage.Code);
-
-        [RelayCommand]
-        private void NavigateToTasks() => _navigationService.NavigateTo(NavigationPage.Tasks);
-
-        [RelayCommand]
-        private void NavigateToSettings() => _navigationService.NavigateTo(NavigationPage.Settings);
-
-        [RelayCommand]
         private void NavigateToSecurity() => _navigationService.NavigateTo(NavigationPage.Security);
 
+        [RelayCommand]
+        private void NavigateToSystemHealth() => _navigationService.NavigateTo(NavigationPage.SystemHealth);
+
+        [RelayCommand]
+        private void OpenActivityItem(HomeActivityItem? item)
+        {
+            if (item != null)
+            {
+                _navigationService.NavigateTo(item.TargetPage);
+            }
+        }
+
+        /// <summary>
+        /// Navigates to Chat and immediately submits the hero prompt if non-empty.
+        /// </summary>
         [RelayCommand]
         private void SubmitHeroPrompt()
         {
@@ -193,18 +416,21 @@ namespace SON.Desktop.ViewModels
                 return;
             }
 
-            // Transfer hero prompt to chat viewmodel
+            string prompt = HeroPromptText;
+            HeroPromptText = string.Empty;
+            LastInteractionText = DateTime.Now.ToString("HH:mm:ss");
+
             _navigationService.NavigateTo(NavigationPage.Chat);
             if (_navigationService.CurrentViewModel is ChatViewModel chatVm)
             {
-                chatVm.InputText = HeroPromptText;
-                HeroPromptText = string.Empty;
+                chatVm.InputText = prompt;
                 if (chatVm.SendMessageCommand.CanExecute(null))
                 {
                     chatVm.SendMessageCommand.Execute(null);
                 }
             }
         }
+
+        private static void RunOnUi(Action action) => UiThread.Run(action);
     }
 }
-

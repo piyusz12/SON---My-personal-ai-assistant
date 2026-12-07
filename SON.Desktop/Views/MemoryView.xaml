@@ -4,8 +4,8 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:models="clr-namespace:SON.Desktop.Models"
-             mc:Ignorable="d" d:DesignHeight="700" d:DesignWidth="900">
-    <Grid Background="Transparent" Margin="32,24,32,32">
+             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
+    <Grid Background="Transparent" Margin="24,18,24,20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -13,125 +13,75 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ══════════════════════════════════════════════════════════ -->
-        <!-- HEADER (APPLE GLASS CARD)                                  -->
-        <!-- ══════════════════════════════════════════════════════════ -->
-        <Border Grid.Row="0"
-                Style="{StaticResource GlassCard}"
-                Padding="28,22"
-                Margin="0,0,0,20">
+        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="Structured Memory &amp; Knowledge" FontSize="26" FontWeight="Bold" Margin="0,0,0,6" />
-                    <TextBlock Text="Persistent L2 SQLite knowledge store. Facts recalled automatically during relevant prompts."
-                               FontSize="13.5" Foreground="{StaticResource TextSecondaryBrush}" />
+                    <TextBlock Text="Memory &amp; Knowledge" Style="{DynamicResource PageTitleTextStyle}" />
+                    <TextBlock Text="Persistent L2 SQLite structured facts recalled locally during prompts and workflows."
+                               Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
                 </StackPanel>
-                <Button Grid.Column="1" Command="{Binding LoadFactsCommand}" Style="{StaticResource SecondaryButton}" Content="Refresh Facts" VerticalAlignment="Center" Padding="14,7" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox Content="Remember Facts" IsChecked="{Binding MemoryEnabled}" Command="{Binding ToggleMemoryPersistenceCommand}" VerticalAlignment="Center" Margin="0,0,14,0" />
+                    <Button Command="{Binding LoadFactsCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh Facts" VerticalAlignment="Center" />
+                </StackPanel>
             </Grid>
         </Border>
 
-        <!-- ══════════════════════════════════════════════════════════ -->
-        <!-- SEARCH & FILTER BAR (APPLE GLASS CAPSULE)                  -->
-        <!-- ══════════════════════════════════════════════════════════ -->
-        <Border Grid.Row="1"
-                Background="#101726B3"
-                BorderBrush="{StaticResource GlassBorderBrush}"
-                BorderThickness="1"
-                CornerRadius="14"
-                Padding="16,6"
-                Margin="0,0,0,20">
+        <Border Grid.Row="1" Style="{DynamicResource SectionCard}" Padding="10,6" Margin="0,0,0,14">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="14" Height="14" Fill="{StaticResource AccentCyanBrush}" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,10,0" />
-                <TextBox Grid.Column="1"
-                         Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                         BorderThickness="0"
-                         Background="Transparent"
-                         FontSize="13.5"
-                         VerticalAlignment="Center" />
+                <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="14" Height="14" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" VerticalAlignment="Center" Margin="6,0,10,0" />
+                <Grid Grid.Column="1">
+                    <TextBox Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}" BorderThickness="0" Background="Transparent" Padding="4,6" AutomationProperties.Name="Search Memory Facts" />
+                    <TextBlock Text="Search facts or categories..." Foreground="{DynamicResource TextMutedBrush}" Margin="8,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                               Visibility="{Binding SearchQuery, Converter={StaticResource NullToVisibility}}" />
+                </Grid>
             </Grid>
         </Border>
 
-        <!-- ══════════════════════════════════════════════════════════ -->
-        <!-- MAIN BODY: FACTS LIST & DETAIL / ADD PANEL                 -->
-        <!-- ══════════════════════════════════════════════════════════ -->
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1.35*" />
-                <ColumnDefinition Width="20" />
+                <ColumnDefinition Width="16" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Facts List (Apple Glass Card) -->
-            <Border Grid.Column="0"
-                    Style="{StaticResource GlassCard}"
-                    Padding="20">
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="PERSISTENT FACTS" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
+                    <TextBlock Text="PERSISTENT FACTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                Visibility="{Binding Facts.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}">
+                        <Path Data="{StaticResource GeometryMemory}" Width="34" Height="34" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,10" />
+                        <TextBlock Text="No memory records found" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                        <TextBlock Text="Add a new fact on the right to save locally in SQLite." Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
+                    </StackPanel>
 
-                    <!-- Empty state notice -->
-                    <Border Grid.Row="1"
-                            VerticalAlignment="Center"
-                            HorizontalAlignment="Center"
-                            Visibility="{Binding Facts.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}">
-                        <StackPanel HorizontalAlignment="Center">
-                            <Path Data="{StaticResource GeometryMemory}" Width="36" Height="36" Fill="{StaticResource TextMutedBrush}" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,12" />
-                            <TextBlock Text="No memory records found." FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center" />
-                            <TextBlock Text="Add a new fact on the right to store in SQLite." FontSize="12" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                        </StackPanel>
-                    </Border>
-
-                    <ListBox Grid.Row="1"
-                             ItemsSource="{Binding Facts}"
-                             SelectedItem="{Binding SelectedFact, Mode=TwoWay}"
-                             Background="Transparent"
-                             BorderThickness="0"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                             ScrollViewer.CanContentScroll="True"
-                             VirtualizingPanel.IsVirtualizing="True"
-                             VirtualizingPanel.VirtualizationMode="Recycling">
+                    <ListBox Grid.Row="1" ItemsSource="{Binding Facts}" SelectedItem="{Binding SelectedFact, Mode=TwoWay}"
+                             Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:MemoryFactItem}">
-                                <Border Background="#121826CC"
-                                        BorderBrush="{StaticResource GlassBorderBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="12"
-                                        Padding="14,12"
-                                        Margin="0,0,0,8">
-                                    <Grid>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock Grid.Row="0"
-                                                   Text="{Binding Fact}"
-                                                   FontWeight="SemiBold"
-                                                   FontSize="13.5"
-                                                   Foreground="{StaticResource TextPrimaryBrush}"
-                                                   TextWrapping="Wrap" />
-                                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,0">
-                                            <Border Background="#1E2A4080"
-                                                    BorderBrush="{StaticResource GlassBorderBrush}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="6"
-                                                    Padding="7,2"
-                                                    Margin="0,0,8,0">
-                                                <TextBlock Text="{Binding Category}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource AccentCyanBrush}" />
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,0,0,6">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Fact}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                            <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding Category}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
                                             </Border>
-                                            <TextBlock Text="{Binding CreatedAt}" FontSize="10.5" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding CreatedAt}" Style="{DynamicResource MetadataTextStyle}" VerticalAlignment="Center" />
                                         </StackPanel>
-                                    </Grid>
+                                    </StackPanel>
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
@@ -139,70 +89,41 @@
                 </Grid>
             </Border>
 
-            <!-- Add & Detail Panel (Apple Glass Card) -->
-            <Border Grid.Column="2"
-                    Style="{StaticResource GlassCard}"
-                    Padding="22">
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
                 <StackPanel>
-                    <TextBlock Text="ADD PERSISTENT FACT" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,14" />
+                    <TextBlock Text="ADD MEMORY FACT" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,12" />
+                    <TextBlock Text="Fact Description" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                    <TextBox Text="{Binding NewFactText, UpdateSourceTrigger=PropertyChanged}" Height="88" TextWrapping="Wrap" AcceptsReturn="True" Margin="0,0,0,12" />
+                    <TextBlock Text="Category (general, preference, project)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                    <TextBox Text="{Binding NewFactCategory, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,14" />
+                    <Button Command="{Binding AddFactCommand}" Style="{DynamicResource PrimaryButton}" Content="Store in Memory" Margin="0,0,0,18" />
 
-                    <TextBlock Text="Fact Description:" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
-                    <TextBox Text="{Binding NewFactText, UpdateSourceTrigger=PropertyChanged}"
-                             Height="88"
-                             TextWrapping="Wrap"
-                             AcceptsReturn="True"
-                             Margin="0,0,0,14" />
+                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,0,0,14" />
 
-                    <TextBlock Text="Category (e.g. general, preference, project):" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,6" />
-                    <TextBox Text="{Binding NewFactCategory, UpdateSourceTrigger=PropertyChanged}"
-                             Margin="0,0,0,16" />
+                    <TextBlock Text="SELECTED FACT (EDIT OR DELETE)" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                    <StackPanel Visibility="{Binding SelectedFact, Converter={StaticResource NotNullToVisibility}}">
+                        <TextBox Text="{Binding EditFactText, UpdateSourceTrigger=PropertyChanged}" Height="64" TextWrapping="Wrap" AcceptsReturn="True" Margin="0,0,0,6" />
+                        <TextBox Text="{Binding EditFactCategory, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <WrapPanel Margin="0,0,0,12">
+                            <Button Command="{Binding SaveEditedFactCommand}" Style="{DynamicResource SecondaryButton}" Content="Save Edit" Margin="0,0,8,0" />
+                            <Button Command="{Binding DeleteSelectedFactCommand}" Style="{DynamicResource DangerButton}" Content="Delete Fact" />
+                        </WrapPanel>
+                    </StackPanel>
 
-                    <Button Command="{Binding AddFactCommand}"
-                            Content="Store in Memory"
-                            Padding="0,11"
-                            FontSize="13"
-                            FontWeight="Bold"
-                            Margin="0,0,0,22" />
-
-                    <Border Height="1" Background="{StaticResource GlassBorderBrush}" Margin="0,0,0,18" Opacity="0.7" />
-
-                    <TextBlock Text="MANAGE SELECTED FACT" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,12" />
-
-                    <!-- Selected Fact Details Preview -->
-                    <Border Background="#121826CC"
-                            BorderBrush="{StaticResource GlassBorderBrush}"
-                            BorderThickness="1"
-                            CornerRadius="10"
-                            Padding="12,10"
-                            Margin="0,0,0,14"
-                            Visibility="{Binding SelectedFact, Converter={StaticResource NotNullToVisibility}}">
-                        <StackPanel>
-                            <TextBlock Text="{Binding SelectedFact.Fact}"
-                                       FontSize="12.5"
-                                       Foreground="{StaticResource TextPrimaryBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,0,0,6" />
-                            <TextBlock Text="{Binding SelectedFact.Category, StringFormat='Category: {0}'}"
-                                       FontSize="11"
-                                       Foreground="{StaticResource AccentCyanBrush}" />
-                        </StackPanel>
-                    </Border>
-
-                    <Button Command="{Binding DeleteSelectedFactCommand}"
-                            Style="{StaticResource DangerButton}"
-                            Content="Delete Selected Fact"
-                            Padding="0,10"
-                            FontSize="13"
-                            IsEnabled="{Binding SelectedFact, Converter={StaticResource NotNullToBool}}" />
+                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,4,0,10" />
+                    <TextBlock Text="CLEAR CATEGORY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox Grid.Column="0" Text="{Binding ClearCategoryInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0" />
+                        <Button Grid.Column="1" Command="{Binding ClearCategoryCommand}" Style="{DynamicResource DangerButton}" Content="Clear" />
+                    </Grid>
                 </StackPanel>
             </Border>
         </Grid>
 
-        <!-- Status Message -->
-        <TextBlock Grid.Row="3"
-                   Text="{Binding StatusMessage}"
-                   FontSize="12"
-                   Foreground="{StaticResource TextSecondaryBrush}"
-                   Margin="4,12,0,0" />
+        <TextBlock Grid.Row="3" Text="{Binding StatusMessage}" Style="{DynamicResource SecondaryTextStyle}" Margin="2,10,0,0" />
     </Grid>
 </UserControl>

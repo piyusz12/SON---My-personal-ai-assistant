@@ -4,6 +4,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Media.Imaging;
@@ -58,7 +59,7 @@ namespace SON.Desktop.Tests
             });
         }
 
-        public async Task<ChatResult?> SendChatAsync(string prompt, string? conversationId = null, CancellationToken cancellationToken = default)
+        public virtual async Task<ChatResult?> SendChatAsync(string prompt, string? conversationId = null, CancellationToken cancellationToken = default)
         {
             SendChatCalls++;
             if (ShouldFailChat) return null;
@@ -137,22 +138,28 @@ namespace SON.Desktop.Tests
             return Task.FromResult(true);
         }
 
+        public List<MemoryFactItem> MockFacts { get; } = new()
+        {
+            new MemoryFactItem { Id = 1, Fact = "User prefers Dark Mode", Category = "preferences", CreatedAt = "2026-11-10" },
+            new MemoryFactItem { Id = 2, Fact = "Hardware RTX 4060 8GB", Category = "hardware", CreatedAt = "2026-11-10" }
+        };
+
         public Task<List<MemoryFactItem>> GetMemoryFactsAsync(string? category = null, CancellationToken cancellationToken = default)
         {
-            return Task.FromResult(new List<MemoryFactItem>
-            {
-                new MemoryFactItem { Id = 1, Fact = "User prefers Dark Mode", Category = "preferences", CreatedAt = "2026-11-10" },
-                new MemoryFactItem { Id = 2, Fact = "Hardware RTX 4060 8GB", Category = "hardware", CreatedAt = "2026-11-10" }
-            });
+            return Task.FromResult(string.IsNullOrWhiteSpace(category)
+                ? MockFacts.ToList()
+                : MockFacts.Where(f => string.Equals(f.Category, category, StringComparison.OrdinalIgnoreCase)).ToList());
         }
 
         public Task<bool> AddMemoryFactAsync(string fact, string category = "general", CancellationToken cancellationToken = default)
         {
+            MockFacts.Add(new MemoryFactItem { Id = MockFacts.Count + 1, Fact = fact, Category = category, CreatedAt = "2026-12-07" });
             return Task.FromResult(true);
         }
 
         public Task<bool> DeleteMemoryFactAsync(int factId, CancellationToken cancellationToken = default)
         {
+            MockFacts.RemoveAll(f => f.Id == factId);
             return Task.FromResult(true);
         }
 
@@ -456,12 +463,720 @@ namespace SON.Desktop.Tests
             });
         }
 
+        public bool MockGlobalPaused { get; set; } = false;
+        public List<BackgroundRoutineDto> MockRoutines { get; } = new()
+        {
+            new BackgroundRoutineDto
+            {
+                RoutineId = "rtn_mock_1",
+                Name = "Daily Project Health Summary",
+                Description = "Daily 8:00 AM project status check",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = "assisted",
+                ApprovalPolicy = "always_ask_protected",
+                Timezone = "Local",
+                ResolvedIanaTimezone = "Asia/Kolkata",
+                DstBehaviorNote = "TZ Asia/Kolkata: ambiguous=run first occurrence",
+                NextRunAt = "2026-12-03T02:30:00Z"
+            }
+        };
+        public List<RoutineRunDto> MockRoutineRuns { get; } = new()
+        {
+            new RoutineRunDto
+            {
+                RunId = "rrun_mock_wait",
+                RoutineId = "rtn_mock_1",
+                RoutineVersion = 1,
+                TriggerEventId = "sched_1",
+                TriggerSource = "scheduler",
+                WorkflowId = "wf_demo_1",
+                State = "AwaitingApproval",
+                ApprovalState = "PENDING",
+                ApprovalId = "wfappr_1"
+            }
+        };
+        public NotificationPreferencesDto MockNotifPrefs { get; set; } = new();
+
+        public Task<AutomationStatusResponseDto?> GetAutomationCenterStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<AutomationStatusResponseDto?>(new AutomationStatusResponseDto
+            {
+                Status = "SUCCESS",
+                AutomationStatus = new AutomationEngineStatusDto
+                {
+                    SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                    GlobalPaused = MockGlobalPaused,
+                    TotalRoutines = MockRoutines.Count,
+                    EnabledRoutines = MockRoutines.Count(r => r.Enabled),
+                    DisabledRoutines = MockRoutines.Count(r => !r.Enabled),
+                    ActiveRuns = MockRoutineRuns.Count(r => r.State is "Running" or "AwaitingApproval"),
+                    WaitingApprovals = MockRoutineRuns.Count(r => r.IsAwaitingApproval),
+                    FailedRuns = MockRoutineRuns.Count(r => r.State == "Failed"),
+                    HostTimezone = "Asia/Kolkata"
+                },
+                NotificationPreferences = MockNotifPrefs,
+                Notifications = new List<RoutineNotificationDto>
+                {
+                    new RoutineNotificationDto { NotificationId = "ntf_1", Title = "Approval Needed", Message = "Daily routine waiting review", Severity = "warning" }
+                }
+            });
+        }
+
+        public Task<List<BackgroundRoutineDto>> ListBackgroundRoutinesAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.ToList());
+
+        public Task<BackgroundRoutineDto?> CreateBackgroundRoutineAsync(object routineSpec, CancellationToken cancellationToken = default)
+        {
+            var json = JsonSerializer.SerializeToElement(routineSpec);
+            var created = new BackgroundRoutineDto
+            {
+                RoutineId = $"rtn_mock_{MockRoutines.Count + 1}",
+                Name = json.GetProperty("name").GetString() ?? "New Routine",
+                Description = json.TryGetProperty("description", out var d) ? (d.GetString() ?? "") : "",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = json.TryGetProperty("autonomy_profile", out var ap) ? (ap.GetString() ?? "assisted") : "assisted",
+                Timezone = json.TryGetProperty("timezone", out var tz) ? (tz.GetString() ?? "Local") : "Local"
+            };
+            MockRoutines.Insert(0, created);
+            return Task.FromResult<BackgroundRoutineDto?>(created);
+        }
+
+        public Task<BackgroundRoutineDto?> UpdateBackgroundRoutineAsync(string routineId, object patchSpec, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                var json = JsonSerializer.SerializeToElement(patchSpec);
+                if (json.TryGetProperty("name", out var n)) existing.Name = n.GetString() ?? existing.Name;
+                existing.Version++;
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<bool> DeleteBackgroundRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.RemoveAll(r => r.RoutineId == routineId) > 0);
+
+        public Task<BackgroundRoutineDto?> SetRoutineLifecycleAsync(string routineId, string action, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                switch (action)
+                {
+                    case "routine.enable": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                    case "routine.disable": existing.Enabled = false; existing.State = "Disabled"; break;
+                    case "routine.pause": existing.State = "Paused"; break;
+                    case "routine.resume": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                }
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<BackgroundRoutineDto?> DuplicateRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+        {
+            var src = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (src == null) return Task.FromResult<BackgroundRoutineDto?>(null);
+            var copy = new BackgroundRoutineDto { RoutineId = $"rtn_copy_{MockRoutines.Count + 1}", Name = $"{src.Name} (Copy)", Enabled = false, State = "Disabled", Version = 1 };
+            MockRoutines.Add(copy);
+            return Task.FromResult<BackgroundRoutineDto?>(copy);
+        }
+
+        public Task<RoutineRunDto?> RunRoutineNowAsync(string routineId, bool wait = true, CancellationToken cancellationToken = default)
+        {
+            var run = new RoutineRunDto
+            {
+                RunId = $"rrun_manual_{MockRoutineRuns.Count + 1}",
+                RoutineId = routineId,
+                RoutineVersion = 1,
+                TriggerEventId = "manual_1",
+                TriggerSource = "manual",
+                WorkflowId = "wf_manual_1",
+                State = "Completed",
+                ResultSummary = "Executed via V4 WorkflowEngine"
+            };
+            MockRoutineRuns.Insert(0, run);
+            return Task.FromResult<RoutineRunDto?>(run);
+        }
+
+        public Task<List<RoutineRunDto>> GetRoutineRunsAsync(string? routineId = null, int limit = 40, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.IsNullOrEmpty(routineId) ? MockRoutineRuns.ToList() : MockRoutineRuns.Where(r => r.RoutineId == routineId).ToList());
+
+        public Task<List<RoutineEventDto>> GetRoutineEventsAsync(string routineId, long sinceId = 0, CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<RoutineEventDto>
+            {
+                new RoutineEventDto { Id = 1, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 1, EventType = "TriggerDetected", Actor = "scheduler" },
+                new RoutineEventDto { Id = 2, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 2, EventType = "ApprovalRequested", Actor = "usr_primary" }
+            });
+
+        public Task<RoutineRunDto?> ApproveRoutineRunAsync(string routineId, string runId, string approvalId, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Completed"; r.ApprovalState = "APPROVED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<RoutineRunDto?> RejectRoutineRunAsync(string routineId, string runId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Failed"; r.ApprovalState = "DENIED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<AutomationEngineStatusDto?> GlobalAutomationControlAsync(string action, CancellationToken cancellationToken = default)
+        {
+            if (action == "automation.pause_all") MockGlobalPaused = true;
+            if (action == "automation.resume_all") MockGlobalPaused = false;
+            return Task.FromResult<AutomationEngineStatusDto?>(new AutomationEngineStatusDto
+            {
+                SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                GlobalPaused = MockGlobalPaused,
+                TotalRoutines = MockRoutines.Count
+            });
+        }
+
+        public Task<bool> SetNotificationPreferencesAsync(NotificationPreferencesDto prefs, CancellationToken cancellationToken = default)
+        {
+            MockNotifPrefs = prefs;
+            return Task.FromResult(true);
+        }
+
+        public Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto { Status = "SUCCESS" });
+        }
+
+        public Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto
+            {
+                Status = "SUCCESS",
+                Limits = new RuntimeLimitsDto { ConfiguredMode = mode, EffectiveMode = mode }
+            });
+        }
+
+        public Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = new SystemHealthResponseDto
+            {
+                OverallStatus = "healthy",
+                ActiveWorkflows = 1,
+                IpcConnections = 1,
+                HealthSnapshot = new HealthSnapshotInnerDto
+                {
+                    Status = "healthy",
+                    Components = new Dictionary<string, ComponentHealthDto>
+                    {
+                        ["rust_backend"] = new() { ComponentId = "rust_backend", DisplayName = "Rust Backend", State = "healthy", Liveness = true, Readiness = true, Details = "online" },
+                        ["gpu_telemetry"] = new() { ComponentId = "gpu_telemetry", DisplayName = "GPU Telemetry", State = "unavailable", Liveness = false, Readiness = false, Details = "unavailable in test" },
+                    }
+                }
+            };
+            return Task.FromResult<SystemHealthResponseDto?>(resp);
+        }
+
+        public Task<DiagnosticsSnapshotDto?> GetSystemDiagnosticsAsync(int limit = 100, string? category = null, string? component = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticsSnapshotDto?>(new DiagnosticsSnapshotDto
+            {
+                TotalRecorded = 2,
+                ErrorsTotal = 1,
+                Records = new List<DiagnosticRecordDto>
+                {
+                    new() { Seq = 1, Category = "error", Component = "ollama", Message = "transient timeout", Severity = "warn" }
+                }
+            });
+        }
+
+        public Task<bool> ClearDiagnosticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<(bool Success, string Message)> RecoverSubsystemAsync(string component, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (component == "sqlite_backup" && !confirmed)
+                return Task.FromResult((false, "Explicit confirmation required."));
+            return Task.FromResult((true, $"Recovered {component}"));
+        }
+
+        public Task<DiagnosticBundlePreviewDto?> PreviewSupportBundleAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticBundlePreviewDto?>(new DiagnosticBundlePreviewDto
+            {
+                RequiresUserInspection = true,
+                ExcludedSensitiveCategories = new List<string> { "user_memory", "passwords", "api_keys" },
+                Entries = new List<BundleFileChecksumDto> { new() { File = "health_snapshot.json", Bytes = 512, Sha256 = "abc" } },
+                TotalUncompressedBytes = 512,
+                WarningNote = "Sanitized preview"
+            });
+        }
+
+        public Task<(bool Success, string Message, string? Path, string? Sha256)> ExportSupportBundleAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (!confirmed) return Task.FromResult<(bool, string, string?, string?)>((false, "Confirmation required", null, null));
+            return Task.FromResult<(bool, string, string?, string?)>((true, "Exported", path, "deadbeef"));
+        }
+
+        public List<string> MockModels { get; } = new() { "llama3.2:latest", "qwen3-vl:8b", "nomic-embed-text:latest" };
+
+        public Task<ModelListResultDto?> ListModelsAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<ModelListResultDto?>(new ModelListResultDto
+            {
+                Status = "SUCCESS",
+                ActiveModel = ActiveModel ?? "llama3.2:latest",
+                Models = MockModels.ToList()
+            });
+        }
+
+        public Task<VoiceDevicesResultDto?> GetVoiceDevicesAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<VoiceDevicesResultDto?>(new VoiceDevicesResultDto
+            {
+                Status = "SUCCESS",
+                State = "Idle",
+                PiperAvailable = true,
+                Devices = new List<AudioDeviceDto>
+                {
+                    new() { Name = "Default Microphone (WASAPI)", IsInput = true, IsDefault = true },
+                    new() { Name = "Speakers (Realtek Audio)", IsOutput = true, IsDefault = true }
+                }
+            });
+        }
+
+        public bool MockHindiAvailable { get; set; } = false;
+
+        public Task<SttCapabilitiesResultDto?> GetSttCapabilitiesAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<SttCapabilitiesResultDto?>(new SttCapabilitiesResultDto
+            {
+                Status = "SUCCESS",
+                Capabilities = new SttCapabilityReportDto
+                {
+                    EnglishOfflineAvailable = true,
+                    HindiHinglishOfflineAvailable = MockHindiAvailable,
+                    ProvisioningGuide = MockHindiAvailable ? null : "Install whisper-cli.exe and ggml-small.bin to enable offline Hindi/Hinglish."
+                },
+                SapiVoices = new List<string> { "Microsoft Zira Desktop" }
+            });
+        }
+
+        public Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default)
+            => Task.FromResult((true, "piper", false));
+
+        public Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default)
+        {
+            var created = new BrowserSessionDto
+            {
+                SessionId = $"bsess_mock_{MockBrowserSessions.Count + 1}",
+                BrowserKind = preferredBrowser ?? "chrome",
+                State = "active",
+                CurrentUrl = "about:blank",
+                TabCount = 1
+            };
+            MockBrowserSessions.Add(created);
+            return Task.FromResult<BrowserSessionDto?>(created);
+        }
+
+        public bool MockPythonAvailable { get; set; } = true;
+        public string? MockPythonWorkerError { get; set; }
+        public List<PythonWorkerSummaryDto> MockPythonWorkers { get; } = new()
+        {
+            new PythonWorkerSummaryDto
+            {
+                WorkerId = "document_worker",
+                DisplayName = "Document Processing Worker",
+                Description = "PDF and DOCX extraction worker",
+                Version = "1.0.0",
+                State = "available",
+                Enabled = true,
+                Operations = new List<string> { "extract_text", "extract_pdf", "extract_docx" },
+                MemoryBudgetMb = 512,
+                PythonVersion = "3.14.3",
+                CircuitBreakerState = "closed",
+                Dependencies = new Dictionary<string, string?> { ["pypdf"] = "5.9.0", ["python-docx"] = "1.2.0" }
+            },
+            new PythonWorkerSummaryDto
+            {
+                WorkerId = "ai_ml_worker",
+                DisplayName = "AI/ML Analytics & Evaluation Worker",
+                Description = "Reranking, embeddings, and tabular profiling worker",
+                Version = "1.0.0",
+                State = "available",
+                Enabled = true,
+                Operations = new List<string> { "rerank_documents", "score_embeddings" },
+                MemoryBudgetMb = 768,
+                PythonVersion = "3.14.3",
+                CircuitBreakerState = "closed",
+                Dependencies = new Dictionary<string, string?> { ["numpy"] = "2.5.5" }
+            }
+        };
+
+        public Task<PythonRuntimeSnapshotDto?> GetPythonStatusAsync(CancellationToken cancellationToken = default)
+        {
+            if (!IsConnected) return Task.FromResult<PythonRuntimeSnapshotDto?>(null);
+            foreach (var w in MockPythonWorkers)
+            {
+                w.LastError = MockPythonWorkerError;
+            }
+            return Task.FromResult<PythonRuntimeSnapshotDto?>(new PythonRuntimeSnapshotDto
+            {
+                Runtime = new PythonRuntimeInfoDto
+                {
+                    Available = MockPythonAvailable,
+                    Source = MockPythonAvailable ? "son_managed" : "unavailable",
+                    VersionString = MockPythonAvailable ? "3.14.3" : null,
+                    UvAvailable = true,
+                    UvVersion = "uv 0.11.2",
+                    Reason = MockPythonAvailable ? "Compatible Python runtime verified" : "Optional runtime not installed"
+                },
+                WorkersDir = @"C:\AI\SON\python\workers",
+                MaxConcurrentWorkers = 2,
+                ActiveWorkers = MockPythonWorkers.Count(w => w.IsRunning),
+                Workers = MockPythonWorkers.ToList()
+            });
+        }
+
+        public Task<PythonRuntimeSnapshotDto?> RefreshPythonRuntimeAsync(CancellationToken cancellationToken = default)
+            => GetPythonStatusAsync(cancellationToken);
+
+        public Task<(bool Success, PythonWorkerSummaryDto? Worker, string Message)> ControlPythonWorkerAsync(string workerId, string action, CancellationToken cancellationToken = default)
+        {
+            var w = MockPythonWorkers.FirstOrDefault(x => x.WorkerId == workerId);
+            if (w == null) return Task.FromResult<(bool, PythonWorkerSummaryDto?, string)>((false, null, "Unknown worker"));
+            if (!string.IsNullOrEmpty(MockPythonWorkerError) && action == "start")
+            {
+                w.State = "failed";
+                w.LastError = MockPythonWorkerError;
+                return Task.FromResult<(bool, PythonWorkerSummaryDto?, string)>((false, w, MockPythonWorkerError));
+            }
+            switch (action)
+            {
+                case "start":
+                    w.State = "ready";
+                    w.Pid = 42420;
+                    w.LastError = null;
+                    break;
+                case "stop":
+                    w.State = "stopped";
+                    w.Pid = null;
+                    break;
+                case "disable":
+                    w.Enabled = false;
+                    w.State = "disabled";
+                    w.Pid = null;
+                    break;
+                case "enable":
+                    w.Enabled = true;
+                    w.State = "available";
+                    break;
+            }
+            return Task.FromResult<(bool, PythonWorkerSummaryDto?, string)>((true, w, $"Worker '{workerId}' {action} succeeded."));
+        }
+
+        public Task<PythonWorkerInspectDto?> InspectPythonWorkerAsync(string workerId, CancellationToken cancellationToken = default)
+        {
+            var w = MockPythonWorkers.FirstOrDefault(x => x.WorkerId == workerId);
+            if (w == null) return Task.FromResult<PythonWorkerInspectDto?>(null);
+            return Task.FromResult<PythonWorkerInspectDto?>(new PythonWorkerInspectDto
+            {
+                Status = "SUCCESS",
+                Worker = w,
+                Environment = new PythonEnvironmentCheckDto
+                {
+                    RuntimeAvailable = MockPythonAvailable,
+                    PythonVersion = "3.14.3",
+                    Packages = w.Dependencies ?? new Dictionary<string, string?>()
+                }
+            });
+        }
+
+        public Task<PythonEnvironmentCheckDto?> CheckPythonEnvironmentAsync(string? workerId = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<PythonEnvironmentCheckDto?>(new PythonEnvironmentCheckDto
+            {
+                RuntimeAvailable = MockPythonAvailable,
+                PythonVersion = MockPythonAvailable ? "3.14.3" : null,
+                Packages = new Dictionary<string, string?> { ["pypdf"] = "5.9.0", ["numpy"] = "2.5.5" },
+                MissingPackages = new List<string>()
+            });
+        }
+
+        public Task<(string? SdkDocPath, string? ReadmePath)> GetPythonDocsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<(string?, string?)>((@"C:\AI\SON\docs\SON_V4_7_WORKER_SDK.md", @"C:\AI\SON\python\README.md"));
+
+        // V5 Stateful Mock Backing Fields
+        public ProfileRecordDto MockActiveProfile { get; set; } = new()
+        {
+            ProfileId = "prof_default",
+            OwnerId = "usr_primary",
+            OwnerDisplayName = "Owner",
+            Identity = new AssistantIdentityDto { Name = "Assistant", Greeting = "Hello, how can I help?" },
+            OperatingMode = "local_only",
+            DefaultAgentMode = "ask",
+            Onboarding = new OnboardingStateDto { Completed = true, CurrentStep = 1 },
+        };
+        public List<ProfileSummaryDto> MockProfiles { get; } = new()
+        {
+            new ProfileSummaryDto { ProfileId = "prof_default", OwnerId = "usr_primary", OwnerDisplayName = "Owner", AssistantName = "Assistant", Preset = "professional", OperatingMode = "local_only", OnboardingCompleted = true, IsActive = true }
+        };
+        public List<ProviderConfigDto> MockProviders { get; } = new()
+        {
+            new ProviderConfigDto { ProviderId = "ollama_local", Kind = "ollama", DisplayName = "Ollama (Local)", BaseUrl = "http://localhost:11434", DefaultModel = "llama3.2:latest", Enabled = true, IsPrimary = true, IsLocal = true }
+        };
+        public List<ConnectorSummaryDto> MockConnectors { get; } = new()
+        {
+            new ConnectorSummaryDto { ConnectorId = "github", Kind = "github", DisplayName = "GitHub", ReadOnly = true, Connected = false },
+            new ConnectorSummaryDto { ConnectorId = "google_calendar", Kind = "google_calendar", DisplayName = "Google Calendar", ReadOnly = true, Connected = false }
+        };
+        public List<SkillRecordDto> MockSkills { get; } = new()
+        {
+            new SkillRecordDto { SkillId = "workspace-helper", Name = "Workspace Helper", Description = "Helps summarize files", SourceScope = "workspace", Enabled = true }
+        };
+        public bool SimulateCloudConfirmationOnce { get; set; } = false;
+        public string? LastChatAgentMode { get; private set; }
+
+        public virtual async Task<ChatResult?> SendChatV5Async(
+            string prompt, string? conversationId = null, string? agentMode = null, string? operatingMode = null, string? providerId = null, bool cloudConfirmed = false, CancellationToken cancellationToken = default)
+        {
+            LastChatAgentMode = agentMode;
+            if (SimulateCloudConfirmationOnce && !cloudConfirmed)
+            {
+                return new ChatResult
+                {
+                    Status = "pending_approval",
+                    Response = "Cloud privacy confirmation required.",
+                    DurationMs = 2.0,
+                    ExecutionMetadata = new Dictionary<string, JsonElement>
+                    {
+                        ["cloud_confirmation_required"] = JsonSerializer.SerializeToElement(true),
+                        ["privacy_preview"] = JsonSerializer.SerializeToElement(new { summary = "Sending conversation prompt to OpenAI (gpt-4o-mini).", target_provider_id = "openai_cloud" }),
+                        ["assistant_name"] = JsonSerializer.SerializeToElement(MockActiveProfile.Identity.Name),
+                    }
+                };
+            }
+            var baseRes = await SendChatAsync(prompt, conversationId, cancellationToken);
+            if (baseRes != null)
+            {
+                baseRes.ExecutionMetadata ??= new Dictionary<string, JsonElement>();
+                baseRes.ExecutionMetadata["assistant_name"] = JsonSerializer.SerializeToElement(MockActiveProfile.Identity.Name);
+                baseRes.ExecutionMetadata["operating_mode"] = JsonSerializer.SerializeToElement(MockActiveProfile.OperatingMode);
+                baseRes.ExecutionMetadata["provider_id"] = JsonSerializer.SerializeToElement(providerId ?? "ollama_local");
+                baseRes.ExecutionMetadata["is_local"] = JsonSerializer.SerializeToElement(!cloudConfirmed);
+                baseRes.ExecutionMetadata["model"] = JsonSerializer.SerializeToElement("llama3.2:latest");
+            }
+            return baseRes;
+        }
+
+        public Task<ProfileListResultDto?> ListProfilesAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<ProfileListResultDto?>(new ProfileListResultDto { ActiveProfileId = MockActiveProfile.ProfileId, ActiveProfile = MockActiveProfile, Profiles = MockProfiles.ToList() });
+
+        public Task<ProfileRecordDto?> GetActiveProfileAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<ProfileRecordDto?>(MockActiveProfile);
+
+        public Task<ProfileRecordDto?> CreateProfileAsync(string assistantName, string ownerDisplayName, string preset, string operatingMode, CancellationToken cancellationToken = default)
+        {
+            var id = $"prof_{MockProfiles.Count + 1}";
+            foreach (var p in MockProfiles) p.IsActive = false;
+            var rec = new ProfileRecordDto
+            {
+                ProfileId = id,
+                OwnerId = $"usr_{MockProfiles.Count + 1}",
+                OwnerDisplayName = ownerDisplayName,
+                Identity = new AssistantIdentityDto { Name = assistantName },
+                Personality = new PersonalityProfileDto { Preset = preset },
+                OperatingMode = operatingMode
+            };
+            MockActiveProfile = rec;
+            MockProfiles.Add(new ProfileSummaryDto { ProfileId = id, OwnerId = rec.OwnerId, OwnerDisplayName = ownerDisplayName, AssistantName = assistantName, Preset = preset, OperatingMode = operatingMode, IsActive = true });
+            return Task.FromResult<ProfileRecordDto?>(rec);
+        }
+
+        public Task<ProfileRecordDto?> SwitchProfileAsync(string profileId, CancellationToken cancellationToken = default)
+        {
+            var target = MockProfiles.FirstOrDefault(p => p.ProfileId == profileId);
+            if (target == null) return Task.FromResult<ProfileRecordDto?>(null);
+            foreach (var p in MockProfiles) p.IsActive = p.ProfileId == profileId;
+            MockActiveProfile = new ProfileRecordDto { ProfileId = target.ProfileId, OwnerId = target.OwnerId, OwnerDisplayName = target.OwnerDisplayName, Identity = new AssistantIdentityDto { Name = target.AssistantName } };
+            return Task.FromResult<ProfileRecordDto?>(MockActiveProfile);
+        }
+
+        public Task<ProfileRecordDto?> RenameAssistantAsync(string name, List<string>? aliases = null, string? profileId = null, CancellationToken cancellationToken = default)
+        {
+            MockActiveProfile.Identity.Name = name;
+            if (aliases != null) MockActiveProfile.Identity.Aliases = aliases;
+            var sum = MockProfiles.FirstOrDefault(p => p.ProfileId == MockActiveProfile.ProfileId);
+            if (sum != null) sum.AssistantName = name;
+            return Task.FromResult<ProfileRecordDto?>(MockActiveProfile);
+        }
+
+        public Task<ProfileRecordDto?> UpdateOnboardingAsync(object payload, CancellationToken cancellationToken = default)
+        {
+            var json = JsonSerializer.SerializeToElement(payload);
+            if (json.TryGetProperty("assistant_name", out var an)) MockActiveProfile.Identity.Name = an.GetString() ?? MockActiveProfile.Identity.Name;
+            if (json.TryGetProperty("owner_display_name", out var ow)) MockActiveProfile.OwnerDisplayName = ow.GetString() ?? MockActiveProfile.OwnerDisplayName;
+            if (json.TryGetProperty("operating_mode", out var om)) MockActiveProfile.OperatingMode = om.GetString() ?? MockActiveProfile.OperatingMode;
+            if (json.TryGetProperty("completed", out var comp)) MockActiveProfile.Onboarding.Completed = comp.GetBoolean();
+            if (json.TryGetProperty("skipped", out var sk)) MockActiveProfile.Onboarding.Skipped = sk.GetBoolean();
+            return Task.FromResult<ProfileRecordDto?>(MockActiveProfile);
+        }
+
+        public Task<ProfileRecordDto?> UpdatePrivacyAsync(object payload, CancellationToken cancellationToken = default)
+        {
+            var json = JsonSerializer.SerializeToElement(payload);
+            if (json.TryGetProperty("operating_mode", out var om)) MockActiveProfile.OperatingMode = om.GetString() ?? MockActiveProfile.OperatingMode;
+            if (json.TryGetProperty("privacy", out var pr))
+            {
+                var dto = pr.Deserialize<PrivacySettingsDto>();
+                if (dto != null) MockActiveProfile.Privacy = dto;
+            }
+            return Task.FromResult<ProfileRecordDto?>(MockActiveProfile);
+        }
+
+        public Task<(bool Success, string? ExportPath, string Message)> ExportProfileAsync(string? profileId = null, string? destinationPath = null, bool confirmed = true, CancellationToken cancellationToken = default)
+            => Task.FromResult<(bool, string?, string)>((true, @"C:\AI\SON\profiles\prof_default\exports\export.json", "Exported non-secret profile."));
+
+        public Task<(bool Success, string Message)> DeleteProfileAsync(string profileId, bool confirmed = true, CancellationToken cancellationToken = default)
+        {
+            MockProfiles.RemoveAll(p => p.ProfileId == profileId);
+            return Task.FromResult((true, "Profile deleted cleanly."));
+        }
+
+        public Task<ProviderListResultDto?> ListProvidersAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<ProviderListResultDto?>(new ProviderListResultDto { ActiveProviderId = MockProviders.FirstOrDefault(p => p.IsPrimary)?.ProviderId ?? "ollama_local", Providers = MockProviders.ToList(), PricingCatalogUpdatedAt = "2026-12-01" });
+
+        public Task<ProviderConfigDto?> UpsertProviderAsync(ProviderConfigDto config, string? apiKey = null, CancellationToken cancellationToken = default)
+        {
+            config.HasApiKey = !string.IsNullOrWhiteSpace(apiKey);
+            config.IsLocal = config.Kind is "ollama" or "openai_compatible_local";
+            MockProviders.RemoveAll(p => p.ProviderId == config.ProviderId);
+            MockProviders.Add(config);
+            return Task.FromResult<ProviderConfigDto?>(config);
+        }
+
+        public Task<bool> SetActiveProviderAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            foreach (var p in MockProviders) p.IsPrimary = p.ProviderId == providerId;
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> SetTaskRouteAsync(string taskRole, string? providerId, string? model, CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+
+        public Task<ProviderHealthReportDto?> TestProviderAsync(string providerId, CancellationToken cancellationToken = default)
+            => Task.FromResult<ProviderHealthReportDto?>(new ProviderHealthReportDto { ProviderId = providerId, Healthy = true, Reachable = true, CredentialsPresent = true, ModelsDiscovered = 3, LatencyMs = 15, Message = "Healthy" });
+
+        public Task<bool> ClearProviderKeyAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            var p = MockProviders.FirstOrDefault(x => x.ProviderId == providerId);
+            if (p != null) p.HasApiKey = false;
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> RemoveProviderAsync(string providerId, CancellationToken cancellationToken = default)
+        {
+            MockProviders.RemoveAll(x => x.ProviderId == providerId);
+            return Task.FromResult(true);
+        }
+
+        public Task<List<ProviderUsageStatsDto>> GetUsageSnapshotAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<ProviderUsageStatsDto> { new() { ProviderId = "ollama_local", RequestCount = 3, InputTokens = 120, OutputTokens = 80, EstimatedCostUsd = 0.0 } });
+
+        public Task<List<ConnectorSummaryDto>> ListConnectorsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockConnectors.ToList());
+
+        public Task<ConnectorSummaryDto?> ConfigureConnectorAsync(ConnectorSummaryDto cfg, CancellationToken cancellationToken = default)
+        {
+            var cur = MockConnectors.FirstOrDefault(c => c.ConnectorId == cfg.ConnectorId);
+            if (cur != null) { cur.ClientId = cfg.ClientId; cur.ReadOnly = cfg.ReadOnly; }
+            return Task.FromResult(cur);
+        }
+
+        public Task<OAuthPkceBeginDto?> BeginConnectorOAuthAsync(string connectorId, string? clientId, string redirectUri, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthPkceBeginDto?>(new OAuthPkceBeginDto { ConnectorId = connectorId, State = "mock_state_123", AuthorizeUrl = "https://github.com/login/oauth/authorize?code_challenge_method=S256", RedirectUri = redirectUri });
+
+        public Task<ConnectorSummaryDto?> CompleteConnectorOAuthAsync(string connectorId, string? clientId, string code, string state, CancellationToken cancellationToken = default)
+        {
+            var cur = MockConnectors.FirstOrDefault(c => c.ConnectorId == connectorId);
+            if (cur != null) { cur.Connected = true; cur.Enabled = true; cur.AccountLabel = "oauth-user"; }
+            return Task.FromResult(cur);
+        }
+
+        public Task<ConnectorSummaryDto?> SetConnectorTokenAsync(string connectorId, string token, string? accountLabel = null, CancellationToken cancellationToken = default)
+        {
+            var cur = MockConnectors.FirstOrDefault(c => c.ConnectorId == connectorId);
+            if (cur != null) { cur.Connected = true; cur.Enabled = true; cur.AccountLabel = accountLabel ?? "token-user"; }
+            return Task.FromResult(cur);
+        }
+
+        public Task<(bool Connected, string Message)> TestConnectorAsync(string connectorId, CancellationToken cancellationToken = default)
+            => Task.FromResult((true, "Healthy (mock-user)"));
+
+        public Task<ConnectorSummaryDto?> DisconnectConnectorAsync(string connectorId, CancellationToken cancellationToken = default)
+        {
+            var cur = MockConnectors.FirstOrDefault(c => c.ConnectorId == connectorId);
+            if (cur != null) { cur.Connected = false; cur.Enabled = false; cur.AccountLabel = null; }
+            return Task.FromResult(cur);
+        }
+
+        public Task<List<SkillRecordDto>> ListSkillsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockSkills.ToList());
+
+        public Task<bool> SetSkillEnabledAsync(string skillId, bool enabled, CancellationToken cancellationToken = default)
+        {
+            var sk = MockSkills.FirstOrDefault(s => s.SkillId == skillId);
+            if (sk != null) sk.Enabled = enabled;
+            return Task.FromResult(true);
+        }
+
+        public Task<SkillRecordDto?> InstallSkillAsync(string skillId, string name, string description, string instructions, List<string> triggers, List<string> permissions, CancellationToken cancellationToken = default)
+        {
+            var dto = new SkillRecordDto { SkillId = skillId, Name = name, Description = description, Instructions = instructions, Triggers = triggers, Permissions = permissions, SourceScope = "profile", Enabled = true };
+            MockSkills.Add(dto);
+            return Task.FromResult<SkillRecordDto?>(dto);
+        }
+
+        public Task<bool> DeleteSkillAsync(string skillId, CancellationToken cancellationToken = default)
+        {
+            MockSkills.RemoveAll(s => s.SkillId == skillId);
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> EditMemoryFactAsync(long id, string fact, string? category = null, CancellationToken cancellationToken = default)
+        {
+            var target = MockFacts.FirstOrDefault(f => f.Id == id);
+            if (target == null) return Task.FromResult(false);
+            target.Fact = fact;
+            if (!string.IsNullOrWhiteSpace(category)) target.Category = category;
+            return Task.FromResult(true);
+        }
+
+        public Task<int> ClearMemoryCategoryAsync(string category, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockFacts.RemoveAll(f => string.Equals(f.Category, category, StringComparison.OrdinalIgnoreCase)));
+
+        public Task<bool> SetMemoryEnabledAsync(bool enabled, CancellationToken cancellationToken = default)
+        {
+            MockActiveProfile.Privacy.MemoryEnabled = enabled;
+            return Task.FromResult(true);
+        }
+
         public void Dispose() { }
     }
 
     public class MockScreenCaptureService : IScreenCaptureService
     {
-        public BitmapSource? CapturePrimaryDisplay() => null;
+        public BitmapSource? CapturePrimaryDisplay()
+        {
+            var bmp = BitmapSource.Create(
+                1, 1, 96, 96,
+                System.Windows.Media.PixelFormats.Bgra32,
+                null,
+                new byte[] { 255, 255, 255, 255 },
+                4);
+            bmp.Freeze();
+            return bmp;
+        }
         public string CaptureAndSaveDisplay(string? targetFilePath = null) => @"C:\AI\SON\data\screenshots\latest_capture.png";
     }
 
@@ -578,6 +1293,261 @@ namespace SON.Desktop.Tests
             });
         }
 
+        public bool MockGlobalPaused { get; set; } = false;
+        public List<BackgroundRoutineDto> MockRoutines { get; } = new()
+        {
+            new BackgroundRoutineDto
+            {
+                RoutineId = "rtn_mock_1",
+                Name = "Daily Project Health Summary",
+                Description = "Daily 8:00 AM project status check",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = "assisted",
+                ApprovalPolicy = "always_ask_protected",
+                Timezone = "Local",
+                ResolvedIanaTimezone = "Asia/Kolkata",
+                DstBehaviorNote = "TZ Asia/Kolkata: ambiguous=run first occurrence",
+                NextRunAt = "2026-12-03T02:30:00Z"
+            }
+        };
+        public List<RoutineRunDto> MockRoutineRuns { get; } = new()
+        {
+            new RoutineRunDto
+            {
+                RunId = "rrun_mock_wait",
+                RoutineId = "rtn_mock_1",
+                RoutineVersion = 1,
+                TriggerEventId = "sched_1",
+                TriggerSource = "scheduler",
+                WorkflowId = "wf_demo_1",
+                State = "AwaitingApproval",
+                ApprovalState = "PENDING",
+                ApprovalId = "wfappr_1"
+            }
+        };
+        public NotificationPreferencesDto MockNotifPrefs { get; set; } = new();
+
+        public Task<AutomationStatusResponseDto?> GetAutomationCenterStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<AutomationStatusResponseDto?>(new AutomationStatusResponseDto
+            {
+                Status = "SUCCESS",
+                AutomationStatus = new AutomationEngineStatusDto
+                {
+                    SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                    GlobalPaused = MockGlobalPaused,
+                    TotalRoutines = MockRoutines.Count,
+                    EnabledRoutines = MockRoutines.Count(r => r.Enabled),
+                    DisabledRoutines = MockRoutines.Count(r => !r.Enabled),
+                    ActiveRuns = MockRoutineRuns.Count(r => r.State is "Running" or "AwaitingApproval"),
+                    WaitingApprovals = MockRoutineRuns.Count(r => r.IsAwaitingApproval),
+                    FailedRuns = MockRoutineRuns.Count(r => r.State == "Failed"),
+                    HostTimezone = "Asia/Kolkata"
+                },
+                NotificationPreferences = MockNotifPrefs,
+                Notifications = new List<RoutineNotificationDto>
+                {
+                    new RoutineNotificationDto { NotificationId = "ntf_1", Title = "Approval Needed", Message = "Daily routine waiting review", Severity = "warning" }
+                }
+            });
+        }
+
+        public Task<List<BackgroundRoutineDto>> ListBackgroundRoutinesAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.ToList());
+
+        public Task<BackgroundRoutineDto?> CreateBackgroundRoutineAsync(object routineSpec, CancellationToken cancellationToken = default)
+        {
+            var json = JsonSerializer.SerializeToElement(routineSpec);
+            var created = new BackgroundRoutineDto
+            {
+                RoutineId = $"rtn_mock_{MockRoutines.Count + 1}",
+                Name = json.GetProperty("name").GetString() ?? "New Routine",
+                Description = json.TryGetProperty("description", out var d) ? (d.GetString() ?? "") : "",
+                Enabled = true,
+                State = "WaitingForTrigger",
+                Version = 1,
+                AutonomyProfile = json.TryGetProperty("autonomy_profile", out var ap) ? (ap.GetString() ?? "assisted") : "assisted",
+                Timezone = json.TryGetProperty("timezone", out var tz) ? (tz.GetString() ?? "Local") : "Local"
+            };
+            MockRoutines.Insert(0, created);
+            return Task.FromResult<BackgroundRoutineDto?>(created);
+        }
+
+        public Task<BackgroundRoutineDto?> UpdateBackgroundRoutineAsync(string routineId, object patchSpec, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                var json = JsonSerializer.SerializeToElement(patchSpec);
+                if (json.TryGetProperty("name", out var n)) existing.Name = n.GetString() ?? existing.Name;
+                existing.Version++;
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<bool> DeleteBackgroundRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockRoutines.RemoveAll(r => r.RoutineId == routineId) > 0);
+
+        public Task<BackgroundRoutineDto?> SetRoutineLifecycleAsync(string routineId, string action, CancellationToken cancellationToken = default)
+        {
+            var existing = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (existing != null)
+            {
+                switch (action)
+                {
+                    case "routine.enable": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                    case "routine.disable": existing.Enabled = false; existing.State = "Disabled"; break;
+                    case "routine.pause": existing.State = "Paused"; break;
+                    case "routine.resume": existing.Enabled = true; existing.State = "WaitingForTrigger"; break;
+                }
+            }
+            return Task.FromResult(existing);
+        }
+
+        public Task<BackgroundRoutineDto?> DuplicateRoutineAsync(string routineId, CancellationToken cancellationToken = default)
+        {
+            var src = MockRoutines.FirstOrDefault(r => r.RoutineId == routineId);
+            if (src == null) return Task.FromResult<BackgroundRoutineDto?>(null);
+            var copy = new BackgroundRoutineDto { RoutineId = $"rtn_copy_{MockRoutines.Count + 1}", Name = $"{src.Name} (Copy)", Enabled = false, State = "Disabled", Version = 1 };
+            MockRoutines.Add(copy);
+            return Task.FromResult<BackgroundRoutineDto?>(copy);
+        }
+
+        public Task<RoutineRunDto?> RunRoutineNowAsync(string routineId, bool wait = true, CancellationToken cancellationToken = default)
+        {
+            var run = new RoutineRunDto
+            {
+                RunId = $"rrun_manual_{MockRoutineRuns.Count + 1}",
+                RoutineId = routineId,
+                RoutineVersion = 1,
+                TriggerEventId = "manual_1",
+                TriggerSource = "manual",
+                WorkflowId = "wf_manual_1",
+                State = "Completed",
+                ResultSummary = "Executed via V4 WorkflowEngine"
+            };
+            MockRoutineRuns.Insert(0, run);
+            return Task.FromResult<RoutineRunDto?>(run);
+        }
+
+        public Task<List<RoutineRunDto>> GetRoutineRunsAsync(string? routineId = null, int limit = 40, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.IsNullOrEmpty(routineId) ? MockRoutineRuns.ToList() : MockRoutineRuns.Where(r => r.RoutineId == routineId).ToList());
+
+        public Task<List<RoutineEventDto>> GetRoutineEventsAsync(string routineId, long sinceId = 0, CancellationToken cancellationToken = default)
+            => Task.FromResult(new List<RoutineEventDto>
+            {
+                new RoutineEventDto { Id = 1, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 1, EventType = "TriggerDetected", Actor = "scheduler" },
+                new RoutineEventDto { Id = 2, RoutineId = routineId, RunId = "rrun_mock_wait", Seq = 2, EventType = "ApprovalRequested", Actor = "usr_primary" }
+            });
+
+        public Task<RoutineRunDto?> ApproveRoutineRunAsync(string routineId, string runId, string approvalId, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Completed"; r.ApprovalState = "APPROVED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<RoutineRunDto?> RejectRoutineRunAsync(string routineId, string runId, string approvalId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var r = MockRoutineRuns.FirstOrDefault(x => x.RunId == runId);
+            if (r != null) { r.State = "Failed"; r.ApprovalState = "DENIED"; }
+            return Task.FromResult(r);
+        }
+
+        public Task<AutomationEngineStatusDto?> GlobalAutomationControlAsync(string action, CancellationToken cancellationToken = default)
+        {
+            if (action == "automation.pause_all") MockGlobalPaused = true;
+            if (action == "automation.resume_all") MockGlobalPaused = false;
+            return Task.FromResult<AutomationEngineStatusDto?>(new AutomationEngineStatusDto
+            {
+                SchedulerState = MockGlobalPaused ? "Paused" : "Active",
+                GlobalPaused = MockGlobalPaused,
+                TotalRoutines = MockRoutines.Count
+            });
+        }
+
+        public Task<bool> SetNotificationPreferencesAsync(NotificationPreferencesDto prefs, CancellationToken cancellationToken = default)
+        {
+            MockNotifPrefs = prefs;
+            return Task.FromResult(true);
+        }
+
+        public Task<RuntimeStatusDto?> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto { Status = "SUCCESS" });
+        }
+
+        public Task<RuntimeStatusDto?> SetRuntimeModeAsync(string mode, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<RuntimeStatusDto?>(new RuntimeStatusDto
+            {
+                Status = "SUCCESS",
+                Limits = new RuntimeLimitsDto { ConfiguredMode = mode, EffectiveMode = mode }
+            });
+        }
+
+        public Task<SystemHealthResponseDto?> GetSystemHealthAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = new SystemHealthResponseDto
+            {
+                OverallStatus = "healthy",
+                ActiveWorkflows = 1,
+                IpcConnections = 1,
+                HealthSnapshot = new HealthSnapshotInnerDto
+                {
+                    Status = "healthy",
+                    Components = new Dictionary<string, ComponentHealthDto>
+                    {
+                        ["rust_backend"] = new() { ComponentId = "rust_backend", DisplayName = "Rust Backend", State = "healthy", Liveness = true, Readiness = true, Details = "online" },
+                        ["gpu_telemetry"] = new() { ComponentId = "gpu_telemetry", DisplayName = "GPU Telemetry", State = "unavailable", Liveness = false, Readiness = false, Details = "unavailable in test" },
+                    }
+                }
+            };
+            return Task.FromResult<SystemHealthResponseDto?>(resp);
+        }
+
+        public Task<DiagnosticsSnapshotDto?> GetSystemDiagnosticsAsync(int limit = 100, string? category = null, string? component = null, CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticsSnapshotDto?>(new DiagnosticsSnapshotDto
+            {
+                TotalRecorded = 2,
+                ErrorsTotal = 1,
+                Records = new List<DiagnosticRecordDto>
+                {
+                    new() { Seq = 1, Category = "error", Component = "ollama", Message = "transient timeout", Severity = "warn" }
+                }
+            });
+        }
+
+        public Task<bool> ClearDiagnosticsAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<(bool Success, string Message)> RecoverSubsystemAsync(string component, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (component == "sqlite_backup" && !confirmed)
+                return Task.FromResult((false, "Explicit confirmation required."));
+            return Task.FromResult((true, $"Recovered {component}"));
+        }
+
+        public Task<DiagnosticBundlePreviewDto?> PreviewSupportBundleAsync(CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<DiagnosticBundlePreviewDto?>(new DiagnosticBundlePreviewDto
+            {
+                RequiresUserInspection = true,
+                ExcludedSensitiveCategories = new List<string> { "user_memory", "passwords", "api_keys" },
+                Entries = new List<BundleFileChecksumDto> { new() { File = "health_snapshot.json", Bytes = 512, Sha256 = "abc" } },
+                TotalUncompressedBytes = 512,
+                WarningNote = "Sanitized preview"
+            });
+        }
+
+        public Task<(bool Success, string Message, string? Path, string? Sha256)> ExportSupportBundleAsync(string path, bool confirmed, CancellationToken cancellationToken = default)
+        {
+            if (!confirmed) return Task.FromResult<(bool, string, string?, string?)>((false, "Confirmation required", null, null));
+            return Task.FromResult<(bool, string, string?, string?)>((true, "Exported", path, "deadbeef"));
+        }
+
         public void Dispose() { }
     }
 
@@ -587,8 +1557,9 @@ namespace SON.Desktop.Tests
         public void Test_NavigationService_SwitchesPages()
         {
             var mockIpc = new MockIpcClient();
+            string tempHistory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_conv_{Guid.NewGuid():N}.json");
             var homeVm = new HomeViewModel(mockIpc, null!);
-            var chatVm = new ChatViewModel(mockIpc);
+            var chatVm = new ChatViewModel(mockIpc, null, null, tempHistory);
             var voiceVm = new VoiceViewModel(mockIpc);
             var memoryVm = new MemoryViewModel(mockIpc);
             var settingsVm = new SettingsViewModel(mockIpc);
@@ -624,7 +1595,8 @@ namespace SON.Desktop.Tests
         public async Task Test_ChatViewModel_MessageSubmission_AndRendering()
         {
             var mockIpc = new MockIpcClient();
-            var chatVm = new ChatViewModel(mockIpc);
+            string tempHistory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_conv_{Guid.NewGuid():N}.json");
+            var chatVm = new ChatViewModel(mockIpc, null, null, tempHistory);
 
             int initialCount = chatVm.Messages.Count; // Welcome message seeded
 
@@ -650,7 +1622,8 @@ namespace SON.Desktop.Tests
         public async Task Test_ChatViewModel_BackendUnavailable_DisplaysError()
         {
             var mockIpc = new MockIpcClient { ShouldFailChat = true };
-            var chatVm = new ChatViewModel(mockIpc);
+            string tempHistory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_conv_{Guid.NewGuid():N}.json");
+            var chatVm = new ChatViewModel(mockIpc, null, null, tempHistory);
 
             chatVm.InputText = "Hello offline bot";
             await chatVm.SendMessageCommand.ExecuteAsync(null);
@@ -727,6 +1700,7 @@ namespace SON.Desktop.Tests
             services.AddSingleton<MemoryViewModel>();
             services.AddSingleton<SettingsViewModel>();
             services.AddSingleton<SecurityViewModel>();
+            services.AddSingleton<SystemHealthViewModel>();
 
             services.AddSingleton<INavigationService>(sp =>
             {
@@ -738,6 +1712,7 @@ namespace SON.Desktop.Tests
                     NavigationPage.Memory => sp.GetRequiredService<MemoryViewModel>(),
                     NavigationPage.Settings => sp.GetRequiredService<SettingsViewModel>(),
                     NavigationPage.Security => sp.GetRequiredService<SecurityViewModel>(),
+                    NavigationPage.SystemHealth => sp.GetRequiredService<SystemHealthViewModel>(),
                     _ => sp.GetRequiredService<HomeViewModel>(),
                 });
             });
@@ -751,6 +1726,7 @@ namespace SON.Desktop.Tests
             Assert.NotNull(provider.GetRequiredService<MemoryViewModel>());
             Assert.NotNull(provider.GetRequiredService<SettingsViewModel>());
             Assert.NotNull(provider.GetRequiredService<SecurityViewModel>());
+            Assert.NotNull(provider.GetRequiredService<SystemHealthViewModel>());
             Assert.NotNull(provider.GetRequiredService<INavigationService>());
         }
 
@@ -1068,6 +2044,108 @@ namespace SON.Desktop.Tests
             await vm.CloseBrowserSessionAsync(vm.BrowserSessions[0]);
             Assert.Equal(1, mockIpc.CloseBrowserSessionCalls);
             Assert.Empty(vm.BrowserSessions);
+        }
+
+        [Fact]
+        public async Task Test_AutomationCenter_Routines_Lifecycle_GlobalPause_Approvals_And_Offline()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new AutomationViewModel(mockIpc);
+
+            // 1. Refresh loads dashboard, routines, history, events & pending approval
+            await vm.RefreshCenterAsync();
+            Assert.Single(vm.Routines);
+            Assert.Single(vm.PendingApprovals);
+            Assert.Equal("Active", vm.SchedulerStateText);
+            Assert.Equal(2, vm.SelectedRoutineEvents.Count);
+
+            // 2. Create a routine (#44)
+            vm.OpenAddDialog();
+            vm.NewName = "Morning Briefing";
+            vm.NewObjectiveTemplate = "Summarize local folder status";
+            await vm.SaveRoutineAsync();
+            Assert.Equal(2, vm.Routines.Count);
+            Assert.False(vm.IsAddDialogOpen);
+
+            // 3. Edit routine (#45)
+            vm.SelectedRoutine = vm.Routines[0];
+            vm.OpenEditDialog();
+            vm.NewName = "Morning Briefing Updated";
+            await vm.SaveRoutineAsync();
+            Assert.Equal("Morning Briefing Updated", vm.SelectedRoutine!.Name);
+            Assert.Equal(2, vm.SelectedRoutine.Version);
+
+            // 4. Enable / Disable / Manual Run (#46, #47)
+            await vm.DisableSelectedRoutineAsync();
+            Assert.False(vm.SelectedRoutine.Enabled);
+            await vm.EnableSelectedRoutineAsync();
+            Assert.True(vm.SelectedRoutine.Enabled);
+            await vm.RunRoutineNowAsync();
+            Assert.Contains(vm.SelectedRoutineRuns, r => r.TriggerSource == "manual" && r.State == "Completed");
+
+            // 5. Pause all & Resume all automation (#48, #49)
+            await vm.PauseAllAutomationAsync();
+            Assert.True(vm.IsGlobalPaused);
+            Assert.Equal("Scheduler Paused", vm.SchedulerStateText);
+            await vm.ResumeAllAutomationAsync();
+            Assert.False(vm.IsGlobalPaused);
+
+            // 6. Approve or reject pending work (#50, #51)
+            await vm.ApproveRoutineRunAsync(vm.PendingApprovals[0]);
+            Assert.Empty(vm.PendingApprovals);
+
+            // 7. Backend unavailable state (#52)
+            mockIpc.IsConnected = false;
+            await vm.RefreshCenterAsync();
+            Assert.False(vm.BackendOnline);
+            Assert.Equal("Backend Unavailable", vm.SchedulerStateText);
+        }
+
+        [Fact]
+        public async Task Settings_And_Automation_V4_4_Runtime_Mode_And_Dedup_Work()
+        {
+            var mockIpc = new MockIpcClient();
+            string tempSettings = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_test_settings_{Guid.NewGuid():N}.json");
+            var settingsVm = new SettingsViewModel(mockIpc, new ThemeService(tempSettings), null, null, null, tempSettings);
+            settingsVm.OnNavigatedTo();
+            Assert.Contains("Auto", settingsVm.AvailableRuntimeModes);
+            Assert.Contains("BatterySaver", settingsVm.AvailableRuntimeModes);
+
+            settingsVm.SelectedRuntimeMode = "BatterySaver";
+            await Task.Delay(50);
+            Assert.Equal("BatterySaver", settingsVm.SelectedRuntimeMode);
+
+            var autoVm = new AutomationViewModel(mockIpc);
+            await autoVm.RefreshCenterAsync();
+            await autoVm.RefreshCenterAsync();
+            autoVm.OnNavigatedFrom();
+            Assert.False(autoVm.IsBusy);
+        }
+
+        [Fact]
+        public async Task SystemHealth_V4_5_Observability_Bundle_And_Recovery_Gates()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new SystemHealthViewModel(mockIpc, new MockBackendProcessManager());
+            await vm.RefreshHealthAsync();
+
+            Assert.Equal("HEALTHY", vm.OverallStatus);
+            Assert.Equal("Unavailable", vm.GpuVramText);
+            Assert.Equal(2, vm.Components.Count);
+            Assert.Single(vm.DiagnosticRecords);
+
+            // State-sensitive sqlite_backup requires explicit confirmation
+            vm.SelectedRecoveryTarget = "sqlite_backup";
+            vm.ConfirmSensitiveRecovery = false;
+            await vm.RestartSafeSubsystemAsync();
+            Assert.Contains("Confirm", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
+
+            // Support bundle preview requires user confirmation before export
+            await vm.PreviewSupportBundleAsync();
+            Assert.True(vm.IsBundlePreviewOpen);
+            Assert.False(vm.ConfirmBundleExport);
+            await vm.ExportSupportBundleAsync();
+            Assert.Contains("inspect", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
         }
     }
 }

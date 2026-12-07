@@ -1,4 +1,9 @@
 // SON.Desktop/ViewModels/SecurityViewModel.cs — Security and Human-in-the-Loop Approvals ViewModel
+//
+// Architectural role in SON.Desktop:
+//   - Surfaces the Zero-Trust PolicyEngine, ApprovalManager, and tamper-resistant JSONL audit trail (`security_status`).
+//   - Lists pending high-risk tool execution approvals (`approvals_list`) and lets the operator explicitly
+//     approve or deny them (`approval_resolve`).
 using System;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
@@ -9,6 +14,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for monitoring security subsystems, recent audit events, and resolving pending tool approvals.
+    /// </summary>
     public partial class SecurityViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -39,12 +47,14 @@ namespace SON.Desktop.ViewModels
             _ipcClient = ipcClient;
         }
 
+        /// <summary>Refreshes security subsystem status, audit events, and pending approvals on navigation.</summary>
         public override void OnNavigatedTo()
         {
             base.OnNavigatedTo();
             _ = RefreshSecurityDataAsync();
         }
 
+        /// <summary>Queries <c>security_status</c> and <c>approvals_list</c> and updates UI collections.</summary>
         [RelayCommand]
         public async Task RefreshSecurityDataAsync()
         {
@@ -59,34 +69,35 @@ namespace SON.Desktop.ViewModels
             StatusMessage = "Fetching security state and audit trail...";
             try
             {
-                // 1. Get security status & recent audit logs
                 var secStatus = await _ipcClient.GetSecurityStatusAsync();
-                if (secStatus != null)
-                {
-                    SecurityEngineStatus = secStatus.Status;
-                    PolicyEngineStatus = secStatus.PolicyEngine;
-                    ApprovalManagerStatus = secStatus.ApprovalManager;
-                    AuditLoggerStatus = secStatus.AuditLogger;
-
-                    RecentAuditEvents.Clear();
-                    foreach (var evt in secStatus.RecentEvents)
-                    {
-                        string eventType = evt.TryGetValue("event_type", out var et) ? et?.ToString() ?? "EVENT" : "EVENT";
-                        string status = evt.TryGetValue("status", out var st) ? st?.ToString() ?? "" : "";
-                        string actor = evt.TryGetValue("actor", out var ac) ? ac?.ToString() ?? "" : "";
-                        RecentAuditEvents.Add($"[{status}] {eventType} (by: {actor})");
-                    }
-                }
-
-                // 2. Get pending approvals
                 var approvals = await _ipcClient.GetPendingApprovalsAsync();
-                PendingApprovals.Clear();
-                foreach (var a in approvals)
+                UiThread.Run(() =>
                 {
-                    PendingApprovals.Add(a);
-                }
+                    if (secStatus != null)
+                    {
+                        SecurityEngineStatus = secStatus.Status;
+                        PolicyEngineStatus = secStatus.PolicyEngine;
+                        ApprovalManagerStatus = secStatus.ApprovalManager;
+                        AuditLoggerStatus = secStatus.AuditLogger;
 
-                StatusMessage = $"Updated: {PendingApprovals.Count} pending approvals, {RecentAuditEvents.Count} recent events.";
+                        RecentAuditEvents.Clear();
+                        foreach (var evt in secStatus.RecentEvents)
+                        {
+                            string eventType = evt.TryGetValue("event_type", out var et) ? et?.ToString() ?? "EVENT" : "EVENT";
+                            string status = evt.TryGetValue("status", out var st) ? st?.ToString() ?? "" : "";
+                            string actor = evt.TryGetValue("actor", out var ac) ? ac?.ToString() ?? "" : "";
+                            RecentAuditEvents.Add($"[{status}] {eventType} (by: {actor})");
+                        }
+                    }
+
+                    PendingApprovals.Clear();
+                    foreach (var a in approvals)
+                    {
+                        PendingApprovals.Add(a);
+                    }
+
+                    StatusMessage = $"Updated: {PendingApprovals.Count} pending approvals, {RecentAuditEvents.Count} recent events.";
+                });
             }
             catch (Exception ex)
             {
@@ -98,6 +109,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Approves a pending tool call via <c>approval_resolve</c> and reloads the queue.</summary>
         [RelayCommand]
         public async Task ApproveActionAsync(string approvalId)
         {
@@ -125,6 +137,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Denies a pending tool call via <c>approval_resolve</c> and reloads the queue.</summary>
         [RelayCommand]
         public async Task DenyActionAsync(string approvalId)
         {

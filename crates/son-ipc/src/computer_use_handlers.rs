@@ -1,3 +1,14 @@
+//! IPC sub-dispatcher for `browser.*` and `computer.*` computer-use inspection actions.
+//!
+//! Role in SON: Invoked by `ProtocolDispatcher::route_action` to manage CDP browser sessions
+//! (`orch.browser`), window enumeration, UIA inspection, and window screenshots (`orch.computer_use`).
+//! Invariants:
+//! - Enforces `CURRENT_IPC_SCHEMA_VERSION` (`"1.0"`), bounded allowlists (`MAX_ALLOWLIST_ITEMS`),
+//!   and bounded ID/query string lengths.
+//! - Redacts potential secrets from scraped page text, titles, and UIA element names via
+//!   `redact_secrets_str` before returning them over IPC.
+//! - Audits session creation, closure, and window captures.
+
 use serde_json::{json, Value};
 use son_browser::{BrowserKind, BrowserNetworkPolicy, LaunchSessionOptions};
 use son_core::SonOrchestrator;
@@ -11,12 +22,14 @@ const MAX_ID_LEN: usize = 128;
 const MAX_QUERY_LEN: usize = 256;
 const MAX_ALLOWLIST_ITEMS: usize = 32;
 
+/// Dispatches `browser.*` and `computer.*` IPC envelopes against `orch.browser` and `orch.computer_use`.
 pub async fn dispatch_computer_use_action(
     orch: &Arc<SonOrchestrator>,
     action: &str,
     payload: &Value,
     request_id: &str,
 ) -> Result<Value, String> {
+    // Reject incompatible schema versions before mutating browser or desktop state.
     if let Some(ver) = payload.get("schema_version").and_then(|v| v.as_str()) {
         if ver != CURRENT_IPC_SCHEMA_VERSION {
             return Err(format!(
@@ -58,6 +71,7 @@ pub async fn dispatch_computer_use_action(
                 })
                 .transpose()?;
 
+            // Build per-session origin/domain allowlists from bounded user inputs.
             let allowed_local_origins = parse_bounded_string_list(
                 payload.get("allowed_local_origins"),
                 "allowed_local_origins",
@@ -191,6 +205,7 @@ pub async fn dispatch_computer_use_action(
                 .map(|n| (n as usize).clamp(200, 16_000))
                 .or(Some(4_000));
 
+            // Scrub sensitive tokens/secrets from browser DOM text and title before IPC serialization.
             let mut obs = orch
                 .browser
                 .inspect_page(session_id, tab_id, max_chars)
@@ -239,6 +254,7 @@ pub async fn dispatch_computer_use_action(
                 .unwrap_or(25)
                 .clamp(1, 60) as usize;
 
+            // Redact potential secrets from native UI Automation element names (e.g., password fields/titles).
             let mut report = orch
                 .computer_use
                 .inspect_window(window_query, max_elements)
@@ -360,6 +376,7 @@ fn bounded_optional_query(val: &Value, key: &str) -> Result<Option<String>, Stri
     Ok(Some(raw.to_string()))
 }
 
+/// Parses an optional JSON array of non-empty strings bounded by `MAX_ALLOWLIST_ITEMS` and `MAX_QUERY_LEN`.
 fn parse_bounded_string_list(val: Option<&Value>, key: &str) -> Result<Vec<String>, String> {
     let Some(Value::Array(items)) = val else {
         return Ok(Vec::new());
@@ -382,6 +399,7 @@ fn parse_bounded_string_list(val: Option<&Value>, key: &str) -> Result<Vec<Strin
     Ok(out)
 }
 
+/// Resolves the canonical caller identity and checks policy authorization for computer-use actions.
 fn resolve_authorized_actor(orch: &SonOrchestrator, payload: &Value) -> Result<String, String> {
     let raw = str_field(payload, "actor")
         .or_else(|| str_field(payload, "user_id"))

@@ -1,3 +1,13 @@
+//! Tool output validation, byte-bounding, secret redaction, and untrusted fencing.
+//!
+//! Role in SON: Final gate in `son-core` / `son-tools` before tool outputs are
+//! returned to the LLM prompt context or desktop UI.
+//! Invariants:
+//! - Truncates oversized output cleanly at a UTF-8 char boundary (`max_output_bytes`).
+//! - Redacts credentials via `redact_secrets_str` prior to injection scanning.
+//! - Wraps MCP tools (`mcp.*`) and external/file/shell tools in `UNTRUSTED_OUTPUT_TOOLS`
+//!   inside `<untrusted_external_content>` passive isolation delimiters.
+
 use crate::audit::redact_secrets_str;
 use crate::audit::SecurityAuditLogger;
 use crate::sanitizer::{detect_prompt_injection, wrap_untrusted_content};
@@ -22,6 +32,7 @@ const UNTRUSTED_OUTPUT_TOOLS: &[&str] = &[
     "visual_ocr_read_screen",
 ];
 
+/// Structured outcome produced by `ResultValidator::validate_and_sanitize`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ToolValidationResult {
     pub is_valid: bool,
@@ -50,6 +61,7 @@ impl ResultValidator {
         Self { max_output_bytes }
     }
 
+    /// Truncates, redacts secrets, scans for prompt injection, and fences untrusted tool output.
     pub fn validate_and_sanitize(
         &self,
         tool_name: &str,
@@ -69,8 +81,10 @@ impl ResultValidator {
         let original_length = text.len();
         let mut truncated = false;
 
+        // Enforce UTF-8-safe truncation before regex scanning to bound CPU and token cost.
         if text.len() > self.max_output_bytes {
             let mut cutoff = self.max_output_bytes;
+            // Walk backward to the nearest valid UTF-8 character boundary.
             while cutoff > 0 && !text.is_char_boundary(cutoff) {
                 cutoff -= 1;
             }
@@ -83,6 +97,7 @@ impl ResultValidator {
             ));
         }
 
+        // Always redact secrets before wrapping so credentials never enter LLM context.
         let redacted = redact_secrets_str(&text);
         let contains_secrets_redacted = redacted != text;
         if contains_secrets_redacted {
@@ -94,6 +109,7 @@ impl ResultValidator {
             notes.push(format!("Prompt injection detected: {}", rules.join(", ")));
         }
 
+        // All MCP tools and known external-data tools are wrapped unless explicitly overridden.
         let should_wrap = force_wrap_untrusted.unwrap_or_else(|| {
             tool_name.starts_with("mcp.") || UNTRUSTED_OUTPUT_TOOLS.contains(&tool_name)
         });

@@ -1,11 +1,28 @@
 //! Core domain contracts, orchestration authority, intent routing, and execution planning for SON V3.
 
+//! Core domain contracts, orchestration authority, intent routing, and execution planning for SON V3.
+//!
+//! Role in SON architecture:
+//! - Forms the central request/response brain between transport layers (`son-ipc`,
+//!   `son-backend` CLI) and execution/memory/model crates (`son-execution`, `son-tools`,
+//!   `son-memory`, `son-models`, `son-security`, `son-workflow`, `son-automation`).
+//! - Public entrypoints: `HostAgent` validates caller identity/interface and delegates
+//!   to `SonOrchestrator`, which runs either deterministic fast-path commands (`IntentRouter`)
+//!   or the memory-grounded Ollama ReAct tool-calling loop.
+//!
+//! Crucial invariants:
+//! - Every client surface must pass `contracts::InterfaceRequest::validate` and obtain
+//!   a trusted `SecurityContext` before any tool or LLM step runs.
+//! - High-risk tools pause execution and return `OrchestrationStatus::PendingApproval`.
+
 pub mod computer_use_tools;
 pub mod contracts;
 pub mod host_agent;
 pub mod intent_router;
 pub mod orchestrator;
 pub mod planner;
+pub mod skills;
+pub mod v5_platform;
 
 pub use contracts::{
     ActionResult, ContractError, HandshakePayload, HandshakeResult, InterfaceRequest,
@@ -16,3 +33,5 @@ pub use host_agent::HostAgent;
 pub use intent_router::{IntentClassification, IntentRouter, IntentType};
 pub use orchestrator::SonOrchestrator;
 pub use planner::{ExecutionPlan, ThinkingStep, ThinkingTracker};
+pub use skills::{SkillKind, SkillsManager, V5SkillRecord};
+pub use v5_platform::{filter_tools_for_agent_mode, ProfileRuntimeState, V5PlatformController};

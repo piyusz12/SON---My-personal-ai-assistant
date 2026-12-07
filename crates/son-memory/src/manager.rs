@@ -1,3 +1,14 @@
+//! Unified coordinator across SON's three memory tiers (`MemoryManager`).
+//!
+//! Role in SON: Owned by `SonOrchestrator` and called by `HostAgent`, `son-ipc` memory
+//! handlers, and `son-tools` to store/query L1 working turns (`WorkingMemory`),
+//! L2 structured facts/preferences (`StructuredMemory`), L3 semantic vectors (`VectorStore`),
+//! and workspace source chunks (`CodebaseIndexer`).
+//! Invariants:
+//! - Facts stored via `remember_fact_with_embedding` write to both L2 SQLite and L3 `facts`
+//!   vectors; `delete_fact_and_vector` cleans up matching text entries in both stores.
+//! - Legacy `chroma.sqlite3` is accessed strictly read-only for backward-compatible context previews.
+
 use crate::indexer::CodebaseIndexer;
 use crate::ram::{ConversationTurn, WorkingMemory};
 use crate::structured::{FactRecord, MemoryError, StructuredMemory};
@@ -6,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+/// Aggregate row/entry counts across L1, L2, L3, and legacy Chroma memory stores.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryStats {
     pub working_turns: usize,
@@ -18,6 +31,7 @@ pub struct MemoryStats {
     pub chroma_legacy_preview_count: usize,
 }
 
+/// Combined prompt-context snapshot assembled from recent turns, facts, and legacy Chroma previews.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryContextBundle {
     pub recent_turns: Vec<ConversationTurn>,
@@ -30,16 +44,17 @@ pub struct MemoryContextBundle {
 pub struct MemoryManager {
     pub memory_dir: PathBuf,
     pub working: WorkingMemory,
-    pub structured: StructuredMemory,
+    pub structured: Arc<StructuredMemory>,
     pub vectors: VectorStore,
     pub indexer: CodebaseIndexer,
 }
 
 impl MemoryManager {
+    /// Opens all three memory tiers (`history.jsonl`, `son_structured.db`, `son_vectors.db`) under `memory_dir`.
     pub fn open(memory_dir: impl AsRef<Path>) -> Result<Self, MemoryError> {
         let dir = memory_dir.as_ref().to_path_buf();
         let working = WorkingMemory::new(&dir, 12);
-        let structured = StructuredMemory::open(dir.join("son_structured.db"))?;
+        let structured = Arc::new(StructuredMemory::open(dir.join("son_structured.db"))?);
         let vectors = VectorStore::open(dir.join("son_vectors.db"))?;
         let indexer = CodebaseIndexer::default();
         Ok(Self {
@@ -51,12 +66,17 @@ impl MemoryManager {
         })
     }
 
+    pub fn structured_arc(&self) -> Arc<StructuredMemory> {
+        Arc::clone(&self.structured)
+    }
+
     pub fn record_exchange(&self, user_input: &str, assistant_output: &str) {
         self.working.add_turn("user", user_input, HashMap::new());
         self.working
             .add_turn("assistant", assistant_output, HashMap::new());
     }
 
+    /// Assembles recent L1 turns, L2 facts, and up to 10 legacy Chroma document previews for prompt grounding.
     pub fn build_context_bundle(
         &self,
         turn_limit: usize,
@@ -81,6 +101,7 @@ impl MemoryManager {
         self.structured.store_fact(fact, category, 1.0)
     }
 
+    /// Persists a fact to L2 SQLite and indexes its embedding into L3 `facts` collection.
     pub fn remember_fact_with_embedding(
         &self,
         fact: &str,
@@ -94,8 +115,10 @@ impl MemoryManager {
             .upsert("facts", None, fact.trim(), embedding, &meta)
     }
 
+    /// Removes a fact by ID from L2 SQLite and purges any matching document text from L3 `facts`.
     pub fn delete_fact_and_vector(&self, fact_id: i64) -> Result<bool, MemoryError> {
         let existing = self.structured.get_facts(None, 500)?;
+        // Best-effort vector cleanup: match on fact text since L2 integer IDs differ from L3 SHA-256 IDs.
         if let Some(record) = existing.into_iter().find(|f| f.id == fact_id) {
             if let Ok(docs) = self.vectors.list_documents(Some("facts"), 500) {
                 for d in docs {

@@ -1,3 +1,17 @@
+//! Semantic and structured memory bridge between `son-workflow` and `son-memory`.
+//!
+//! # Role in SON
+//! Supplies `WorkflowPlanner` with concise historical lessons (past outcomes, reusable tool
+//! patterns, failure lessons, and user preferences) and distills completed or failed workflows back
+//! into `MemoryManager` without polluting long-term memory with raw event logs.
+//!
+//! # Data Flow & Privacy Invariants
+//! - All persisted facts and episodic summaries pass through `redact_secrets_str` and character
+//!   truncation before entering `MemoryManager`.
+//! - Vector similarity recall (`retrieve_planning_context`) and embedding generation
+//!   (`store_distilled_fact`) degrade gracefully to structured-only storage when local Ollama is
+//!   offline.
+
 use crate::model::{WorkflowDetail, WorkflowRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -6,10 +20,14 @@ use son_models::OllamaClient;
 use son_security::audit::redact_secrets_str;
 use std::sync::Arc;
 
+/// Fact category for distilled summaries of completed workflows.
 pub const CAT_WORKFLOW_OUTCOME: &str = "workflow_outcome";
+/// Fact category for reusable multi-step tool sequences that succeeded.
 pub const CAT_WORKFLOW_PATTERN: &str = "workflow_pattern";
+/// Fact category for failure lessons surfaced to future planning prompts.
 pub const CAT_WORKFLOW_FAILURE: &str = "workflow_failure";
 
+/// Compact planning context injected into `WorkflowPlanner` prompts.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WorkflowPlanningContext {
     pub related_outcomes: Vec<String>,
@@ -28,6 +46,7 @@ pub struct WorkflowMemoryBridge {
 }
 
 impl WorkflowMemoryBridge {
+    /// Construct a memory bridge using the shared `MemoryManager`, local `OllamaClient`, and embedding model name.
     pub fn new(
         memory: Arc<MemoryManager>,
         ollama: Arc<OllamaClient>,

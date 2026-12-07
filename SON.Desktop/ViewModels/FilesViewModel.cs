@@ -1,4 +1,8 @@
 // SON.Desktop/ViewModels/FilesViewModel.cs — AI File Interaction Workspace
+//
+// Architectural role in SON.Desktop:
+//   - Auxiliary local file browser and previewer (rooted at SonPaths.DataRoot by default) with search filtering,
+//     directory navigation, bounded 8 KB file previewing, and on-demand local LLM summarization via `SendChatAsync`.
 using System;
 using System.Collections.ObjectModel;
 using System.IO;
@@ -11,6 +15,9 @@ using SON.Desktop.Services;
 
 namespace SON.Desktop.ViewModels
 {
+    /// <summary>
+    /// ViewModel for browsing local directories, previewing source/config files, and generating AI summaries.
+    /// </summary>
     public partial class FilesViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
@@ -45,6 +52,7 @@ namespace SON.Desktop.ViewModels
             LoadDirectory(CurrentDirectory);
         }
 
+        /// <summary>Scans <paramref name="dirPath"/> into observable file/folder entries, skipping hidden/build folders.</summary>
         [RelayCommand]
         public void LoadDirectory(string? dirPath)
         {
@@ -121,10 +129,7 @@ namespace SON.Desktop.ViewModels
                 StatusMessage = $"Directory scan error: {ex.Message}";
             }
 
-            if (Files.Count > 0)
-            {
-                SelectedFile = Files.FirstOrDefault(f => f.Category != "Directory") ?? Files[0];
-            }
+            SelectedFile = Files.FirstOrDefault(f => f.Category != "Directory");
         }
 
         [RelayCommand]
@@ -190,6 +195,7 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Sends up to 3,000 characters of the selected file to the backend for concise bullet summarization.</summary>
         [RelayCommand]
         public async Task SummarizeWithAiAsync()
         {
@@ -218,10 +224,10 @@ namespace SON.Desktop.ViewModels
                 }
 
                 // Explicit offline notice — zero fake simulation
-                AiSummary = $"Backend Offline: Could not reach Python orchestrator.\n" +
+                AiSummary = $"Backend Offline: Could not reach SON Rust orchestrator.\n" +
                             $"• File: {SelectedFile.FullPath}\n" +
                             $"• Size: {SelectedFile.FormattedSize} | Last Modified: {SelectedFile.LastModified}\n" +
-                            $"• Connect the SON backend service to enable full AI file summarization.";
+                            $"• Connect the SON Rust backend service to enable full AI file summarization.";
                 StatusMessage = "Backend disconnected.";
             }
             catch (Exception ex)

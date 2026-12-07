@@ -1,0 +1,125 @@
+<UserControl x:Class="SON.Desktop.Views.AssistantIdentityView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:models="clr-namespace:SON.Desktop.Models"
+             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
+    <Grid Margin="24,18,24,20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
+            <Grid>
+                <StackPanel>
+                    <TextBlock Text="Assistant Identity &amp; Profiles" Style="{DynamicResource PageTitleTextStyle}" />
+                    <TextBlock Text="Create independent profiles, customize your assistant name and personality, or rename anytime without losing memory or settings."
+                               Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
+                </StackPanel>
+                <Button Command="{Binding LoadProfilesCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="0.95*" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="1.35*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left Column: Profiles Switcher & Creator -->
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
+                <StackPanel>
+                    <TextBlock Text="USER PROFILES (ISOLATED)" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <ListBox ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfileSummary, Mode=TwoWay}"
+                             MaxHeight="220" Background="Transparent" BorderThickness="0" Margin="0,0,0,12">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type models:ProfileSummaryDto}">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,6">
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding DisplayLabel}" FontWeight="SemiBold" />
+                                            <TextBlock FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}">
+                                                <Run Text="{Binding ProfileId, Mode=OneWay}" /> · <Run Text="{Binding Preset, Mode=OneWay}" /> · <Run Text="{Binding OperatingMode, Mode=OneWay}" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <WrapPanel Margin="0,0,0,16">
+                        <Button Content="Switch to Selected" Command="{Binding SwitchProfileCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
+                        <Button Content="Delete Profile" Command="{Binding DeleteSelectedProfileCommand}" Style="{DynamicResource DangerButton}" Margin="0,0,0,6" />
+                    </WrapPanel>
+
+                    <TextBlock Text="CREATE NEW INDEPENDENT PROFILE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,6,0,8" />
+                    <TextBlock Text="Assistant Name (e.g., Nova, Jarvis)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                    <TextBox Text="{Binding NewAssistantName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                    <TextBlock Text="Owner Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                    <TextBox Text="{Binding NewOwnerName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                    <TextBlock Text="Initial Preset" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                    <ComboBox ItemsSource="{Binding Presets}" SelectedItem="{Binding NewPreset, Mode=TwoWay}" Margin="0,0,0,10" />
+                    <Button Content="+ Create &amp; Switch Profile" Command="{Binding CreateProfileCommand}" Style="{DynamicResource SecondaryButton}" />
+                </StackPanel>
+            </Border>
+
+            <!-- Right Column: Edit Active Assistant Identity -->
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="ACTIVE ASSISTANT CUSTOMIZATION" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Margin="0,0,0,10" FontSize="11" Foreground="{DynamicResource TextMutedBrush}">
+                            <Run Text="Immutable Profile ID: " /><Run Text="{Binding ActiveProfileId, Mode=OneWay}" FontWeight="SemiBold" />
+                            <Run Text="  |  Owner ID: " /><Run Text="{Binding OwnerId, Mode=OneWay}" FontWeight="SemiBold" />
+                        </TextBlock>
+
+                        <TextBlock Text="Your Display Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding OwnerDisplayName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
+
+                        <TextBlock Text="Assistant Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding AssistantName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" AutomationProperties.Name="Edit Assistant Name" />
+
+                        <TextBlock Text="Aliases (comma-separated)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding AliasesCsv, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
+
+                        <TextBlock Text="Greeting" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding Greeting, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Personality Preset" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                <ComboBox ItemsSource="{Binding Presets}" SelectedItem="{Binding SelectedPreset, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Response Length" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                <ComboBox ItemsSource="{Binding ResponseLengths}" SelectedItem="{Binding SelectedResponseLength, Mode=TwoWay}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="Formality" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                <ComboBox ItemsSource="{Binding FormalityLevels}" SelectedItem="{Binding SelectedFormality, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock Text="Custom Personality Guidance (cannot override security rules)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding CustomInstructions, UpdateSourceTrigger=PropertyChanged}" Height="68" TextWrapping="Wrap" AcceptsReturn="True" Margin="0,0,0,14" />
+
+                        <Button Content="Save Identity &amp; Style" Command="{Binding SaveIdentityAsyncCommand}" Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Style="{DynamicResource MetadataTextStyle}" Margin="0,10,0,0" />
+    </Grid>
+</UserControl>

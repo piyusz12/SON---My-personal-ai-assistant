@@ -17,6 +17,10 @@ members = [
     "crates/son-vision",
     "crates/son-automation",
     "crates/son-workflow",
+    "crates/son-python-runtime",
+    "crates/son-profiles",
+    "crates/son-providers",
+    "crates/son-connectors",
     "crates/son-ipc",
     "apps/son-backend",
 ]
@@ -41,13 +45,16 @@ anyhow = "1.0"
 axum = "0.8"
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 clap = { version = "4.5", features = ["derive", "env"] }
 cpal = "0.18"
 dashmap = "6.1"
 futures-util = "0.3"
 hmac = "0.13"
+iana-time-zone = "0.1"
 image = "0.25"
 lru = "0.16"
+notify = "8.0"
 nvml-wrapper = "0.13"
 parking_lot = "0.12"
 regex = "1.11"
@@ -79,9 +86,12 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",

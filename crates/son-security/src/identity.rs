@@ -1,3 +1,13 @@
+//! Principal directory, alias resolution, and approval RBAC checks.
+//!
+//! Role in SON: Resolves raw caller strings (e.g. `"dad"`, `"desktop_agent"`, `"usr_primary"`)
+//! into canonical `usr_*` identities and verifies whether an actor can execute tools or
+//! approve high-risk actions.
+//! Invariants:
+//! - Uses `parking_lot::RwLock` maps for concurrent reads across IPC/workflow/execution threads.
+//! - `usr_guest` (`UserRole::Guest`) is registered for explicit tracking but fails `is_valid_user`.
+//! - Unauthorized approval attempts are logged as `UNAUTHORIZED_APPROVER_ATTEMPT` when an audit logger is given.
+
 use crate::audit::{AuditEventInput, SecurityAuditLogger};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -5,6 +15,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Authorization tier assigned to a SON principal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UserRole {
@@ -15,6 +26,7 @@ pub enum UserRole {
     Guest,
 }
 
+/// Registered identity record and capability flags for a principal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserProfile {
     pub user_id: String,
@@ -66,6 +78,7 @@ impl IdentityManager {
         }
     }
 
+    /// Seeds the built-in desktop admin, automation, WhatsApp, system-agent, and guest principals.
     fn init_default_principals(&self) {
         let now = Self::now_secs();
         self.register_internal(
@@ -150,6 +163,7 @@ impl IdentityManager {
         );
     }
 
+    /// Registers a custom principal and its lowercase lookup aliases at runtime.
     pub fn register_user(
         &self,
         user_id: &str,
@@ -194,11 +208,13 @@ impl IdentityManager {
         self.users.read().get(&canon).cloned()
     }
 
+    /// Returns `true` if the resolved principal exists, is active, and is not `Guest`.
     pub fn is_valid_user(&self, raw_user_id: &str) -> bool {
         self.get_user(raw_user_id)
             .is_some_and(|u| u.is_active && u.role != UserRole::Guest)
     }
 
+    /// Verifies human approval privileges and audits unknown-actor approval attempts.
     pub fn can_user_approve(&self, raw_user_id: &str, audit: Option<&SecurityAuditLogger>) -> bool {
         let Some(profile) = self.get_user(raw_user_id) else {
             if let Some(log) = audit {

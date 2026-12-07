@@ -4,6 +4,20 @@
 //! validation (`PlanValidator`), workflow-scoped HMAC approvals (`WorkflowSecurityCoordinator`),
 //! SQLite checkpointing/event sourcing (`WorkflowStore`), crash/restart recovery (`recovery`),
 //! semantic memory bridging (`WorkflowMemoryBridge`), and bounded DAG execution (`WorkflowEngine`).
+//!
+//! # Architecture & Data Flow
+//! 1. `WorkflowEngine::create_workflow` persists a `Draft` workflow record in `WorkflowStore`.
+//! 2. `WorkflowEngine::plan_workflow` gathers distilled planning context from `WorkflowMemoryBridge`,
+//!    generates a JSON DAG plan via `WorkflowPlanner` (local Ollama or deterministic offline
+//!    templates, never cloud), and normalizes/validates it through `PlanValidator`.
+//! 3. High-risk steps receive workflow-scoped HMAC approval records from
+//!    `WorkflowSecurityCoordinator`, moving the workflow to `AwaitingApproval` or `Ready`.
+//! 4. `WorkflowEngine::execute_workflow_blocking` schedules dependency-satisfied steps via
+//!    `dag::ready_steps` up to `max_concurrent_steps`, routes each tool through
+//!    `son_execution::ExecutionRouter`, verifies `CompletionCondition`, and persists events and
+//!    checkpoints after every transition.
+//! 5. On backend startup, `recovery::recover_incomplete_workflows` reconciles interrupted
+//!    workflows without blindly re-running non-idempotent side effects.
 
 pub mod dag;
 pub mod engine;

@@ -1,3 +1,10 @@
+//! High-level vision orchestrator bridging SON to screen capture, WinRT OCR, and Ollama Vision.
+//!
+//! Coordinates GDI screen capture (`son-windows`), SHA-256-cached WinRT OCR wrapped
+//! against prompt injection (`son-security`), bounded image resizing, local Ollama
+//! multimodal inference with automatic model fallback, visual UI grounding, and
+//! pixel-diff verified click/type execution.
+
 use crate::camera::CameraManager;
 use crate::coordinates::CoordinateMapper;
 use crate::privacy::WebcamPrivacyController;
@@ -5,20 +12,28 @@ use crate::verifier::compute_image_delta;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use image::{ImageFormat, Rgb, RgbImage};
+use lru::LruCache;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use son_models::{ChatMessage, ChatRequest, OllamaClient, OllamaError};
 use son_security::{wrap_untrusted_content, SecurityAuditLogger};
 use son_windows::{NativeOcr, SafeFilesystem, ScreenInputController};
 use std::fs;
 use std::io::Cursor;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 const MAX_VISION_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_VISION_DIMENSION: u32 = 1600;
 const VISION_NUM_CTX: usize = 2048;
+const OCR_CACHE_CAPACITY: usize = 16;
+const VISION_PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// Diagnostic summary of local Ollama vision model readiness and WinRT OCR availability.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionCapabilityReport {
     pub vision_model: Option<String>,
@@ -30,6 +45,7 @@ pub struct VisionCapabilityReport {
     pub diagnostic: Option<String>,
 }
 
+/// Errors returned by vision capture, OCR, grounding, or Ollama inference operations.
 #[derive(Debug, Error)]
 pub enum VisionError {
     #[error("Screen or file read failed: {0}")]
@@ -42,6 +58,7 @@ pub enum VisionError {
     TargetNotFound(String),
 }
 
+/// Structured output from analyzing a screenshot or image file with a vision model.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisionAnalysisResult {
     pub width: u32,
@@ -51,6 +68,7 @@ pub struct VisionAnalysisResult {
     pub ttft_ms: f64,
 }
 
+/// Physical Win32 screen coordinates resolved from a vision model's normalized grounding output.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GroundedTarget {
     pub found: bool,
@@ -62,13 +80,27 @@ pub struct GroundedTarget {
 }
 
 /// Rust-native screen/image/camera capture, Windows 11 OCR, visual grounding, and Ollama Vision analyzer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct VisionManager {
     ollama: Arc<OllamaClient>,
     vision_model: Arc<Mutex<String>>,
     audit: Arc<SecurityAuditLogger>,
     pub privacy: Arc<WebcamPrivacyController>,
     pub camera: Arc<CameraManager>,
+    ocr_cache: Arc<Mutex<LruCache<[u8; 32], String>>>,
+    ocr_hits: Arc<AtomicU64>,
+    ocr_misses: Arc<AtomicU64>,
+    probe_cache: Arc<Mutex<Option<(Instant, VisionCapabilityReport)>>>,
+}
+
+impl std::fmt::Debug for VisionManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VisionManager")
+            .field("vision_model", &*self.vision_model.lock())
+            .field("ocr_hits", &self.ocr_hits.load(Ordering::Relaxed))
+            .field("ocr_misses", &self.ocr_misses.load(Ordering::Relaxed))
+            .finish()
+    }
 }
 
 impl VisionManager {
@@ -79,13 +111,26 @@ impl VisionManager {
     ) -> Self {
         let privacy = Arc::new(WebcamPrivacyController::default());
         let camera = Arc::new(CameraManager::new(Arc::clone(&privacy)));
+        let cap = NonZeroUsize::new(OCR_CACHE_CAPACITY).unwrap_or(NonZeroUsize::MIN);
         Self {
             ollama,
             vision_model: Arc::new(Mutex::new(vision_model.into())),
             audit,
             privacy,
             camera,
+            ocr_cache: Arc::new(Mutex::new(LruCache::new(cap))),
+            ocr_hits: Arc::new(AtomicU64::new(0)),
+            ocr_misses: Arc::new(AtomicU64::new(0)),
+            probe_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn ocr_cache_stats(&self) -> (u64, u64, usize) {
+        (
+            self.ocr_hits.load(Ordering::Relaxed),
+            self.ocr_misses.load(Ordering::Relaxed),
+            self.ocr_cache.lock().len(),
+        )
     }
 
     pub fn active_vision_model(&self) -> String {
@@ -96,6 +141,7 @@ impl VisionManager {
         *self.vision_model.lock() = model.into();
     }
 
+    /// Capture the primary Windows display as a base64-encoded JPEG along with `(width, height)`.
     pub fn capture_screen_base64(&self, quality: u8) -> Result<(String, u32, u32), VisionError> {
         let cap = ScreenInputController::capture_primary_screen_jpeg(quality)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
@@ -103,24 +149,37 @@ impl VisionManager {
         Ok((encoded, cap.width, cap.height))
     }
 
+    /// Run WinRT OCR on raw image bytes with SHA-256 LRU caching and untrusted-content wrapping.
     pub fn ocr_bytes(&self, image_bytes: &[u8]) -> Result<String, VisionError> {
+        // Content-address the image bytes so repeated OCR queries on identical frames hit the LRU cache.
+        let hash: [u8; 32] = Sha256::digest(image_bytes).into();
+        if let Some(cached) = self.ocr_cache.lock().get(&hash).cloned() {
+            self.ocr_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(cached);
+        }
+        self.ocr_misses.fetch_add(1, Ordering::Relaxed);
         let text = NativeOcr::extract_text_from_image_bytes(image_bytes)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
-        Ok(wrap_untrusted_content(
+        // Isolate extracted on-screen text as untrusted data to defend against indirect prompt injection.
+        let wrapped = wrap_untrusted_content(
             &text,
             "native_winrt_ocr",
             "ocr_text",
             "vision",
             Some(&self.audit),
-        ))
+        );
+        self.ocr_cache.lock().put(hash, wrapped.clone());
+        Ok(wrapped)
     }
 
+    /// Capture the primary screen at high quality (90) and extract text via WinRT OCR.
     pub fn ocr_screen(&self) -> Result<String, VisionError> {
         let cap = ScreenInputController::capture_primary_screen_jpeg(90)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
         self.ocr_bytes(&cap.jpeg_bytes)
     }
 
+    /// Validate `image_path` through `SafeFilesystem` and extract text via WinRT OCR.
     pub fn ocr_image_file(&self, image_path: &str) -> Result<String, VisionError> {
         let valid = SafeFilesystem::validate_path(image_path, false)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
@@ -128,11 +187,13 @@ impl VisionManager {
         self.ocr_bytes(&bytes)
     }
 
+    /// Validate, bound-check, downscale if needed, and analyze an image file using Ollama Vision.
     pub async fn analyze_image_file(
         &self,
         image_path: &str,
         prompt: &str,
     ) -> Result<VisionAnalysisResult, VisionError> {
+        // Enforce filesystem jail rules before reading arbitrary user-supplied image paths.
         let valid = SafeFilesystem::validate_path(image_path, false)
             .map_err(|e| VisionError::Capture(e.to_string()))?;
         let bytes = fs::read(&valid).map_err(|e| VisionError::Capture(e.to_string()))?;
@@ -149,17 +210,25 @@ impl VisionManager {
         self.analyze_base64(encoded, w, h, prompt, image_path).await
     }
 
+    /// Capture the primary desktop and analyze it with the active Ollama vision model.
     pub async fn analyze_screen(&self, prompt: &str) -> Result<VisionAnalysisResult, VisionError> {
         let (b64, width, height) = self.capture_screen_base64(75)?;
         self.analyze_base64(b64, width, height, prompt, "screen_capture")
             .await
     }
 
-    /// Verify local Ollama vision capability and WinRT OCR availability independently.
+    /// Verify local Ollama vision capability and WinRT OCR availability independently (60s cached for passive probes).
     pub async fn check_capability(
         &self,
         run_live_inference: bool,
     ) -> Result<VisionCapabilityReport, VisionError> {
+        if !run_live_inference {
+            if let Some((ts, ref cached)) = *self.probe_cache.lock() {
+                if ts.elapsed() < VISION_PROBE_CACHE_TTL {
+                    return Ok(cached.clone());
+                }
+            }
+        }
         let preferred = self.active_vision_model();
         let probe = self
             .ollama
@@ -195,7 +264,7 @@ impl VisionManager {
             && NativeOcr::extract_text_from_image_bytes(&png_bytes).is_ok();
 
         if !run_live_inference {
-            return Ok(VisionCapabilityReport {
+            let report = VisionCapabilityReport {
                 vision_model: selected,
                 model_loaded_and_verified: false,
                 live_response_preview: None,
@@ -203,7 +272,9 @@ impl VisionManager {
                 available_vision_models: available,
                 rejected_models: rejected,
                 diagnostic: None,
-            });
+            };
+            *self.probe_cache.lock() = Some((Instant::now(), report.clone()));
+            return Ok(report);
         }
 
         let Some(ref model) = selected else {
@@ -256,6 +327,8 @@ impl VisionManager {
         img: &image::DynamicImage,
         raw_bytes: &[u8],
     ) -> Result<(String, u32, u32), VisionError> {
+        // Pass compact images through untouched; downscale oversized frames to <= 1600px JPEG
+        // so local Ollama vision context and latency stay bounded.
         if img.width() <= MAX_VISION_DIMENSION
             && img.height() <= MAX_VISION_DIMENSION
             && raw_bytes.len() <= 4 * 1024 * 1024
@@ -303,6 +376,8 @@ impl VisionManager {
         match self.chat_vision_once(&primary, b64, prompt).await {
             Ok(resp) => Ok(resp),
             Err(first_err) => {
+                // If the configured model is missing or errors out, probe Ollama for another
+                // vision-capable model and promote it on success.
                 if let Ok(probe) = self.ollama.probe_vision_models(&primary).await {
                     if let Some(alt) = probe
                         .selected_model
@@ -363,15 +438,9 @@ impl VisionManager {
             "Locate UI element '{target}' inside '{win_hint}'. Reply strictly with raw JSON only: {{\"found\": true/false, \"x\": normalized_x_0_to_1, \"y\": normalized_y_0_to_1, \"reason\": \"short explanation\"}}"
         );
         let resp = self.chat_vision_with_local_fallback(&b64, &prompt).await?;
-        let clean = resp
-            .message
-            .content
-            .trim()
-            .trim_start_matches("```json")
-            .trim_start_matches("```")
-            .trim_end_matches("```")
-            .trim();
-        let parsed: serde_json::Value = serde_json::from_str(clean)
+        let raw = resp.message.content.trim();
+        let json_slice = extract_first_json_object(raw).unwrap_or(raw);
+        let parsed: serde_json::Value = serde_json::from_str(json_slice)
             .map_err(|e| VisionError::Model(format!("Unparseable grounding JSON: {e}")))?;
 
         let found = parsed
@@ -388,7 +457,8 @@ impl VisionManager {
         }
         let nx = parsed.get("x").and_then(|v| v.as_f64()).unwrap_or(-1.0);
         let ny = parsed.get("y").and_then(|v| v.as_f64()).unwrap_or(-1.0);
-        let pt = CoordinateMapper::normalized_to_physical(nx, ny)
+        // Grounding captures the primary display, so map `[0, 1]` against primary monitor metrics.
+        let pt = CoordinateMapper::primary_normalized_to_physical(nx, ny)
             .map_err(|e| VisionError::TargetNotFound(e.to_string()))?;
 
         Ok(GroundedTarget {
@@ -417,6 +487,8 @@ impl VisionManager {
         let act = action.to_ascii_lowercase();
         let text_owned = text.map(ToOwned::to_owned);
 
+        // Offload blocking Win32 `SendInput` calls from the async runtime and constrain
+        // the click within a tight 20x20 bounding box centered on the grounded pixel.
         tokio::task::spawn_blocking(move || {
             let bounds = son_windows::window::WindowBounds {
                 left: x - 10,
@@ -448,11 +520,44 @@ impl VisionManager {
         }))
     }
 
+    /// Translate virtual-desktop normalized `[0.0, 1.0]` coordinates into physical Win32 pixels.
     pub fn map_normalized_point(&self, nx: f64, ny: f64) -> Result<(i32, i32), String> {
         CoordinateMapper::normalized_to_physical(nx, ny)
             .map(|p| (p.x, p.y))
             .map_err(|e| e.to_string())
     }
+}
+
+// Extract the first balanced `{...}` object from LLM output while ignoring braces inside strings.
+fn extract_first_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (rel_idx, ch) in raw[start..].char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..=start + rel_idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -487,5 +592,28 @@ mod tests {
         let report = compute_image_delta(&b1, &b2, 5.0).unwrap();
         assert!(report.changed);
         assert!(report.mean_abs_diff > 100.0);
+    }
+
+    #[test]
+    fn caches_identical_ocr_bytes_across_repeated_calls() {
+        let audit_path =
+            std::env::temp_dir().join(format!("son_vision_ocr_cache_{}.jsonl", std::process::id()));
+        let mgr = VisionManager::new(
+            Arc::new(OllamaClient::new("http://127.0.0.1:11434")),
+            "qwen2.5vl:3b",
+            Arc::new(SecurityAuditLogger::new(&audit_path)),
+        );
+        let img = RgbImage::from_pixel(64, 32, Rgb([255, 255, 255]));
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
+
+        let _ = mgr.ocr_bytes(&png).unwrap();
+        let _ = mgr.ocr_bytes(&png).unwrap();
+        let (hits, misses, entries) = mgr.ocr_cache_stats();
+        assert_eq!(misses, 1);
+        assert_eq!(hits, 1);
+        assert_eq!(entries, 1);
+        let _ = std::fs::remove_file(&audit_path);
     }
 }

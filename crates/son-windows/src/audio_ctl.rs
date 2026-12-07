@@ -1,3 +1,9 @@
+//! Win32 CoreAudio master speaker volume controller via COM.
+//!
+//! Bridges SON to `IMMDeviceEnumerator` and `IAudioEndpointVolume` on the
+//! default multimedia render endpoint (`eRender` / `eMultimedia`), managing
+//! per-call MTA COM initialization cleanly.
+
 use thiserror::Error;
 use windows::core::GUID;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -6,6 +12,7 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 
+/// Errors returned by CoreAudio COM initialization or volume bounds checks.
 #[derive(Debug, Error)]
 pub enum AudioControlError {
     #[error("CoreAudio COM error: {0}")]
@@ -20,8 +27,11 @@ pub enum AudioControlError {
 pub struct AudioVolumeController;
 
 impl AudioVolumeController {
+    /// Query the default multimedia output endpoint's master volume as `0..=100`.
     pub fn get_volume_percent() -> Result<u8, AudioControlError> {
         unsafe {
+            // Only pair with `CoUninitialize` if `CoInitializeEx` succeeded on this thread;
+            // `RPC_E_CHANGED_MODE` (already initialized as STA) must not be uninitialized by us.
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let must_uninit = hr.is_ok();
             let res = (|| {
@@ -46,12 +56,14 @@ impl AudioVolumeController {
         }
     }
 
+    /// Set the default multimedia output endpoint's master volume (`0..=100`).
     pub fn set_volume_percent(percent: i32) -> Result<u8, AudioControlError> {
         if !(0..=100).contains(&percent) {
             return Err(AudioControlError::InvalidLevel(percent));
         }
         let scalar = (percent as f32) / 100.0;
         unsafe {
+            // Balance COM apartment initialization only when this call opened MTA.
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let must_uninit = hr.is_ok();
             let res = (|| {
@@ -64,6 +76,7 @@ impl AudioVolumeController {
                 let endpoint: IAudioEndpointVolume = device
                     .Activate(CLSCTX_ALL, None)
                     .map_err(|e| AudioControlError::Com(e.to_string()))?;
+                // Pass a zeroed event-context GUID so volume changes appear as standard system updates.
                 endpoint
                     .SetMasterVolumeLevelScalar(scalar, &GUID::zeroed())
                     .map_err(|e| AudioControlError::Com(e.to_string()))?;

@@ -80,7 +80,7 @@
                         </Button>
                     </Grid>
 
-                    <TextBox Grid.Row="1" Text="{Binding CodeSnippet, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Background="#0A0E17CC" BorderThickness="0" FontFamily="Consolas, monospace" FontSize="12" Foreground="{StaticResource TextPrimaryBrush}" AcceptsReturn="True" AcceptsTab="True" VerticalScrollBarVisibility="Auto" Padding="12" />
+                    <TextBox Grid.Row="1" Text="{Binding CodeSnippet, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource SubtleSurfaceBrush}" BorderThickness="0" FontFamily="Consolas, monospace" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" AcceptsReturn="True" AcceptsTab="True" VerticalScrollBarVisibility="Auto" Padding="12" />
                 </Grid>
             </Border>
 
@@ -101,7 +101,7 @@
                         </Grid.RowDefinitions>
                         <TextBlock Text="AI CODE INTELLIGENCE" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,8" />
                         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                            <TextBlock Text="{Binding AiSuggestion}" FontSize="12.5" Foreground="{StaticResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding AiSuggestion}" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
                         </ScrollViewer>
                     </Grid>
                 </Border>
@@ -118,12 +118,12 @@
                         <TextBlock Grid.Row="0" Text="LIVE SYSTEM TERMINAL (POWERSHELL)" FontSize="10" FontWeight="Bold" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,8" />
 
                         <!-- Terminal Output Stream -->
-                        <Border Grid.Row="1" Background="#070A0FCC" BorderBrush="{StaticResource GlassBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
+                        <Border Grid.Row="1" Background="{DynamicResource SubtleSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10">
                             <ScrollViewer VerticalScrollBarVisibility="Auto">
                                 <ItemsControl ItemsSource="{Binding TerminalLogs}">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <TextBlock Text="{Binding}" FontFamily="Consolas, monospace" FontSize="10.5" Foreground="{StaticResource AccentEmeraldBrush}" TextWrapping="Wrap" Margin="0,1" />
+                                            <TextBlock Text="{Binding}" FontFamily="Consolas, monospace" FontSize="10.5" Foreground="{DynamicResource SuccessBrush}" TextWrapping="Wrap" Margin="0,1" />
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
