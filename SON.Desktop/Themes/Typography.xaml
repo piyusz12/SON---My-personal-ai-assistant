@@ -2,23 +2,22 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
-    <!-- Dynamic Font Scale (Adjusted live by ThemeService: 0.92 Compact, 1.0 Standard, 1.12 Comfortable) -->
-    <sys:Double x:Key="FontSizePageTitle">22</sys:Double>
-    <sys:Double x:Key="FontSizeSectionTitle">15</sys:Double>
-    <sys:Double x:Key="FontSizeSubHeader">11</sys:Double>
-    <sys:Double x:Key="FontSizeBody">13.5</sys:Double>
+    <!-- SON V5.2 Typographic Scale (Workspace 24-28px, Section 17-20px, Body 14px, Secondary 12.5px, Labels 11.5px) -->
+    <sys:Double x:Key="FontSizePageTitle">26</sys:Double>
+    <sys:Double x:Key="FontSizeSectionTitle">18</sys:Double>
+    <sys:Double x:Key="FontSizeSubHeader">11.5</sys:Double>
+    <sys:Double x:Key="FontSizeBody">14</sys:Double>
     <sys:Double x:Key="FontSizeSecondary">12.5</sys:Double>
-    <sys:Double x:Key="FontSizeLabel">12</sys:Double>
+    <sys:Double x:Key="FontSizeLabel">11.5</sys:Double>
     <sys:Double x:Key="FontSizeMeta">11</sys:Double>
-    <sys:Double x:Key="FontSizeMetric">22</sys:Double>
-    <sys:Double x:Key="FontSizeCode">12</sys:Double>
+    <sys:Double x:Key="FontSizeMetric">24</sys:Double>
+    <sys:Double x:Key="FontSizeCode">12.5</sys:Double>
 
     <FontFamily x:Key="SonSansFont">Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI, sans-serif</FontFamily>
     <FontFamily x:Key="SonMonoFont">Cascadia Mono, Cascadia Code, Consolas, monospace</FontFamily>
 
-    <!-- Global TextBlock Base -->
+    <!-- Global TextBlock Base (Inherits TextElement.Foreground from host Window/Button/Control) -->
     <Style TargetType="TextBlock">
-        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
     </Style>
@@ -40,7 +39,7 @@
     <Style x:Key="SectionCaptionStyle" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeSubHeader}" />
-        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
     </Style>
 
@@ -53,7 +52,7 @@
     <Style x:Key="FormLabelStyle" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeLabel}" />
-        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
     </Style>
 
@@ -66,7 +65,7 @@
     <Style x:Key="MetricValueTextStyle" TargetType="TextBlock">
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeMetric}" />
-        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     </Style>
 

@@ -10,6 +10,7 @@
                 <!-- Active Theme Tokens (Switched dynamically by ThemeService) -->
                 <ResourceDictionary Source="Themes/Tokens.Dark.xaml" />
                 <ResourceDictionary Source="Themes/Geometries.xaml" />
+                <ResourceDictionary Source="Themes/Spacing.xaml" />
                 <ResourceDictionary Source="Themes/Typography.xaml" />
                 <ResourceDictionary Source="Themes/Controls.xaml" />
             </ResourceDictionary.MergedDictionaries>

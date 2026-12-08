@@ -3,9 +3,10 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
              xmlns:models="clr-namespace:SON.Desktop.Models"
-             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
-    <Grid Background="Transparent" Margin="24,18,24,20">
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1000">
+    <Grid Background="Transparent" Margin="28,22,28,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -13,40 +14,18 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Text="Security &amp; Authorization Gateway" Style="{DynamicResource PageTitleTextStyle}" />
-                    <TextBlock Text="Zero-Trust PolicyEngine enforcement, human-in-the-loop approvals, and tamper-resistant audit logs."
-                               Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
-                </StackPanel>
-                <Button Grid.Column="1" Command="{Binding RefreshSecurityDataCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh Security" VerticalAlignment="Center" />
-            </Grid>
-        </Border>
+        <controls:WorkspaceHeader Grid.Row="0"
+                                  Title="Security &amp; Approvals"
+                                  Subtitle="Review pending privileged actions and verify active safety protections.">
+            <controls:WorkspaceHeader.ActionContent>
+                <Button Command="{Binding RefreshSecurityDataCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" />
+            </controls:WorkspaceHeader.ActionContent>
+        </controls:WorkspaceHeader>
 
-        <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,14">
-            <Border Style="{DynamicResource SectionCard}" Padding="16,12" Margin="0,0,10,0">
-                <StackPanel>
-                    <TextBlock Text="POLICY ENGINE" Style="{DynamicResource SectionCaptionStyle}" />
-                    <TextBlock Text="{Binding PolicyEngineStatus}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessBrush}" Margin="0,4,0,0" />
-                </StackPanel>
-            </Border>
-            <Border Style="{DynamicResource SectionCard}" Padding="16,12" Margin="0,0,10,0">
-                <StackPanel>
-                    <TextBlock Text="APPROVAL MANAGER" Style="{DynamicResource SectionCaptionStyle}" />
-                    <TextBlock Text="{Binding ApprovalManagerStatus}" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" Margin="0,4,0,0" />
-                </StackPanel>
-            </Border>
-            <Border Style="{DynamicResource SectionCard}" Padding="16,12">
-                <StackPanel>
-                    <TextBlock Text="AUDIT LOGGER" Style="{DynamicResource SectionCaptionStyle}" />
-                    <TextBlock Text="{Binding AuditLoggerStatus}" FontSize="13.5" FontWeight="SemiBold" Margin="0,4,0,0" />
-                </StackPanel>
-            </Border>
+        <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,16">
+            <controls:MetricCard Caption="POLICY ENGINE" Value="{Binding PolicyEngineStatus}" Margin="0,0,10,0" />
+            <controls:MetricCard Caption="APPROVAL MANAGER" Value="{Binding ApprovalManagerStatus}" Margin="0,0,10,0" />
+            <controls:MetricCard Caption="AUDIT LOGGER" Value="{Binding AuditLoggerStatus}" />
         </UniformGrid>
 
         <Grid Grid.Row="2">
@@ -56,23 +35,20 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="18">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
-                        <TextBlock Text="PENDING OPERATOR APPROVALS" Style="{DynamicResource SectionCaptionStyle}" />
-                        <TextBlock Text="Sensitive actions remain paused until explicitly authorized or denied." Style="{DynamicResource MetadataTextStyle}" Margin="0,2,0,0" />
-                    </StackPanel>
+                    <TextBlock Grid.Row="0" Text="PENDING APPROVALS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
 
-                    <StackPanel Grid.Row="1" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                Visibility="{Binding PendingApprovals.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}">
-                        <Path Data="{StaticResource GeometrySecurity}" Width="34" Height="34" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,10" />
-                        <TextBlock Text="No Pending Approvals" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Zero actions currently await manual authorization." Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                    </StackPanel>
+                    <controls:EmptyState Grid.Row="1"
+                                         Title="No pending approvals"
+                                         Message="Sensitive writes, file operations, and elevated actions wait here for your confirmation."
+                                         IconData="{StaticResource GeometrySecurity}"
+                                         VerticalAlignment="Center"
+                                         Visibility="{Binding PendingApprovals.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}" />
 
                     <ListBox Grid.Row="1" ItemsSource="{Binding PendingApprovals}" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -83,8 +59,8 @@
                                     <StackPanel>
                                         <Grid Margin="0,0,0,6">
                                             <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="{Binding ToolName, StringFormat='Tool: {0}'}" FontWeight="Bold" />
-                                                <Border Background="{Binding RiskLevel, Converter={StaticResource RiskToColor}}" CornerRadius="4" Padding="6,1" Margin="8,0,0,0">
+                                                <TextBlock Text="{Binding ToolName}" FontWeight="SemiBold" />
+                                                <Border Background="{Binding RiskLevel, Converter={StaticResource RiskToColor}}" CornerRadius="5" Padding="6,1" Margin="8,0,0,0">
                                                     <TextBlock Text="{Binding RiskLevel}" FontSize="10" FontWeight="Bold" Foreground="#FFFFFF" />
                                                 </Border>
                                             </StackPanel>
@@ -107,21 +83,21 @@
                 </Grid>
             </Border>
 
-            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="16">
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="RECENT SECURITY AUDIT EVENTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <TextBlock Grid.Row="0" Text="RECENT AUDIT EVENTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
                     <ListBox Grid.Row="1" ItemsSource="{Binding RecentAuditEvents}" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,7" Margin="0,0,0,6">
-                                    <TextBlock Text="{Binding}" Style="{DynamicResource CodeTextStyle}" FontSize="11"
-                                               Foreground="{Binding Converter={StaticResource AuditEventColor}}" TextWrapping="Wrap" />
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,6">
+                                    <TextBlock Text="{Binding}" Style="{DynamicResource CodeTextStyle}" FontSize="11.5" TextWrapping="Wrap"
+                                               Foreground="{Binding Converter={StaticResource AuditEventColor}}" />
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

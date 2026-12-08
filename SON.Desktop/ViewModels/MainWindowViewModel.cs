@@ -107,6 +107,29 @@ namespace SON.Desktop.ViewModels
         private bool isPrivacyPopupOpen = false;
 
         [ObservableProperty]
+        private bool isHelpAboutOpen = false;
+
+        [ObservableProperty]
+        private string toastMessage = string.Empty;
+
+        [ObservableProperty]
+        private bool isToastVisible = false;
+
+        [ObservableProperty]
+        private string activeProfileId = "prof_default";
+
+        [ObservableProperty]
+        private string activeAvatarId = "monogram";
+
+        [ObservableProperty]
+        private ProfileSummaryDto? selectedProfile;
+
+        public ObservableCollection<ProfileSummaryDto> AvailableProfiles { get; } = new();
+        private bool _isSyncingProfiles;
+
+        public bool ShowProviderPill => ActivePage is NavigationPage.Home or NavigationPage.Chat or NavigationPage.Providers or NavigationPage.Models;
+
+        [ObservableProperty]
         private int unreadNotificationCount = 0;
 
         [ObservableProperty]
@@ -162,6 +185,11 @@ namespace SON.Desktop.ViewModels
                 ActivePage = page;
                 CurrentView = _navigationService.CurrentViewModel;
                 UpdatePageMetadata(page);
+                OnPropertyChanged(nameof(ShowProviderPill));
+                if (page == NavigationPage.Home || page == NavigationPage.Chat)
+                {
+                    _ = RefreshProfileSelectorAsync();
+                }
             };
 
             _ipcClient.ConnectionChanged += (_, connected) =>
@@ -385,21 +413,14 @@ namespace SON.Desktop.ViewModels
                 {
                     RunOnUi(() =>
                     {
-                        ActiveAssistantName = activeProf.Identity.Name;
-                        ActiveUser = activeProf.OwnerDisplayName;
-                        ActiveOperatingModeBadge = activeProf.OperatingMode switch
-                        {
-                            "cloud_powered" => "Cloud",
-                            "hybrid" => "Hybrid",
-                            _ => "Local Only"
-                        };
-                        WindowTitle = $"{activeProf.Identity.Name} — Personal AI Workspace";
+                        ApplyActiveProfileToShell(activeProf);
                         if (!activeProf.Onboarding.Completed && !activeProf.Onboarding.Skipped)
                         {
                             _navigationService.NavigateTo(NavigationPage.Onboarding);
                         }
                     });
                 }
+                await RefreshProfileSelectorAsync();
                 await PollShellContextOnceAsync(CancellationToken.None);
             }
             else
@@ -617,6 +638,7 @@ namespace SON.Desktop.ViewModels
                 : "Porcelain Light";
             _themeService.SetTheme(next);
             StatusMessage = $"Switched interface theme to {next}.";
+            ShowToast($"Theme: {next}");
         }
 
         [RelayCommand]
@@ -674,6 +696,127 @@ namespace SON.Desktop.ViewModels
             bool ready = await _backendProcessManager.EnsureBackendRunningAsync();
             StatusMessage = ready ? "Connected to SON Rust Orchestrator." : "Reconnection failed.";
             if (ready) await PollShellContextOnceAsync();
+        }
+
+        private void ApplyActiveProfileToShell(ProfileRecordDto activeProf)
+        {
+            ActiveProfileId = activeProf.ProfileId;
+            ActiveAssistantName = string.IsNullOrWhiteSpace(activeProf.Identity.Name) ? "Assistant" : activeProf.Identity.Name;
+            ActiveUser = string.IsNullOrWhiteSpace(activeProf.OwnerDisplayName) ? "Owner" : activeProf.OwnerDisplayName;
+            ActiveAvatarId = activeProf.Identity.Avatar ?? "monogram";
+            ActiveOperatingModeBadge = activeProf.OperatingMode switch
+            {
+                "cloud_powered" => "Cloud Powered",
+                "hybrid" => "Hybrid",
+                _ => "Local Only"
+            };
+            WindowTitle = $"SON · {ActiveAssistantName}";
+        }
+
+        public async Task RefreshProfileSelectorAsync()
+        {
+            if (!_ipcClient.IsConnected) return;
+            try
+            {
+                var listResult = await _ipcClient.ListProfilesAsync();
+                var profiles = listResult?.Profiles ?? new System.Collections.Generic.List<ProfileSummaryDto>();
+                var active = listResult?.ActiveProfile ?? await _ipcClient.GetActiveProfileAsync();
+                RunOnUi(() =>
+                {
+                    _isSyncingProfiles = true;
+                    try
+                    {
+                        if (active != null) ApplyActiveProfileToShell(active);
+                        AvailableProfiles.Clear();
+                        foreach (var p in profiles) AvailableProfiles.Add(p);
+                        SelectedProfile = AvailableProfiles.FirstOrDefault(p => p.IsActive)
+                                          ?? AvailableProfiles.FirstOrDefault(p => p.ProfileId == ActiveProfileId)
+                                          ?? AvailableProfiles.FirstOrDefault();
+                    }
+                    finally
+                    {
+                        _isSyncingProfiles = false;
+                    }
+                });
+            }
+            catch { }
+        }
+
+        partial void OnSelectedProfileChanged(ProfileSummaryDto? value)
+        {
+            if (_isSyncingProfiles || value == null || string.Equals(value.ProfileId, ActiveProfileId, StringComparison.OrdinalIgnoreCase))
+                return;
+            _ = SwitchActiveProfileAsync(value.ProfileId);
+        }
+
+        [RelayCommand]
+        public async Task SwitchActiveProfileAsync(string? profileId)
+        {
+            if (string.IsNullOrWhiteSpace(profileId)) return;
+            var switched = await _ipcClient.SwitchProfileAsync(profileId);
+            if (switched != null)
+            {
+                RunOnUi(() =>
+                {
+                    ApplyActiveProfileToShell(switched);
+                    try
+                    {
+                        var chat = App.Services?.GetService(typeof(ChatViewModel)) as ChatViewModel;
+                        chat?.SwitchProfileScope(switched.ProfileId, switched.Identity.Name);
+                    }
+                    catch { }
+                    ShowToast($"Switched active assistant to {switched.Identity.Name}");
+                });
+                await RefreshProfileSelectorAsync();
+            }
+        }
+
+        [RelayCommand]
+        public void StartNewConversation()
+        {
+            Navigate(NavigationPage.Chat);
+            try
+            {
+                if (CurrentView is ChatViewModel chatVm)
+                {
+                    chatVm.NewConversationCommand.Execute(null);
+                }
+            }
+            catch { }
+        }
+
+        [RelayCommand]
+        public void ToggleHelpAbout()
+        {
+            IsHelpAboutOpen = !IsHelpAboutOpen;
+            if (IsHelpAboutOpen)
+            {
+                IsNotificationDrawerOpen = false;
+                IsPrivacyPopupOpen = false;
+                IsCommandPaletteOpen = false;
+            }
+        }
+
+        private CancellationTokenSource? _toastCts;
+
+        public void ShowToast(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+            ToastMessage = message;
+            IsToastVisible = true;
+            _toastCts?.Cancel();
+            _toastCts?.Dispose();
+            var cts = new CancellationTokenSource();
+            _toastCts = cts;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(3200, cts.Token);
+                    RunOnUi(() => IsToastVisible = false);
+                }
+                catch { }
+            });
         }
 
         private static void RunOnUi(Action action) => UiThread.Run(action);

@@ -3,48 +3,44 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1000">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24,18,24,24" MaxWidth="920">
-            <Border Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-                <StackPanel>
-                    <TextBlock Text="Privacy, Data Boundaries &amp; Modes" Style="{DynamicResource PageTitleTextStyle}" />
-                    <TextBlock Text="Control whether your assistant operates strictly offline (local_only) or with cloud consent, what data may cross the network, and export non-secret backups."
-                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                </StackPanel>
-            </Border>
+        <StackPanel Margin="28,22,28,28" MaxWidth="940">
+            <controls:WorkspaceHeader Title="Privacy &amp; Data Controls"
+                                      Subtitle="Control what data stays strictly on this PC vs crosses external AI networks, and export clean backups." />
 
-            <Border Style="{DynamicResource SectionCard}" Padding="20,18" Margin="0,0,0,14">
+            <Border Style="{DynamicResource SectionCard}" Padding="22" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="INTELLIGENCE &amp; AGENT DEFAULTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                    <Grid Margin="0,0,0,12">
+                    <TextBlock Text="EXECUTION &amp; AGENT DEFAULTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,12" />
+                    <Grid Margin="0,0,0,16">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="14" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="Operating Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                            <TextBlock Text="Inference Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                             <ComboBox ItemsSource="{Binding OperatingModes}" SelectedItem="{Binding SelectedOperatingMode, Mode=TwoWay}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2">
-                            <TextBlock Text="Default Agent Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                            <TextBlock Text="Default Task Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                             <ComboBox ItemsSource="{Binding AgentModes}" SelectedItem="{Binding SelectedDefaultAgentMode, Mode=TwoWay}" />
                         </StackPanel>
                     </Grid>
 
-                    <TextBlock Text="MEMORY &amp; CLOUD DATA CONSENT" Style="{DynamicResource SectionCaptionStyle}" Margin="0,6,0,8" />
-                    <CheckBox Content="Enable persistent personal memory for this profile" IsChecked="{Binding MemoryEnabled}" Margin="0,0,0,8" />
-                    <CheckBox Content="Allow sending conversation prompts to configured cloud AI providers" IsChecked="{Binding AllowCloudConversations}" Margin="0,0,0,8" />
-                    <CheckBox Content="Allow sending file attachments to cloud AI providers" IsChecked="{Binding AllowCloudFiles}" Margin="0,0,0,8" />
-                    <CheckBox Content="Allow sending images to cloud AI providers" IsChecked="{Binding AllowCloudImages}" Margin="0,0,0,8" />
-                    <CheckBox Content="Allow sending personal memory facts to cloud AI providers" IsChecked="{Binding AllowCloudMemory}" Margin="0,0,0,8" />
-                    <CheckBox Content="Redact API keys, emails &amp; PII tokens automatically before cloud transmission" IsChecked="{Binding RedactSensitiveContext}" Margin="0,0,0,8" />
-                    <CheckBox Content="Show explicit confirmation preview before every cloud request" IsChecked="{Binding ConfirmBeforeCloud}" Margin="0,0,0,14" />
+                    <TextBlock Text="MEMORY &amp; CLOUD BOUNDARIES" Style="{DynamicResource SectionCaptionStyle}" Margin="0,4,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Remember personal facts and preferences for this profile" IsChecked="{Binding MemoryEnabled}" Margin="0,0,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Allow conversation prompts with configured cloud AI providers" IsChecked="{Binding AllowCloudConversations}" Margin="0,0,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Allow sharing file attachments when using cloud AI" IsChecked="{Binding AllowCloudFiles}" Margin="0,0,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Allow sharing images when using cloud AI" IsChecked="{Binding AllowCloudImages}" Margin="0,0,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Allow referencing saved personal memory with cloud AI" IsChecked="{Binding AllowCloudMemory}" Margin="0,0,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Automatically redact API keys, tokens, and PII before cloud requests" IsChecked="{Binding RedactSensitiveContext}" Margin="0,0,0,10" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" Content="Show confirmation preview before sending requests to cloud providers" IsChecked="{Binding ConfirmBeforeCloud}" Margin="0,0,0,16" />
 
                     <WrapPanel>
                         <Button Content="Save Privacy Policy" Command="{Binding SavePrivacySettingsCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,10,0" />
-                        <Button Content="Export Non-Secret Profile JSON" Command="{Binding ExportNonSecretProfileCommand}" Style="{DynamicResource SecondaryButton}" />
+                        <Button Content="Export Non-Secret Profile" Command="{Binding ExportNonSecretProfileCommand}" Style="{DynamicResource SecondaryButton}" />
                     </WrapPanel>
                 </StackPanel>
             </Border>

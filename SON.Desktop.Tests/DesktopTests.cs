@@ -906,6 +906,14 @@ namespace SON.Desktop.Tests
         public Task<(string? SdkDocPath, string? ReadmePath)> GetPythonDocsAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<(string?, string?)>((@"C:\AI\SON\docs\SON_V4_7_WORKER_SDK.md", @"C:\AI\SON\python\README.md"));
 
+        public List<(string WorkerId, string Operation)> InvokedPythonCalls { get; } = new();
+
+        public Task<(bool Success, string Output, double DurationMs)> InvokePythonWorkerAsync(string workerId, string operation, object args, CancellationToken cancellationToken = default)
+        {
+            InvokedPythonCalls.Add((workerId, operation));
+            return Task.FromResult((true, "{\n  \"sha256\": \"mock_sha256\",\n  \"summary\": [\"Point 1\"]\n}", 12.5));
+        }
+
         // V5 Stateful Mock Backing Fields
         public ProfileRecordDto MockActiveProfile { get; set; } = new()
         {
@@ -967,6 +975,44 @@ namespace SON.Desktop.Tests
                 baseRes.ExecutionMetadata["model"] = JsonSerializer.SerializeToElement("llama3.2:latest");
             }
             return baseRes;
+        }
+
+        public List<string> CancelledStreamIds { get; } = new();
+        public bool SimulateSlowStream { get; set; } = false;
+
+        public virtual async Task<ChatResult?> SendChatV5StreamAsync(
+            string prompt, string? conversationId, string? agentMode, string? operatingMode, string? providerId, bool cloudConfirmed, Action<ChatStreamWireEventDto> onEvent, CancellationToken cancellationToken = default)
+        {
+            string sid = $"stream_mock_{CancelledStreamIds.Count + 1}";
+            onEvent(new ChatStreamWireEventDto { Kind = "phase", Label = "Streaming response..." });
+            if (SimulateSlowStream)
+            {
+                onEvent(new ChatStreamWireEventDto { Kind = "text_delta", Text = "Part1 " });
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    await CancelChatStreamAsync(sid, CancellationToken.None);
+                    throw;
+                }
+            }
+            var finalRes = await SendChatV5Async(prompt, conversationId, agentMode, operatingMode, providerId, cloudConfirmed, cancellationToken);
+            if (finalRes != null && !string.IsNullOrEmpty(finalRes.Response))
+            {
+                int mid = Math.Max(1, finalRes.Response.Length / 2);
+                onEvent(new ChatStreamWireEventDto { Kind = "text_delta", Text = finalRes.Response[..mid] });
+                await Task.Delay(5, cancellationToken);
+                onEvent(new ChatStreamWireEventDto { Kind = "text_delta", Text = finalRes.Response[mid..] });
+            }
+            return finalRes;
+        }
+
+        public virtual Task<bool> CancelChatStreamAsync(string streamId, CancellationToken cancellationToken = default)
+        {
+            CancelledStreamIds.Add(streamId);
+            return Task.FromResult(true);
         }
 
         public Task<ProfileListResultDto?> ListProfilesAsync(CancellationToken cancellationToken = default)
@@ -1094,7 +1140,19 @@ namespace SON.Desktop.Tests
         }
 
         public Task<OAuthPkceBeginDto?> BeginConnectorOAuthAsync(string connectorId, string? clientId, string redirectUri, CancellationToken cancellationToken = default)
-            => Task.FromResult<OAuthPkceBeginDto?>(new OAuthPkceBeginDto { ConnectorId = connectorId, State = "mock_state_123", AuthorizeUrl = "https://github.com/login/oauth/authorize?code_challenge_method=S256", RedirectUri = redirectUri });
+            => Task.FromResult<OAuthPkceBeginDto?>(new OAuthPkceBeginDto { ConnectorId = connectorId, SessionId = "mock_oauth_1", State = "mock_state_123", AuthorizeUrl = "https://github.com/login/oauth/authorize?code_challenge_method=S256", RedirectUri = redirectUri });
+
+        public Task<OAuthPkceBeginDto?> BeginConnectorLoopbackOAuthAsync(string connectorId, string? clientId, int timeoutSecs = 180, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthPkceBeginDto?>(new OAuthPkceBeginDto { ConnectorId = connectorId, SessionId = "mock_oauth_loopback_1", State = "mock_state_123", AuthorizeUrl = "https://accounts.google.com/o/oauth2/v2/auth?code_challenge_method=S256", RedirectUri = "http://127.0.0.1:54321/oauth/callback" });
+
+        public Task<(OAuthLoopbackStatusDto? Loopback, ConnectorSummaryDto? Connector)> GetConnectorOAuthStatusAsync(string connectorId, string sessionId, CancellationToken cancellationToken = default)
+        {
+            var cur = MockConnectors.FirstOrDefault(c => c.ConnectorId == connectorId);
+            if (cur != null) { cur.Connected = true; cur.Enabled = true; cur.AccountLabel = "loopback@example.com"; cur.HasRefreshToken = true; }
+            return Task.FromResult<(OAuthLoopbackStatusDto?, ConnectorSummaryDto?)>((
+                new OAuthLoopbackStatusDto { Status = "completed", SessionId = sessionId, ConnectorId = connectorId, AccountLabel = "loopback@example.com" },
+                cur));
+        }
 
         public Task<ConnectorSummaryDto?> CompleteConnectorOAuthAsync(string connectorId, string? clientId, string code, string state, CancellationToken cancellationToken = default)
         {

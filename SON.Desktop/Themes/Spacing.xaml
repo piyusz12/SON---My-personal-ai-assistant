@@ -1,0 +1,17 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+    <!-- SON V5.2 Unified Spacing, Sizing & Radius Tokens -->
+    <Thickness x:Key="SpacePagePadding">28,22,28,28</Thickness>
+    <Thickness x:Key="SpacePageCompactPadding">20,16,20,20</Thickness>
+    <Thickness x:Key="SpaceCardPadding">20,16</Thickness>
+    <Thickness x:Key="SpaceCardCompactPadding">14,12</Thickness>
+    <Thickness x:Key="SpaceSectionMargin">0,0,0,18</Thickness>
+    <Thickness x:Key="SpaceElementMargin">0,0,0,10</Thickness>
+
+    <CornerRadius x:Key="RadiusCard">12</CornerRadius>
+    <CornerRadius x:Key="RadiusControl">8</CornerRadius>
+    <CornerRadius x:Key="RadiusPill">14</CornerRadius>
+    <sys:Double x:Key="WorkspaceMaxWidth">1160</sys:Double>
+</ResourceDictionary>

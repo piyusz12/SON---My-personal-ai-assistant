@@ -3,109 +3,118 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
              xmlns:models="clr-namespace:SON.Desktop.Models"
-             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
-    <Grid Margin="24,18,24,20">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
-        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-            <Grid>
-                <StackPanel>
-                    <TextBlock Text="AI Providers &amp; BYOK Keys" Style="{DynamicResource PageTitleTextStyle}" />
-                    <TextBlock Text="Configure local runtimes (Ollama, LM Studio) or cloud providers (OpenAI, Anthropic, Gemini) with DPAPI-encrypted BYOK secrets."
-                               Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
-                </StackPanel>
-                <Button Command="{Binding RefreshAllCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" HorizontalAlignment="Right" VerticalAlignment="Center" />
-            </Grid>
-        </Border>
-
-        <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.05*" />
-                <ColumnDefinition Width="16" />
-                <ColumnDefinition Width="1.25*" />
-            </Grid.ColumnDefinitions>
-
-            <!-- Configured Providers + Usage -->
-            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <StackPanel>
-                        <TextBlock Text="CONFIGURED PROVIDERS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <ListBox ItemsSource="{Binding Providers}" SelectedItem="{Binding SelectedProvider, Mode=TwoWay}"
-                                 MaxHeight="240" Background="Transparent" BorderThickness="0" Margin="0,0,0,10">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate DataType="{x:Type models:ProviderConfigDto}">
-                                    <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,6">
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
-                                            <TextBlock FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}">
-                                                <Run Text="{Binding Kind, Mode=OneWay}" /> · <Run Text="{Binding DefaultModel, Mode=OneWay}" /> · <Run Text="{Binding ScopeBadge, Mode=OneWay}" /> · <Run Text="{Binding KeyBadge, Mode=OneWay}" />
-                                            </TextBlock>
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-
-                        <WrapPanel Margin="0,0,0,14">
-                            <Button Content="Set Active Primary" Command="{Binding SetActiveProviderCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
-                            <Button Content="Test Connection" Command="{Binding TestSelectedProviderCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,8,6" />
-                            <Button Content="Clear Key" Command="{Binding ClearSelectedKeyAsyncCommand}" Style="{DynamicResource DangerButton}" Margin="0,0,0,6" />
-                        </WrapPanel>
-                        <TextBlock Text="{Binding TestReportMessage}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
-
-                        <TextBlock Text="VERIFIED USAGE &amp; COST LEDGER" Style="{DynamicResource SectionCaptionStyle}" Margin="0,4,0,6" />
-                        <TextBlock FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,6">
-                            <Run Text="Pricing reference snapshot: " /><Run Text="{Binding PricingCatalogUpdatedAt, Mode=OneWay}" />
-                        </TextBlock>
-                        <ItemsControl ItemsSource="{Binding UsageStats}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate DataType="{x:Type models:ProviderUsageStatsDto}">
-                                    <TextBlock Text="{Binding SummaryLine}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+             mc:Ignorable="d" d:DesignHeight="780" d:DesignWidth="1040">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="28,22,28,28" MaxWidth="1120">
+            <controls:WorkspaceHeader Title="Models &amp; Providers"
+                                      Subtitle="Choose where your assistant runs inference (local or cloud APIs) and monitor usage clearly."
+                                      StatusText="{Binding ActiveProviderId}">
+                <controls:WorkspaceHeader.ActionContent>
+                    <StackPanel Orientation="Horizontal">
+                        <Button Command="{Binding OpenLocalModelsCatalogCommand}" Style="{DynamicResource SecondaryButton}" Content="Local Ollama Models" Margin="0,0,8,0" />
+                        <Button Command="{Binding RefreshAllCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" />
                     </StackPanel>
-                </ScrollViewer>
+                </controls:WorkspaceHeader.ActionContent>
+            </controls:WorkspaceHeader>
+
+            <!-- CLEAR EXECUTION MODES (Inference Mode separate from External Connector network state) -->
+            <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,16">
+                <StackPanel>
+                    <Grid Margin="0,0,0,10">
+                        <TextBlock Text="AI EXECUTION MODE" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ActiveConnectorCount, StringFormat='Connected external services: {0}'}"
+                                   Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <UniformGrid Columns="3" Margin="0,0,0,10">
+                        <Button Command="{Binding SelectExecutionModeCommand}" CommandParameter="local_only"
+                                Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,10,0" Padding="14,12" HorizontalContentAlignment="Left">
+                            <StackPanel>
+                                <TextBlock Text="LocalOnly" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                <TextBlock Text="Use local AI providers for inference." Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Button>
+                        <Button Command="{Binding SelectExecutionModeCommand}" CommandParameter="hybrid"
+                                Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,10,0" Padding="14,12" HorizontalContentAlignment="Left">
+                            <StackPanel>
+                                <TextBlock Text="Hybrid" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                <TextBlock Text="Use local AI when possible and approved cloud providers when configured." Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Button>
+                        <Button Command="{Binding SelectExecutionModeCommand}" CommandParameter="cloud_powered"
+                                Style="{DynamicResource InteractiveQuickTileButton}" Padding="14,12" HorizontalContentAlignment="Left">
+                            <StackPanel>
+                                <TextBlock Text="CloudPowered" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                <TextBlock Text="Use configured cloud AI providers." Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Button>
+                    </UniformGrid>
+                    <TextBlock Text="{Binding ExecutionModeDescription}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" />
+                </StackPanel>
             </Border>
 
-            <!-- Provider Config & Task Routing Form -->
-            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
-                <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.0*" />
+                    <ColumnDefinition Width="16" />
+                    <ColumnDefinition Width="1.25*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- LEFT: PROVIDER CARDS + USAGE SUMMARY -->
+                <StackPanel Grid.Column="0">
+                    <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Text="CONFIGURED PROVIDERS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                            <ListBox ItemsSource="{Binding Providers}" SelectedItem="{Binding SelectedProvider, Mode=TwoWay}"
+                                     MaxHeight="280" Background="Transparent" BorderThickness="0" Margin="0,0,0,12"
+                                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type models:ProviderConfigDto}">
+                                        <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,0,0,6">
+                                            <Grid>
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" />
+                                                    <TextBlock FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0">
+                                                        <Run Text="{Binding DefaultModel, Mode=OneWay}" /> · <Run Text="{Binding ScopeBadge, Mode=OneWay}" /> · <Run Text="{Binding KeyBadge, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Kind}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <WrapPanel Margin="0,0,0,10">
+                                <Button Content="Set Active" Command="{Binding SetActiveProviderCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
+                                <Button Content="Test Connection" Command="{Binding TestSelectedProviderCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,8,6" />
+                                <Button Content="Remove Key" Command="{Binding ClearSelectedKeyAsyncCommand}" Style="{DynamicResource DangerButton}" Margin="0,0,0,6" />
+                            </WrapPanel>
+                            <TextBlock Text="{Binding TestReportMessage}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{DynamicResource SectionCard}" Padding="18">
+                        <StackPanel>
+                            <TextBlock Text="USAGE &amp; COST LEDGER" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                            <TextBlock Text="No recorded usage entries yet in this session." Style="{DynamicResource MetadataTextStyle}"
+                                       Visibility="{Binding UsageStats.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}" />
+                            <ItemsControl ItemsSource="{Binding UsageStats}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type models:ProviderUsageStatsDto}">
+                                        <TextBlock Text="{Binding SummaryLine}" Style="{DynamicResource MetadataTextStyle}" Margin="0,3" TextWrapping="Wrap" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <!-- RIGHT: SIMPLE SETUP FLOW + EXPANDABLE ADVANCED PARAMETERS -->
+                <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="20">
                     <StackPanel>
-                        <TextBlock Text="ADD / EDIT PROVIDER" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <Grid Margin="0,0,0,8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="Provider ID" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                                <TextBox Text="{Binding EditProviderId, UpdateSourceTrigger=PropertyChanged}" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="Provider Kind" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                                <ComboBox ItemsSource="{Binding ProviderKinds}" SelectedItem="{Binding EditKind, Mode=TwoWay}" />
-                            </StackPanel>
-                        </Grid>
-
-                        <TextBlock Text="Display Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                        <TextBox Text="{Binding EditDisplayName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-
-                        <TextBlock Text="Endpoint Base URL" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                        <TextBox Text="{Binding EditBaseUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-
-                        <TextBlock Text="Default Model ID" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                        <TextBox Text="{Binding EditDefaultModel, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-
-                        <TextBlock Text="API Key (stored strictly encrypted in Windows DPAPI — cleared from view after Save)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                        <TextBox Text="{Binding EditApiKey, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" AutomationProperties.Name="Provider API Key" />
-
+                        <TextBlock Text="CONFIGURE SELECTED PROVIDER" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,12" />
                         <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -113,36 +122,68 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="Explicit Fallback Provider ID" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                                <TextBox Text="{Binding EditFallbackProviderId, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Text="Provider Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <TextBox Text="{Binding EditDisplayName, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>
                             <StackPanel Grid.Column="2">
-                                <TextBlock Text="Daily USD Budget Limit" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                                <TextBox Text="{Binding EditDailyBudgetUsd, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Text="Provider Type" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding ProviderKinds}" SelectedItem="{Binding EditKind, Mode=TwoWay}" />
                             </StackPanel>
                         </Grid>
-                        <CheckBox Content="Allow explicit fallback ONLY on eligible runtime errors (never silent)" IsChecked="{Binding EditAllowExplicitFallback}" Margin="0,0,0,12" />
-                        <Button Content="Save Provider &amp; Encrypt Key" Command="{Binding SaveProviderCommand}" Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,0,0,16" />
 
-                        <TextBlock Text="PER-TASK MODEL / PROVIDER ROUTING" Style="{DynamicResource SectionCaptionStyle}" Margin="0,6,0,8" />
-                        <Grid Margin="0,0,0,8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="10" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="10" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <ComboBox Grid.Column="0" ItemsSource="{Binding TaskRoles}" SelectedItem="{Binding SelectedTaskRole, Mode=TwoWay}" />
-                            <TextBox Grid.Column="2" Text="{Binding RouteProviderId, UpdateSourceTrigger=PropertyChanged}" ToolTip="Provider ID" />
-                            <TextBox Grid.Column="4" Text="{Binding RouteModelOverride, UpdateSourceTrigger=PropertyChanged}" ToolTip="Optional Model Override" />
-                        </Grid>
-                        <Button Content="Assign Task Route" Command="{Binding SaveTaskRouteCommand}" Style="{DynamicResource SecondaryButton}" HorizontalAlignment="Left" />
+                        <TextBlock Text="Model Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding EditDefaultModel, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
+
+                        <TextBlock Text="API Key (stored encrypted in Windows DPAPI — cleared after saving)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding EditApiKey, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,14" AutomationProperties.Name="Provider API Key" />
+
+                        <Button Content="Save Provider Settings" Command="{Binding SaveProviderCommand}" Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,0,0,14" />
+
+                        <Expander Header="Advanced endpoint, budget &amp; task routing" IsExpanded="False">
+                            <StackPanel Margin="0,10,0,0">
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Provider ID" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                        <TextBox Text="{Binding EditProviderId, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Daily USD Limit" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                        <TextBox Text="{Binding EditDailyBudgetUsd, UpdateSourceTrigger=PropertyChanged}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="Endpoint Base URL" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                <TextBox Text="{Binding EditBaseUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+
+                                <TextBlock Text="Fallback Provider ID" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                                <TextBox Text="{Binding EditFallbackProviderId, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                                <CheckBox Content="Allow explicit fallback only on eligible network errors" IsChecked="{Binding EditAllowExplicitFallback}" Margin="0,0,0,14" />
+
+                                <TextBlock Text="TASK ROLE ROUTING" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox Grid.Column="0" ItemsSource="{Binding TaskRoles}" SelectedItem="{Binding SelectedTaskRole, Mode=TwoWay}" />
+                                    <TextBox Grid.Column="2" Text="{Binding RouteProviderId, UpdateSourceTrigger=PropertyChanged}" ToolTip="Target Provider ID" />
+                                    <TextBox Grid.Column="4" Text="{Binding RouteModelOverride, UpdateSourceTrigger=PropertyChanged}" ToolTip="Optional Model Override" />
+                                </Grid>
+                                <Button Content="Save Task Route" Command="{Binding SaveTaskRouteCommand}" Style="{DynamicResource SecondaryButton}" HorizontalAlignment="Left" />
+                            </StackPanel>
+                        </Expander>
+
+                        <TextBlock Text="{Binding StatusMessage}" Style="{DynamicResource MetadataTextStyle}" Margin="0,12,0,0" TextWrapping="Wrap" />
                     </StackPanel>
-                </ScrollViewer>
-            </Border>
-        </Grid>
-
-        <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Style="{DynamicResource MetadataTextStyle}" Margin="0,10,0,0" />
-    </Grid>
+                </Border>
+            </Grid>
+        </StackPanel>
+    </ScrollViewer>
 </UserControl>

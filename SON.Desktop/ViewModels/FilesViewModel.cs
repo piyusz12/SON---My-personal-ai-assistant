@@ -240,5 +240,50 @@ namespace SON.Desktop.ViewModels
                 IsAnalyzing = false;
             }
         }
+
+        /// <summary>Executes the isolated Python <c>document_worker</c> through Rust PolicyEngine to extract metadata and structured brief.</summary>
+        [RelayCommand]
+        public async Task ExtractWithDocumentWorkerAsync()
+        {
+            if (SelectedFile == null || !File.Exists(SelectedFile.FullPath)) return;
+            IsAnalyzing = true;
+            StatusMessage = $"Running sandboxed Python document_worker on {SelectedFile.Name}...";
+            AiSummary = string.Empty;
+
+            try
+            {
+                if (!_ipcClient.IsConnected)
+                {
+                    AiSummary = "Backend Offline: Start SON Rust backend to run the sandboxed Python document worker.";
+                    StatusMessage = "Backend disconnected.";
+                    return;
+                }
+
+                var (ok, output, durationMs) = await _ipcClient.InvokePythonWorkerAsync(
+                    "document_worker",
+                    "extract_structured_summary",
+                    new { path = SelectedFile.FullPath, max_sentences = 6 });
+
+                if (ok)
+                {
+                    AiSummary = $"Python document_worker completed in {durationMs:F0} ms:\n\n{output}";
+                    StatusMessage = $"Document extracted cleanly via sandboxed Python worker ({durationMs:F0} ms).";
+                }
+                else
+                {
+                    AiSummary = $"Python worker rejected or failed execution:\n{output}";
+                    StatusMessage = "Document extraction failed.";
+                }
+            }
+            catch (Exception ex)
+            {
+                AiSummary = $"Document worker error: {ex.Message}";
+                StatusMessage = "Document extraction error.";
+            }
+            finally
+            {
+                IsAnalyzing = false;
+            }
+        }
     }
 }

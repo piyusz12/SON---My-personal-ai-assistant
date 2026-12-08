@@ -1,0 +1,24 @@
+<UserControl x:Class="SON.Desktop.Controls.StatusBadge"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border x:Name="PillBorder"
+            CornerRadius="12"
+            BorderThickness="1"
+            Padding="10,4"
+            VerticalAlignment="Center"
+            Background="{DynamicResource ElevatedSurfaceBrush}"
+            BorderBrush="{DynamicResource BorderBrush}">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse x:Name="Dot"
+                     Width="6" Height="6"
+                     Margin="0,0,6,0"
+                     VerticalAlignment="Center"
+                     Fill="{DynamicResource AccentBrush}" />
+            <TextBlock x:Name="Label"
+                       Text="{Binding Text, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                       FontSize="11.5"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource TextPrimaryBrush}" />
+        </StackPanel>
+    </Border>
+</UserControl>

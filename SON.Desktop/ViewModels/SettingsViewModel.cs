@@ -33,6 +33,8 @@ namespace SON.Desktop.ViewModels
 
         [ObservableProperty] private string selectedCategory = "All";
         [ObservableProperty] private string selectedTheme = "Obsidian Dark";
+        [ObservableProperty] private string selectedAccent = "SON Teal";
+        [ObservableProperty] private string customAccentHex = "#35D6C4";
         [ObservableProperty] private bool reducedMotion = false;
         [ObservableProperty] private string selectedFontScale = "Standard";
         [ObservableProperty] private string ipcPipeName = @"\\.\pipe\son_desktop_ipc";
@@ -44,26 +46,38 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private bool continueRunningInTray = true;
         [ObservableProperty] private bool hardwareAccelEnabled = true;
         [ObservableProperty] private bool privacyRedactionEnabled = true;
+        [ObservableProperty] private bool enterSendsChat = true;
+        [ObservableProperty] private bool showChatTimestamps = true;
+        [ObservableProperty] private bool notifyOnApprovals = true;
+        [ObservableProperty] private bool notifyOnRoutineCompletion = true;
         [ObservableProperty] private string dataDirectoryPath = SonPaths.DataDirectory;
         [ObservableProperty] private string logsDirectoryPath = SonPaths.LogsDirectory;
         [ObservableProperty] private string screenshotsDirectoryPath = SonPaths.ScreenshotsDirectory;
         [ObservableProperty] private string hardwareSpecs = "AMD Ryzen 7 7840HS (16 Threads) | NVIDIA RTX 4060 Laptop GPU (8 GB VRAM) | 16 GB RAM";
-        [ObservableProperty] private string appVersion = "SON Desktop V4.6 (Rust + .NET 8 WPF)";
+        [ObservableProperty] private string appVersion = "SON Desktop V5.2 (.NET 8 WPF + Local Rust Core)";
         [ObservableProperty] private string backendStatus = "Checking...";
         [ObservableProperty] private string maintenanceMessage = string.Empty;
 
-        public bool ShowGeneralSection => SelectedCategory is "All" or "General";
         public bool ShowAppearanceSection => SelectedCategory is "All" or "Appearance";
-        public bool ShowModelsSection => SelectedCategory is "All" or "Models and Inference" or "Performance";
-        public bool ShowDomainLinksSection => SelectedCategory is "All" or "Voice" or "Vision and Privacy" or "Memory" or "Automation" or "Security";
-        public bool ShowStorageDiagnosticsSection => SelectedCategory is "All" or "Storage" or "Diagnostics";
+        public bool ShowIdentitySection => SelectedCategory is "All" or "Assistant Identity";
+        public bool ShowGeneralSection => SelectedCategory is "All" or "General";
+        public bool ShowChatSection => SelectedCategory is "All" or "Chat";
+        public bool ShowModelsSection => SelectedCategory is "All" or "Providers" or "Models and Inference" or "Performance";
+        public bool ShowDomainLinksSection => SelectedCategory is "All" or "Voice" or "Privacy" or "Connectors" or "Vision and Privacy" or "Memory" or "Automation" or "Security";
+        public bool ShowNotificationsSection => SelectedCategory is "All" or "Notifications";
+        public bool ShowShortcutsSection => SelectedCategory is "All" or "Keyboard Shortcuts";
+        public bool ShowStorageDiagnosticsSection => SelectedCategory is "All" or "Storage" or "Diagnostics" or "Advanced";
 
         partial void OnSelectedCategoryChanged(string value)
         {
-            OnPropertyChanged(nameof(ShowGeneralSection));
             OnPropertyChanged(nameof(ShowAppearanceSection));
+            OnPropertyChanged(nameof(ShowIdentitySection));
+            OnPropertyChanged(nameof(ShowGeneralSection));
+            OnPropertyChanged(nameof(ShowChatSection));
             OnPropertyChanged(nameof(ShowModelsSection));
             OnPropertyChanged(nameof(ShowDomainLinksSection));
+            OnPropertyChanged(nameof(ShowNotificationsSection));
+            OnPropertyChanged(nameof(ShowShortcutsSection));
             OnPropertyChanged(nameof(ShowStorageDiagnosticsSection));
         }
 
@@ -72,24 +86,28 @@ namespace SON.Desktop.ViewModels
         public ObservableCollection<string> SettingsCategories { get; } = new()
         {
             "All",
-            "General",
             "Appearance",
-            "Models and Inference",
+            "Assistant Identity",
+            "General",
+            "Chat",
             "Voice",
-            "Vision and Privacy",
-            "Memory",
-            "Automation",
-            "Performance",
-            "Security",
+            "Providers",
+            "Privacy",
+            "Connectors",
+            "Notifications",
+            "Keyboard Shortcuts",
             "Storage",
-            "Diagnostics"
+            "Advanced"
         };
 
         public ObservableCollection<string> AvailableThemes { get; } = new()
         {
             "Obsidian Dark",
             "Porcelain Light",
+            "System Default",
         };
+
+        public ObservableCollection<AccentPresetOption> AvailableAccents { get; } = new();
 
         public ObservableCollection<string> AvailableFontScales { get; } = new()
         {
@@ -138,9 +156,18 @@ namespace SON.Desktop.ViewModels
             LoadSettings();
             if (_themeService != null)
             {
-                selectedTheme = _themeService.CurrentTheme;
+                selectedTheme = _themeService.ThemePreference;
+                selectedAccent = _themeService.CurrentAccent;
+                customAccentHex = _themeService.CustomAccentHex;
                 reducedMotion = _themeService.ReducedMotion;
                 selectedFontScale = _themeService.FontScale;
+                foreach (var ac in _themeService.AvailableAccents) AvailableAccents.Add(ac);
+            }
+            else
+            {
+                AvailableAccents.Add(new AccentPresetOption("SON Teal", "#35D6C4", "Signature balanced teal"));
+                AvailableAccents.Add(new AccentPresetOption("Electric Blue", "#2867E8", "Crisp Windows primary blue"));
+                AvailableAccents.Add(new AccentPresetOption("Violet", "#8B7CFF", "Reflective studio violet"));
             }
             _isLoadingSettings = false;
         }
@@ -150,6 +177,36 @@ namespace SON.Desktop.ViewModels
             if (_isLoadingSettings) return;
             _themeService?.SetTheme(value);
             SaveSettings();
+        }
+
+        partial void OnSelectedAccentChanged(string value)
+        {
+            if (_isLoadingSettings) return;
+            _themeService?.SetAccent(value, CustomAccentHex);
+            SaveSettings();
+        }
+
+        [RelayCommand]
+        public void SelectAccent(string? accentName)
+        {
+            if (string.IsNullOrWhiteSpace(accentName)) return;
+            SelectedAccent = accentName;
+        }
+
+        [RelayCommand]
+        public void ApplyCustomAccentHex()
+        {
+            if (!ThemeService.TryParseHexColor(CustomAccentHex, out _))
+            {
+                MaintenanceMessage = "Please enter a valid 6-digit hex color (e.g., #35D6C4).";
+                return;
+            }
+            _isLoadingSettings = true;
+            SelectedAccent = ThemeService.CustomAccentName;
+            _isLoadingSettings = false;
+            _themeService?.SetAccent(ThemeService.CustomAccentName, CustomAccentHex);
+            SaveSettings();
+            MaintenanceMessage = $"Applied custom accent color {CustomAccentHex}.";
         }
 
         partial void OnReducedMotionChanged(bool value)
@@ -257,9 +314,15 @@ namespace SON.Desktop.ViewModels
                 }
 
                 map["DefaultModel"] = SelectedModel;
-                map["Theme"] = ThemeService.NormalizeThemeName(SelectedTheme);
+                map["Theme"] = ThemeService.NormalizeThemePreference(SelectedTheme);
+                map["AccentColorName"] = SelectedAccent;
+                map["CustomAccentHex"] = CustomAccentHex;
                 map["ReducedMotion"] = ReducedMotion;
                 map["FontScale"] = ThemeService.NormalizeFontScale(SelectedFontScale);
+                map["EnterSendsChat"] = EnterSendsChat;
+                map["ShowChatTimestamps"] = ShowChatTimestamps;
+                map["NotifyOnApprovals"] = NotifyOnApprovals;
+                map["NotifyOnRoutineCompletion"] = NotifyOnRoutineCompletion;
                 map["OllamaHost"] = OllamaHost;
                 map["LaunchOnStartup"] = LaunchOnStartup;
                 map["ContinueInTray"] = ContinueRunningInTray;
@@ -282,7 +345,15 @@ namespace SON.Desktop.ViewModels
                 if (root.TryGetProperty("DefaultModel", out var mp) && mp.GetString() is string m && !string.IsNullOrWhiteSpace(m))
                     SelectedModel = m;
                 if (root.TryGetProperty("Theme", out var tp) && tp.GetString() is string ts && !string.IsNullOrWhiteSpace(ts))
-                    SelectedTheme = ThemeService.NormalizeThemeName(ts);
+                    SelectedTheme = ThemeService.NormalizeThemePreference(ts);
+                if (root.TryGetProperty("AccentColorName", out var acp) && acp.GetString() is string acs && !string.IsNullOrWhiteSpace(acs))
+                    SelectedAccent = ThemeService.NormalizeAccentName(acs);
+                if (root.TryGetProperty("CustomAccentHex", out var cxp) && cxp.GetString() is string cxs && ThemeService.TryParseHexColor(cxs, out _))
+                    CustomAccentHex = cxs;
+                if (root.TryGetProperty("EnterSendsChat", out var esc) && (esc.ValueKind == JsonValueKind.True || esc.ValueKind == JsonValueKind.False))
+                    EnterSendsChat = esc.GetBoolean();
+                if (root.TryGetProperty("ShowChatTimestamps", out var sct) && (sct.ValueKind == JsonValueKind.True || sct.ValueKind == JsonValueKind.False))
+                    ShowChatTimestamps = sct.GetBoolean();
                 if (root.TryGetProperty("ReducedMotion", out var rmp) && (rmp.ValueKind == JsonValueKind.True || rmp.ValueKind == JsonValueKind.False))
                     ReducedMotion = rmp.GetBoolean();
                 if (root.TryGetProperty("FontScale", out var fsp) && fsp.GetString() is string fss)
@@ -417,5 +488,17 @@ namespace SON.Desktop.ViewModels
 
         [RelayCommand]
         public void OpenAutomationPage() => _navigationService?.NavigateTo(NavigationPage.Automation);
+
+        [RelayCommand]
+        public void OpenIdentityPage() => _navigationService?.NavigateTo(NavigationPage.AssistantIdentity);
+
+        [RelayCommand]
+        public void OpenProvidersPage() => _navigationService?.NavigateTo(NavigationPage.Providers);
+
+        [RelayCommand]
+        public void OpenPrivacyPage() => _navigationService?.NavigateTo(NavigationPage.PrivacyPermissions);
+
+        [RelayCommand]
+        public void OpenConnectorsPage() => _navigationService?.NavigateTo(NavigationPage.Connectors);
     }
 }

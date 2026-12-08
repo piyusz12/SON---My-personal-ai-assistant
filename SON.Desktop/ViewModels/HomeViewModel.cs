@@ -42,6 +42,18 @@ namespace SON.Desktop.ViewModels
         private string greetingTitle = BuildTimeGreeting();
 
         [ObservableProperty]
+        private string greetingSubheadline = "What would you like to work on?";
+
+        [ObservableProperty]
+        private string activeAvatarId = "monogram";
+
+        [ObservableProperty]
+        private string runtimeStatusLabel = "Initializing";
+
+        [ObservableProperty]
+        private string runtimeStatusTone = "Info";
+
+        [ObservableProperty]
         private string connectionStatus = "Connecting...";
 
         [ObservableProperty]
@@ -252,13 +264,15 @@ namespace SON.Desktop.ViewModels
                 {
                     ActiveUser = profileRec.OwnerDisplayName;
                     ActiveAssistantName = profileRec.Identity.Name;
+                    ActiveAvatarId = profileRec.Identity.Avatar ?? "monogram";
                     ActiveOperatingModeLabel = profileRec.OperatingMode switch
                     {
-                        "cloud_powered" => "Cloud",
+                        "cloud_powered" => "Cloud Powered",
                         "hybrid" => "Hybrid",
                         _ => "Local Only"
                     };
-                    GreetingTitle = $"{BuildTimeGreeting()}, {ActiveUser} — {ActiveAssistantName} is ready";
+                    GreetingTitle = $"{BuildTimeGreeting()}, {ActiveUser}";
+                    GreetingSubheadline = $"{ActiveAssistantName} is ready — what would you like to work on?";
                 });
             }
 
@@ -281,6 +295,33 @@ namespace SON.Desktop.ViewModels
                     RuntimeModeText = health.Limits.EffectiveMode;
                     ResourcePressureText = health.Limits.PressureState;
                     RunningWorkflowsCount = health.ActiveWorkflows;
+
+                    bool ollamaDown = health.HealthSnapshot.Components.TryGetValue("ollama", out var ol) && !ol.Liveness;
+                    if (!IsConnected)
+                    {
+                        RuntimeStatusLabel = "Provider disconnected";
+                        RuntimeStatusTone = "Error";
+                    }
+                    else if (health.ActiveWorkflows > 0)
+                    {
+                        RuntimeStatusLabel = "Working";
+                        RuntimeStatusTone = "Info";
+                    }
+                    else if (ollamaDown && string.Equals(ActiveOperatingModeLabel, "Local Only", StringComparison.OrdinalIgnoreCase))
+                    {
+                        RuntimeStatusLabel = "Local model unavailable";
+                        RuntimeStatusTone = "Warning";
+                    }
+                    else if (string.Equals(health.OverallStatus, "error", StringComparison.OrdinalIgnoreCase))
+                    {
+                        RuntimeStatusLabel = "Error";
+                        RuntimeStatusTone = "Error";
+                    }
+                    else
+                    {
+                        RuntimeStatusLabel = "Ready";
+                        RuntimeStatusTone = "Success";
+                    }
                 }
 
                 if (autoStatus != null)
@@ -378,7 +419,29 @@ namespace SON.Desktop.ViewModels
         private void NavigateToChat() => _navigationService.NavigateTo(NavigationPage.Chat);
 
         [RelayCommand]
+        private void StartNewChat()
+        {
+            _navigationService.NavigateTo(NavigationPage.Chat);
+            if (_navigationService.CurrentViewModel is ChatViewModel chatVm)
+            {
+                chatVm.NewConversationCommand.Execute(null);
+            }
+        }
+
+        [RelayCommand]
         private void NavigateToVoice() => _navigationService.NavigateTo(NavigationPage.Voice);
+
+        [RelayCommand]
+        private void NavigateToMemory() => _navigationService.NavigateTo(NavigationPage.Memory);
+
+        [RelayCommand]
+        private void NavigateToBrowser() => _navigationService.NavigateTo(NavigationPage.BrowserSessions);
+
+        [RelayCommand]
+        private void NavigateToIdentity() => _navigationService.NavigateTo(NavigationPage.AssistantIdentity);
+
+        [RelayCommand]
+        private void NavigateToProviders() => _navigationService.NavigateTo(NavigationPage.Providers);
 
         [RelayCommand]
         private void NavigateToWorkflows() => _navigationService.NavigateTo(NavigationPage.Workflows);

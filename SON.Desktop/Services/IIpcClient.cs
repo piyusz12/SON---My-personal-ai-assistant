@@ -116,9 +116,12 @@ namespace SON.Desktop.Services
         Task<PythonWorkerInspectDto?> InspectPythonWorkerAsync(string workerId, CancellationToken cancellationToken = default);
         Task<PythonEnvironmentCheckDto?> CheckPythonEnvironmentAsync(string? workerId = null, CancellationToken cancellationToken = default);
         Task<(string? SdkDocPath, string? ReadmePath)> GetPythonDocsAsync(CancellationToken cancellationToken = default);
+        Task<(bool Success, string Output, double DurationMs)> InvokePythonWorkerAsync(string workerId, string operation, object args, CancellationToken cancellationToken = default);
 
         // SON V5.0 Personalized Provider-Agnostic AI Agent Platform Operations
         Task<ChatResult?> SendChatV5Async(string prompt, string? conversationId = null, string? agentMode = null, string? operatingMode = null, string? providerId = null, bool cloudConfirmed = false, CancellationToken cancellationToken = default);
+        Task<ChatResult?> SendChatV5StreamAsync(string prompt, string? conversationId, string? agentMode, string? operatingMode, string? providerId, bool cloudConfirmed, Action<ChatStreamWireEventDto> onEvent, CancellationToken cancellationToken = default);
+        Task<bool> CancelChatStreamAsync(string streamId, CancellationToken cancellationToken = default);
         Task<ProfileListResultDto?> ListProfilesAsync(CancellationToken cancellationToken = default);
         Task<ProfileRecordDto?> GetActiveProfileAsync(CancellationToken cancellationToken = default);
         Task<ProfileRecordDto?> CreateProfileAsync(string assistantName, string ownerDisplayName, string preset, string operatingMode, CancellationToken cancellationToken = default);
@@ -141,6 +144,8 @@ namespace SON.Desktop.Services
         Task<List<ConnectorSummaryDto>> ListConnectorsAsync(CancellationToken cancellationToken = default);
         Task<ConnectorSummaryDto?> ConfigureConnectorAsync(ConnectorSummaryDto cfg, CancellationToken cancellationToken = default);
         Task<OAuthPkceBeginDto?> BeginConnectorOAuthAsync(string connectorId, string? clientId, string redirectUri, CancellationToken cancellationToken = default);
+        Task<OAuthPkceBeginDto?> BeginConnectorLoopbackOAuthAsync(string connectorId, string? clientId, int timeoutSecs = 180, CancellationToken cancellationToken = default);
+        Task<(OAuthLoopbackStatusDto? Loopback, ConnectorSummaryDto? Connector)> GetConnectorOAuthStatusAsync(string connectorId, string sessionId, CancellationToken cancellationToken = default);
         Task<ConnectorSummaryDto?> CompleteConnectorOAuthAsync(string connectorId, string? clientId, string code, string state, CancellationToken cancellationToken = default);
         Task<ConnectorSummaryDto?> SetConnectorTokenAsync(string connectorId, string token, string? accountLabel = null, CancellationToken cancellationToken = default);
         Task<(bool Connected, string Message)> TestConnectorAsync(string connectorId, CancellationToken cancellationToken = default);

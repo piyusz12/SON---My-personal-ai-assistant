@@ -30,7 +30,8 @@ namespace SON.Desktop.ViewModels
         private readonly IIpcClient _ipcClient;
         private readonly IBackendProcessManager? _backendProcessManager;
         private readonly IConfirmationService? _confirmationService;
-        private readonly string _historyPath;
+        private string _historyPath;
+        private string _activeProfileId = "prof_default";
         private CancellationTokenSource? _sendCts;
 
         [ObservableProperty]
@@ -59,6 +60,12 @@ namespace SON.Desktop.ViewModels
 
         [ObservableProperty]
         private string activeOperatingModeLabel = "Local";
+
+        [ObservableProperty]
+        private string activeAvatarId = "monogram";
+
+        [ObservableProperty]
+        private bool isConversationSidebarOpen = true;
 
         public ObservableCollection<string> AgentModes { get; } = new()
         {
@@ -118,6 +125,26 @@ namespace SON.Desktop.ViewModels
             {
                 SelectedModel = _ipcClient.ActiveModel;
             }
+        }
+
+        /// <summary>Switches local chat conversation persistence strictly to the active profile directory.</summary>
+        public void SwitchProfileScope(string profileId, string? assistantName = null, string? profilesBaseDir = null)
+        {
+            if (string.IsNullOrWhiteSpace(profileId)) return;
+            if (profileId.Contains("..") || profileId.Contains('/') || profileId.Contains('\\')) return;
+            SaveConversations();
+            _activeProfileId = profileId.Trim();
+            string baseDir = profilesBaseDir ?? Path.Combine(SonPaths.DataRoot, "profiles");
+            _historyPath = Path.Combine(baseDir, _activeProfileId, "conversations.json");
+            if (!string.IsNullOrWhiteSpace(assistantName))
+            {
+                ActiveAssistantName = assistantName.Trim();
+            }
+            UiThread.Run(() =>
+            {
+                LoadConversations();
+                RefreshStarterDeckVisibility();
+            });
         }
 
         private void RefreshStarterDeckVisibility()
@@ -430,17 +457,58 @@ namespace SON.Desktop.ViewModels
                 }
 
                 string convId = ActiveConversation.ConversationId;
-                var result = await _ipcClient.SendChatV5Async(
-                    prompt, convId, SelectedAgentMode, null, null, cloudConfirmed: false, _sendCts.Token);
+                var streamedText = new System.Text.StringBuilder();
+                var result = await _ipcClient.SendChatV5StreamAsync(
+                    prompt,
+                    convId,
+                    SelectedAgentMode,
+                    null,
+                    null,
+                    cloudConfirmed: false,
+                    ev =>
+                    {
+                        UiThread.Run(() =>
+                        {
+                            switch (ev.Kind)
+                            {
+                                case "phase":
+                                    if (!string.IsNullOrWhiteSpace(ev.Label))
+                                    {
+                                        assistantMsg.ActivityPhase = ev.Label;
+                                        AssistantActivityText = ev.Label;
+                                    }
+                                    break;
+                                case "tool_call_start":
+                                    if (!string.IsNullOrWhiteSpace(ev.Name))
+                                    {
+                                        assistantMsg.ActivityPhase = $"Running `{ev.Name}`...";
+                                        AssistantActivityText = $"Executing tool {ev.Name}...";
+                                    }
+                                    break;
+                                case "text_delta":
+                                    if (!string.IsNullOrEmpty(ev.Text))
+                                    {
+                                        assistantMsg.IsLoading = false;
+                                        assistantMsg.ActivityPhase = "Streaming...";
+                                        AssistantActivityText = "Streaming response...";
+                                        streamedText.Append(ev.Text);
+                                        assistantMsg.Text = streamedText.ToString();
+                                    }
+                                    break;
+                            }
+                        });
+                    },
+                    _sendCts.Token);
 
                 assistantMsg.IsLoading = false;
                 if (result != null)
                 {
                     assistantMsg.DurationMs = result.DurationMs;
                     ApplyExecutionMetadata(assistantMsg, result, prompt);
-                    assistantMsg.Text = !string.IsNullOrEmpty(result.Response)
+                    string finalText = !string.IsNullOrEmpty(result.Response)
                         ? result.Response
-                        : (result.Error ?? "Turn completed with no output.");
+                        : (streamedText.Length > 0 ? streamedText.ToString() : (result.Error ?? "Turn completed with no output."));
+                    assistantMsg.Text = finalText;
 
                     if (result.ToolResults != null && result.ToolResults.Count > 0)
                     {
@@ -633,6 +701,28 @@ namespace SON.Desktop.ViewModels
                         msg.CloudConfirmationProviderId = tpid.GetString();
                 }
             }
+        }
+
+        [RelayCommand]
+        private void ToggleConversationSidebar() => IsConversationSidebarOpen = !IsConversationSidebarOpen;
+
+        [RelayCommand]
+        private async Task RetryMessageAsync(ChatMessage? failedMsg)
+        {
+            if (IsSending || failedMsg == null) return;
+            int idx = Messages.IndexOf(failedMsg);
+            string? prompt = null;
+            for (int i = idx - 1; i >= 0; i--)
+            {
+                if (Messages[i].IsUser && !string.IsNullOrWhiteSpace(Messages[i].Text))
+                {
+                    prompt = Messages[i].Text;
+                    break;
+                }
+            }
+            if (string.IsNullOrWhiteSpace(prompt)) return;
+            InputText = prompt;
+            await SendMessageAsync();
         }
     }
 }

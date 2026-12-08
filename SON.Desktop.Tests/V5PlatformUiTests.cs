@@ -180,5 +180,104 @@ namespace SON.Desktop.Tests
             await privVm.SavePrivacySettingsAsync();
             Assert.Equal("hybrid", mockIpc.MockActiveProfile.OperatingMode);
         }
+
+        [Fact]
+        public async Task Test39_ChatViewModel_StreamsIncrementalDeltasAndCancelsOverIpc()
+        {
+            var mockIpc = new MockIpcClient();
+            string hist = Path.Combine(_tempRoot, "conv_stream.json");
+            var chatVm = new ChatViewModel(mockIpc, historyPath: hist);
+
+            var observed = new List<string>();
+            chatVm.NewConversation();
+            chatVm.Messages.CollectionChanged += (_, e) =>
+            {
+                if (e.NewItems != null)
+                {
+                    foreach (ChatMessage m in e.NewItems)
+                    {
+                        if (m.IsAssistant)
+                        {
+                            m.PropertyChanged += (_, pe) =>
+                            {
+                                if (pe.PropertyName == nameof(ChatMessage.Text) && !string.IsNullOrEmpty(m.Text))
+                                    observed.Add(m.Text);
+                            };
+                        }
+                    }
+                }
+            };
+            await chatVm.UseStarterPromptAsync("Stream test");
+            Assert.True(observed.Count >= 2, $"Expected incremental text updates, got {observed.Count}");
+
+            // Slow stream -> StopGenerationCommand cancels cleanly via CancelChatStreamAsync
+            mockIpc.SimulateSlowStream = true;
+            chatVm.InputText = "Slow streaming prompt";
+            var sendTask = chatVm.SendMessageCommand.ExecuteAsync(null);
+            await Task.Delay(60);
+            Assert.True(chatVm.IsSending);
+            chatVm.StopGenerationCommand.Execute(null);
+            await sendTask;
+
+            Assert.False(chatVm.IsSending);
+            Assert.Single(mockIpc.CancelledStreamIds);
+            var cancelledMsg = chatVm.Messages.Last(m => m.IsAssistant);
+            Assert.Equal("Cancelled", cancelledMsg.ActivityPhase);
+        }
+
+        [Fact]
+        public async Task Test40_ConnectorsViewModel_CompletesLoopbackOAuthAndDisconnects()
+        {
+            var mockIpc = new MockIpcClient();
+            var vm = new ConnectorsViewModel(mockIpc);
+            await vm.RefreshConnectorsAsync();
+            vm.SelectedConnector = vm.Connectors.First(c => c.ConnectorId == "google_calendar");
+            vm.ClientIdInput = "desktop-gcal-id";
+
+            await vm.StartOAuthPkceCommand.ExecuteAsync(null);
+            Assert.True(vm.SelectedConnector.Connected);
+            Assert.Equal("loopback@example.com", vm.SelectedConnector.AccountLabel);
+            Assert.False(vm.IsAwaitingOAuthCallback);
+
+            await vm.DisconnectCommand.ExecuteAsync(null);
+            Assert.False(vm.SelectedConnector.Connected);
+        }
+
+        [Fact]
+        public async Task Test41_FilesViewModel_InvokesPythonDocumentWorker()
+        {
+            var mockIpc = new MockIpcClient();
+            string sampleFile = Path.Combine(_tempRoot, "spec.md");
+            File.WriteAllText(sampleFile, "# Architecture\nSON executes sandboxed Python workers cleanly.");
+
+            var vm = new FilesViewModel(mockIpc);
+            vm.LoadDirectory(_tempRoot);
+            vm.SelectedFile = vm.Files.First(f => f.Name == "spec.md");
+
+            await vm.ExtractWithDocumentWorkerCommand.ExecuteAsync(null);
+            Assert.Single(mockIpc.InvokedPythonCalls);
+            Assert.Equal(("document_worker", "extract_structured_summary"), mockIpc.InvokedPythonCalls[0]);
+            Assert.Contains("mock_sha256", vm.AiSummary);
+        }
+
+        [Fact]
+        public void Test42_ChatViewModel_IsolatesConversationsPerProfile()
+        {
+            var mockIpc = new MockIpcClient();
+            string chatVmDir = Path.Combine(_tempRoot, "profiles_test");
+            string defaultFile = Path.Combine(chatVmDir, "prof_default", "conversations.json");
+            var chatVm = new ChatViewModel(mockIpc, historyPath: defaultFile);
+
+            chatVm.ActiveConversation!.Title = "Friday Private Thread";
+            chatVm.Messages.Add(new ChatMessage { Sender = "You", IsUser = true, Text = "Friday Secret Note" });
+            chatVm.NewConversationCommand.Execute(null);
+
+            chatVm.SwitchProfileScope("prof_nova", "Nova", chatVmDir);
+            Assert.Equal("Nova", chatVm.ActiveAssistantName);
+            Assert.DoesNotContain(chatVm.Conversations, c => c.Title == "Friday Private Thread");
+
+            chatVm.SwitchProfileScope("prof_default", "Friday", chatVmDir);
+            Assert.Contains(chatVm.Conversations, c => c.Title == "Friday Private Thread");
+        }
     }
 }

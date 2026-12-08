@@ -411,6 +411,7 @@ namespace SON.Desktop.Views
                 switch (e.Key)
                 {
                     case Key.M: ShowMiniCompanion(); e.Handled = true; return;
+                    case Key.N: vm.StartNewConversation(); e.Handled = true; return;
                     case Key.K: vm.ToggleCommandPalette(); e.Handled = true; return;
                     case Key.B: vm.ToggleSidebar(); e.Handled = true; return;
                     case Key.J: vm.ToggleContextPanel(); e.Handled = true; return;
@@ -447,6 +448,11 @@ namespace SON.Desktop.Views
                 else if (vm.IsNotificationDrawerOpen)
                 {
                     vm.ToggleNotificationDrawer();
+                    e.Handled = true;
+                }
+                else if (vm.IsHelpAboutOpen)
+                {
+                    vm.IsHelpAboutOpen = false;
                     e.Handled = true;
                 }
                 else if (vm.IsPrivacyPopupOpen)

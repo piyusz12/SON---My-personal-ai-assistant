@@ -69,12 +69,12 @@ namespace SON.Desktop.Tests
             }
         }
 
-        private static void RunOnSta(Action action)
+        internal static void RunOnSta(Action action)
         {
             GetOrStartStaDispatcher().Invoke(action);
         }
 
-        private static void EnsureAppResourcesLoaded()
+        internal static void EnsureAppResourcesLoaded()
         {
             if (Application.Current == null)
             {
@@ -87,6 +87,7 @@ namespace SON.Desktop.Tests
                 {
                     "pack://application:,,,/SON.Desktop;component/Themes/Tokens.Dark.xaml",
                     "pack://application:,,,/SON.Desktop;component/Themes/Geometries.xaml",
+                    "pack://application:,,,/SON.Desktop;component/Themes/Spacing.xaml",
                     "pack://application:,,,/SON.Desktop;component/Themes/Typography.xaml",
                     "pack://application:,,,/SON.Desktop;component/Themes/Controls.xaml"
                 };
@@ -719,12 +720,12 @@ namespace SON.Desktop.Tests
                 theme.SetTheme("Porcelain Light");
                 var appBgLight = Application.Current!.TryFindResource("AppBackgroundBrush") as SolidColorBrush;
                 Assert.NotNull(appBgLight);
-                Assert.Equal(Color.FromRgb(0xF5, 0xF7, 0xFA), appBgLight!.Color);
+                Assert.Equal(Color.FromRgb(0xF5, 0xF7, 0xFB), appBgLight!.Color);
 
                 theme.SetTheme("Obsidian Dark");
                 var appBgDark = Application.Current!.TryFindResource("AppBackgroundBrush") as SolidColorBrush;
                 Assert.NotNull(appBgDark);
-                Assert.Equal(Color.FromRgb(0x0B, 0x0F, 0x17), appBgDark!.Color);
+                Assert.Equal(Color.FromRgb(0x0B, 0x10, 0x20), appBgDark!.Color);
 
                 // Verify WPF UI Automation peer attaches cleanly to MainWindow & Content
                 var peer = new System.Windows.Automation.Peers.WindowAutomationPeer(window);

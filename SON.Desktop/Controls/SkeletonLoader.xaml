@@ -1,0 +1,14 @@
+<UserControl x:Class="SON.Desktop.Controls.SkeletonLoader"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Border Style="{DynamicResource SectionCard}" Padding="18,16">
+        <StackPanel>
+            <Border Height="14" Width="180" HorizontalAlignment="Left" CornerRadius="4"
+                    Background="{DynamicResource ElevatedSurfaceBrush}" Margin="0,0,0,10" />
+            <Border Height="11" HorizontalAlignment="Stretch" CornerRadius="4"
+                    Background="{DynamicResource SubtleSurfaceBrush}" Margin="0,0,0,8" />
+            <Border Height="11" Width="320" HorizontalAlignment="Left" CornerRadius="4"
+                    Background="{DynamicResource SubtleSurfaceBrush}" />
+        </StackPanel>
+    </Border>
+</UserControl>
