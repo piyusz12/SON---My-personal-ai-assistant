@@ -18,7 +18,7 @@ pub use identity::{
 };
 pub use migration::{run_v46_to_v5_migration_if_needed, MigrationReport};
 pub use profile::{
-    AgentMode, OnboardingState, OperatingMode, PrivacySettings, ProfileDirectoryLayout,
-    ProfileRecord, CURRENT_PROFILE_SCHEMA_VERSION,
+    is_safe_profile_id, AgentMode, OnboardingState, OperatingMode, PrivacySettings,
+    ProfileDirectoryLayout, ProfileRecord, CURRENT_PROFILE_SCHEMA_VERSION,
 };
 pub use store::{ProfileError, ProfileExportBundle, ProfileManager, ProfileSummary};

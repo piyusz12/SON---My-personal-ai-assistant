@@ -13,10 +13,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $distDir = Join-Path $root 'dist'
-$outDir = Join-Path $distDir 'SON-V5-Release'
-$zipPath = Join-Path $distDir 'SON-V5-Portable-x64.zip'
+$outDir = Join-Path $distDir 'SON-V5.1-Release'
+$zipPath = Join-Path $distDir 'SON-V5.1-Portable-x64.zip'
 $issPath = Join-Path $root 'installer\SON_V5.iss'
 $isccExe = 'C:\Users\piyush\AppData\Local\Programs\Inno Setup 6\ISCC.exe'
+$env:SON_VERSION = '5.1.0'
 
 if (-not $SkipBuild) {
     Push-Location $root
@@ -66,13 +67,13 @@ Get-ChildItem $pyStage -Directory -Recurse | Where-Object { $_.Name -in '__pycac
 
 # Generate SBOM & Release Manifest
 $sbom = [ordered]@{
-    schema_version    = '5.0'
+    schema_version    = '5.1'
     product           = 'SON Personal AI Agent Platform'
-    version           = '5.0.0'
+    version           = '5.1.0'
     generated_utc     = (Get-Date).ToUniversalTime().ToString('o')
-    code_signing      = 'unsigned (dev release build)'
+    code_signing      = 'unsigned (dev release build - Authenticode signing not provisioned)'
     runtime_arch      = $RuntimeIdentifier
-    components        = @('son-backend.exe (Rust)', 'SON.Desktop.exe (.NET 8 WPF)', 'python/ (CPython uv runtime)', 'Inno Setup 6 per-user installer')
+    components        = @('son-backend.exe (Rust)', 'SON.Desktop.exe (.NET 8 WPF 5.1.0)', 'python/ (CPython uv runtime)', 'Inno Setup 6 per-user installer')
     user_data_root    = '%LOCALAPPDATA%\SON'
 }
 $sbom | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $outDir 'sbom_v5.json') -Encoding UTF8
@@ -82,7 +83,7 @@ if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 Compress-Archive -Path (Join-Path $outDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
 # Build Inno Setup Installer
-$setupExe = Join-Path $distDir 'SON-V5-Setup-x64.exe'
+$setupExe = Join-Path $distDir 'SON-V5.1-Setup-x64.exe'
 if (-not $SkipInstaller) {
     if (-not (Test-Path $isccExe)) { throw "ISCC.exe not found at $isccExe" }
     if (Test-Path $setupExe) { Remove-Item $setupExe -Force }
@@ -90,13 +91,13 @@ if (-not $SkipInstaller) {
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup compilation failed.' }
 }
 
-# Generate SHA-256 Checksums for V5 deliverables cleanly without touching V3
+# Generate SHA-256 Checksums for V5.1 deliverables cleanly without touching V3
 $sumTargets = @($zipPath, $setupExe, (Join-Path $outDir 'son-backend.exe'), (Join-Path $outDir 'SON.Desktop.exe')) | Where-Object { Test-Path $_ }
 $checksumLines = foreach ($t in $sumTargets) {
     $h = (Get-FileHash -LiteralPath $t -Algorithm SHA256).Hash.ToLowerInvariant()
     "$h  $([System.IO.Path]::GetFileName($t))"
 }
-$checksumPath = Join-Path $distDir 'SON-V5-SHA256SUMS.txt'
+$checksumPath = Join-Path $distDir 'SON-V5.1-SHA256SUMS.txt'
 $checksumLines | Set-Content -LiteralPath $checksumPath -Encoding UTF8
 
 Write-Host '[SON V5] Release staging complete:'

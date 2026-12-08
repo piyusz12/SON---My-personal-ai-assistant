@@ -1,9 +1,9 @@
-; SON V5.0 per-user installer. Compile with Inno Setup 6 (ISCC.exe).
-; Leaves V3 packages untouched and preserves existing %LOCALAPPDATA%\SON data for non-destructive upgrade.
+; SON V5.1 per-user installer. Compile with Inno Setup 6 (ISCC.exe).
+; Preserves existing %LOCALAPPDATA%\SON data for non-destructive V4.6 / V5.0 -> V5.1 upgrades and uninstalls cleanly without wiping user data.
 #define MyAppName "SON AI Platform"
 #define MyAppVersion GetEnv("SON_VERSION")
 #if MyAppVersion == ""
-  #define MyAppVersion "5.0.0"
+  #define MyAppVersion "5.1.0"
 #endif
 #define MyAppExeName "SON.Desktop.exe"
 
@@ -19,7 +19,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=SON-V5-Setup-x64
+OutputBaseFilename=SON-V5.1-Setup-x64
 SetupIconFile=..\SON.Desktop\Resources\son_icon.ico
 UninstallDisplayIcon={app}\SON.Desktop.exe
 Compression=lzma2/ultra64
@@ -44,9 +44,9 @@ Name: "{localappdata}\SON\logs"; Flags: uninsneveruninstall
 Name: "{localappdata}\SON\screenshots"; Flags: uninsneveruninstall
 
 [Files]
-Source: "..\dist\SON-V5-Release\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
-Source: "..\dist\SON-V5-Release\templates\config\*"; DestDir: "{localappdata}\SON\config"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
-Source: "..\dist\SON-V5-Release\templates\skills\*"; DestDir: "{localappdata}\SON\skills"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
+Source: "..\dist\SON-V5.1-Release\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "..\dist\SON-V5.1-Release\templates\config\*"; DestDir: "{localappdata}\SON\config"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
+Source: "..\dist\SON-V5.1-Release\templates\skills\*"; DestDir: "{localappdata}\SON\skills"; Flags: recursesubdirs onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"
@@ -60,7 +60,7 @@ function InitializeUninstall(): Boolean;
 begin
   if not UninstallSilent() then
   begin
-    MsgBox('SON V5 program files will be removed. Your profiles, credentials, and memory in %LOCALAPPDATA%\SON are preserved.', mbInformation, MB_OK);
+    MsgBox('SON V5.1 program files will be removed. Your profiles, credentials, memory, and conversations in %LOCALAPPDATA%\SON are preserved.', mbInformation, MB_OK);
   end;
   Result := True;
 end;

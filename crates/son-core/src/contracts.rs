@@ -94,6 +94,41 @@ pub enum OrchestrationStatus {
     Error,
 }
 
+/// Real-time incremental chat streaming event emitted over IPC (`SON V5.1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatStreamWireEvent {
+    Phase {
+        label: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    ToolCallStart {
+        name: String,
+    },
+    ToolResult {
+        tool_name: String,
+        success: bool,
+        preview: String,
+    },
+    Metadata {
+        provider_id: String,
+        model: String,
+        is_local: bool,
+        assistant_name: String,
+        operating_mode: String,
+        estimated_cost_usd: Option<f64>,
+    },
+    Error {
+        message: String,
+    },
+    Completed {
+        status: OrchestrationStatus,
+        duration_ms: f64,
+    },
+}
+
 /// Normalized outcome for a single tool invocation (matches `ToolResultItem` / `ActionResult`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ActionResult {

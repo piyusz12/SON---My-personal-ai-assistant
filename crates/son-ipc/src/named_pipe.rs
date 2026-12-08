@@ -227,4 +227,199 @@ mod tests {
         token.cancel();
         let _ = handle.await;
     }
+
+    #[tokio::test]
+    async fn streams_chat_deltas_and_cancels_over_windows_named_pipe() {
+        use axum::{body::Body, http::header, response::Response, routing::post, Json, Router};
+        use serde_json::Value;
+        use son_providers::{ProviderConfig, ProviderKind};
+
+        async fn send_pipe(
+            client: &mut tokio::net::windows::named_pipe::NamedPipeClient,
+            action: &str,
+            request_id: &str,
+            payload: Value,
+        ) -> Value {
+            let raw = serde_json::to_vec(&json!({
+                "action": action,
+                "request_id": request_id,
+                "payload": payload,
+            }))
+            .unwrap();
+            client
+                .write_all(&(raw.len() as u32).to_be_bytes())
+                .await
+                .unwrap();
+            client.write_all(&raw).await.unwrap();
+            let mut hdr = [0u8; 4];
+            client.read_exact(&mut hdr).await.unwrap();
+            let rlen = u32::from_be_bytes(hdr) as usize;
+            let mut rbuf = vec![0u8; rlen];
+            client.read_exact(&mut rbuf).await.unwrap();
+            serde_json::from_slice(&rbuf).unwrap()
+        }
+
+        async fn sse_server(Json(body): Json<Value>) -> Response {
+            let prompt = body
+                .get("messages")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.last())
+                .and_then(|m| m.get("content"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+            if prompt.contains("slow_cancel") {
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(b"data: {\"model\":\"local-stream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Alpha \"}}]}\n\n".to_vec())
+                        .await;
+                    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                });
+            } else {
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(b"data: {\"model\":\"local-stream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"First \"}}]}\n\n".to_vec())
+                        .await;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    let _ = tx
+                        .send(b"data: {\"model\":\"local-stream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Second\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec())
+                        .await;
+                });
+            }
+            let stream = futures_util::stream::unfold(rx, |mut r| async move {
+                r.recv()
+                    .await
+                    .map(|b| (Ok::<Vec<u8>, std::io::Error>(b), r))
+            });
+            Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::from_stream(stream))
+                .unwrap()
+        }
+
+        let app = Router::new().route("/v1/chat/completions", post(sse_server));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(SonConfig::load_from_root(dir.path()).unwrap());
+        let events = Arc::new(EventBus::new(32));
+        let orch = SonOrchestrator::bootstrap(cfg, events).unwrap();
+        let state = orch.v5.state_for_active(&orch.registry).unwrap();
+        state
+            .providers
+            .upsert_provider(
+                ProviderConfig {
+                    provider_id: "local_sse_test".to_string(),
+                    kind: ProviderKind::OpenAiCompatibleLocal,
+                    display_name: "Local SSE Mock".to_string(),
+                    base_url: Some(format!("http://{addr}/v1")),
+                    enabled: true,
+                    default_model: "local-stream".to_string(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        state
+            .providers
+            .set_active_provider("local_sse_test")
+            .unwrap();
+
+        let disp = Arc::new(ProtocolDispatcher::new(Arc::new(HostAgent::new(orch))));
+        let test_pipe = format!(r"\\.\pipe\son_test_stream_ipc_{}", std::process::id());
+        let token = CancellationToken::new();
+        let srv_token = token.clone();
+        let srv_pipe = test_pipe.clone();
+        let handle = tokio::spawn(async move {
+            let _ = serve_named_pipe(srv_pipe, 1024 * 1024, disp, srv_token).await;
+        });
+
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let mut client = ClientOptions::new().open(&test_pipe).unwrap();
+
+        // 1. Incremental stream over Named Pipe
+        let start_resp = send_pipe(
+            &mut client,
+            "chat_stream_start",
+            "req_stream_1",
+            json!({ "prompt": "say two chunks", "provider_id": "local_sse_test" }),
+        )
+        .await;
+        let stream_id = start_resp["payload"]["stream_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut deltas = Vec::new();
+        let mut final_text = String::new();
+        for _ in 0..30 {
+            let batch = send_pipe(
+                &mut client,
+                "chat_stream_next",
+                "req_poll_1",
+                json!({ "stream_id": stream_id, "timeout_ms": 200 }),
+            )
+            .await;
+            if let Some(arr) = batch["payload"]["events"].as_array() {
+                for ev in arr {
+                    if ev["kind"] == "text_delta" {
+                        if let Some(t) = ev["text"].as_str() {
+                            deltas.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            if batch["payload"]["done"] == json!(true) {
+                final_text = batch["payload"]["final_response"]["response"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string();
+                break;
+            }
+        }
+        assert!(
+            deltas.len() >= 2,
+            "expected incremental chunks, got {:?}",
+            deltas
+        );
+        assert_eq!(final_text, "First Second");
+
+        // 2. End-to-end cancellation over Named Pipe
+        let cancel_start = std::time::Instant::now();
+        let s2 = send_pipe(
+            &mut client,
+            "chat_stream_start",
+            "req_stream_cancel",
+            json!({ "prompt": "slow_cancel", "provider_id": "local_sse_test" }),
+        )
+        .await;
+        let sid2 = s2["payload"]["stream_id"].as_str().unwrap().to_string();
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let c_resp = send_pipe(
+            &mut client,
+            "chat_stream_cancel",
+            "req_cancel_1",
+            json!({ "stream_id": sid2 }),
+        )
+        .await;
+        assert_eq!(c_resp["payload"]["cancelled"], json!(true));
+        let final_batch = send_pipe(
+            &mut client,
+            "chat_stream_next",
+            "req_poll_cancel",
+            json!({ "stream_id": sid2, "timeout_ms": 500 }),
+        )
+        .await;
+        assert_eq!(final_batch["payload"]["done"], json!(true));
+        assert_eq!(
+            final_batch["payload"]["final_response"]["status"],
+            json!("cancelled")
+        );
+        assert!(cancel_start.elapsed() < std::time::Duration::from_secs(2));
+
+        token.cancel();
+        let _ = handle.await;
+    }
 }

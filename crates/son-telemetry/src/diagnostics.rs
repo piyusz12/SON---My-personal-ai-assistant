@@ -226,6 +226,165 @@ pub fn scrub_sensitive_text(raw: &str) -> String {
     out
 }
 
+/// Untruncated, newline- & whitespace-preserving secret redactor for cloud-bound AI context (`SON V5.1`).
+pub fn scrub_context_untruncated(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("-----begin rsa private key-----")
+        || lower.contains("-----begin private key-----")
+        || lower.contains("-----begin openssh private key-----")
+    {
+        return "[REDACTED_PRIVATE_KEY]".to_string();
+    }
+
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        let has_nl = line.ends_with('\n');
+        let line_body = if has_nl {
+            &line[..line.len() - 1]
+        } else {
+            line
+        };
+        let has_cr = line_body.ends_with('\r');
+        let clean_line = if has_cr {
+            &line_body[..line_body.len() - 1]
+        } else {
+            line_body
+        };
+
+        out.push_str(&scrub_single_line_preserve_spaces(clean_line));
+        if has_cr {
+            out.push('\r');
+        }
+        if has_nl {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn scrub_single_line_preserve_spaces(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut prev_bearer = false;
+
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            out.push_str(&line[start..i]);
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let tok = &line[start..i];
+        if prev_bearer {
+            out.push_str("[REDACTED]");
+            prev_bearer = false;
+            continue;
+        }
+        if tok.eq_ignore_ascii_case("Bearer") {
+            out.push_str(tok);
+            prev_bearer = true;
+            continue;
+        }
+        out.push_str(&redact_token_preserve_delimiters(tok));
+    }
+    out
+}
+
+fn redact_token_preserve_delimiters(tok: &str) -> String {
+    let trimmed = tok.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '(' | '}'));
+    let prefix_len = tok.find(trimmed).unwrap_or(0);
+    let prefix = &tok[..prefix_len];
+    let suffix = &tok[prefix_len + trimmed.len()..];
+    let t_low = trimmed.to_ascii_lowercase();
+
+    let replaced = if (t_low.starts_with("sk-") && trimmed.len() >= 16)
+        || (t_low.starts_with("aiza") && trimmed.len() >= 20)
+    {
+        "[REDACTED_API_KEY]".to_string()
+    } else if t_low.starts_with("ghp_") && trimmed.len() >= 16 {
+        "[REDACTED_TOKEN]".to_string()
+    } else if t_low.starts_with("e2b_") && trimmed.len() >= 12 {
+        "[REDACTED_E2B_KEY]".to_string()
+    } else if let Some(eq_pos) = trimmed.find('=') {
+        let key = &trimmed[..eq_pos];
+        let kl = key
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
+            .to_ascii_lowercase();
+        if matches!(
+            kl.as_str(),
+            "api_key"
+                | "apikey"
+                | "token"
+                | "auth_token"
+                | "son_ipc_token"
+                | "password"
+                | "secret"
+                | "hmac"
+                | "approval_token"
+                | "cookie"
+                | "authorization"
+                | "private_key"
+        ) {
+            format!("{key}=[REDACTED]")
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    format!("{prefix}{replaced}{suffix}")
+}
+
+/// Recursively scrubs sensitive JSON field values without mutating object keys or tool call structure.
+pub fn scrub_json_value(val: &serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) => serde_json::Value::String(scrub_context_untruncated(s)),
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(scrub_json_value).collect())
+        }
+        serde_json::Value::Object(map) => {
+            let mut clean = serde_json::Map::new();
+            for (k, v) in map {
+                let kl = k.to_ascii_lowercase();
+                if matches!(
+                    kl.as_str(),
+                    "api_key"
+                        | "apikey"
+                        | "token"
+                        | "access_token"
+                        | "refresh_token"
+                        | "auth_token"
+                        | "password"
+                        | "secret"
+                        | "client_secret"
+                        | "authorization"
+                        | "private_key"
+                ) {
+                    clean.insert(
+                        k.clone(),
+                        serde_json::Value::String("[REDACTED]".to_string()),
+                    );
+                } else {
+                    clean.insert(k.clone(), scrub_json_value(v));
+                }
+            }
+            serde_json::Value::Object(clean)
+        }
+        other => other.clone(),
+    }
+}
+
 #[derive(Debug, Default)]
 struct BufferState {
     records: VecDeque<DiagnosticRecord>,

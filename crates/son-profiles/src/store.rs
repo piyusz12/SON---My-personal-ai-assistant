@@ -3,7 +3,8 @@
 use crate::identity::{AssistantIdentity, PersonalityPreset, PersonalityProfile};
 use crate::migration::{run_v46_to_v5_migration_if_needed, MigrationReport};
 use crate::profile::{
-    AgentMode, OperatingMode, PrivacySettings, ProfileDirectoryLayout, ProfileRecord,
+    is_safe_profile_id, AgentMode, OperatingMode, PrivacySettings, ProfileDirectoryLayout,
+    ProfileRecord,
 };
 use chrono::Utc;
 use parking_lot::RwLock;
@@ -116,12 +117,25 @@ impl ProfileManager {
                     continue;
                 }
                 let p_json = path.join("profile.json");
-                if p_json.is_file() {
-                    if let Ok(raw) = fs::read_to_string(&p_json) {
-                        if let Ok(rec) = serde_json::from_str::<ProfileRecord>(&raw) {
-                            profiles.insert(rec.profile_id.clone(), rec);
-                        }
+                let p_bak = path.join("profile.json.bak");
+                let loaded = if p_json.is_file() {
+                    fs::read_to_string(&p_json)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<ProfileRecord>(&raw).ok())
+                } else {
+                    None
+                }
+                .or_else(|| {
+                    if p_bak.is_file() {
+                        fs::read_to_string(&p_bak)
+                            .ok()
+                            .and_then(|raw| serde_json::from_str::<ProfileRecord>(&raw).ok())
+                    } else {
+                        None
                     }
+                });
+                if let Some(rec) = loaded {
+                    profiles.insert(rec.profile_id.clone(), rec);
                 }
             }
         }
@@ -180,6 +194,11 @@ impl ProfileManager {
     }
 
     pub fn get_profile(&self, profile_id: &str) -> Result<ProfileRecord, ProfileError> {
+        if !is_safe_profile_id(profile_id) {
+            return Err(ProfileError::InvalidInput(format!(
+                "Invalid profile identifier '{profile_id}'."
+            )));
+        }
         self.profiles
             .read()
             .get(profile_id)
@@ -188,6 +207,11 @@ impl ProfileManager {
     }
 
     pub fn layout_for(&self, profile_id: &str) -> Result<ProfileDirectoryLayout, ProfileError> {
+        if !is_safe_profile_id(profile_id) {
+            return Err(ProfileError::InvalidInput(format!(
+                "Invalid profile identifier '{profile_id}'."
+            )));
+        }
         if !self.profiles.read().contains_key(profile_id) {
             return Err(ProfileError::NotFound(profile_id.to_string()));
         }
@@ -383,6 +407,14 @@ impl ProfileManager {
         if !confirmed {
             return Err(ProfileError::ConfirmationRequired(profile_id.to_string()));
         }
+        if dest_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(ProfileError::InvalidInput(
+                "Export destination cannot contain parent directory traversal ('..').".to_string(),
+            ));
+        }
         let rec = self.get_profile(profile_id)?;
         let layout = self.layout_for(profile_id)?;
         let providers_path = if layout
@@ -462,7 +494,22 @@ impl ProfileManager {
         let vault = DpapiSecretVault::open(&layout.credentials_vault, profile_id);
         let _ = vault.purge();
         if layout.root.is_dir() {
-            fs::remove_dir_all(&layout.root)?;
+            let mut last_err = None;
+            for delay_ms in [0u64, 15, 40, 80] {
+                if delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                }
+                match fs::remove_dir_all(&layout.root) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if let Some(err) = last_err {
+                return Err(err.into());
+            }
         }
 
         let mut map = self.profiles.write();
@@ -489,6 +536,10 @@ impl ProfileManager {
     fn persist_profile(&self, rec: &ProfileRecord) -> Result<(), ProfileError> {
         let layout = ProfileDirectoryLayout::for_profile(&self.root_dir, &rec.profile_id);
         layout.ensure_all()?;
+        if layout.profile_json.is_file() {
+            let bak = layout.root.join("profile.json.bak");
+            let _ = fs::copy(&layout.profile_json, bak);
+        }
         let tmp = layout.profile_json.with_extension("json.tmp");
         fs::write(&tmp, serde_json::to_string_pretty(rec).unwrap_or_default())?;
         fs::rename(&tmp, &layout.profile_json)?;

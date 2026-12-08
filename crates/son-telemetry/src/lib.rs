@@ -16,8 +16,9 @@
 
 pub mod diagnostics;
 pub use diagnostics::{
-    scrub_sensitive_text, DiagnosticBuffer, DiagnosticCategory, DiagnosticRecord,
-    DiagnosticSeverity, DiagnosticsSnapshot, OperationErrorClass,
+    scrub_context_untruncated, scrub_json_value, scrub_sensitive_text, DiagnosticBuffer,
+    DiagnosticCategory, DiagnosticRecord, DiagnosticSeverity, DiagnosticsSnapshot,
+    OperationErrorClass,
 };
 
 use parking_lot::Mutex;

@@ -20,11 +20,13 @@
 //! - `health_probe_cache` uses an async `tokio::sync::Mutex` so concurrent health polls
 //!   coalesce within `HEALTH_PROBE_CACHE_TTL` (1.5s).
 
-use crate::contracts::{ActionResult, InterfaceRequest, InterfaceResponse, OrchestrationStatus};
+use crate::contracts::{
+    ActionResult, ChatStreamWireEvent, InterfaceRequest, InterfaceResponse, OrchestrationStatus,
+};
 use crate::intent_router::{IntentRouter, IntentType};
 use crate::planner::ThinkingTracker;
 use crate::v5_platform::{filter_tools_for_agent_mode, ProfileRuntimeState, V5PlatformController};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
 use son_automation::{
     AutomationEngine, AutomationEngineConfig, DesktopAutomationStore, RoutineManager,
@@ -41,7 +43,8 @@ use son_memory::MemoryManager;
 use son_models::{GpuManager, ModelResourceManager, OllamaClient};
 use son_profiles::{AgentMode, OperatingMode, PromptBuilder};
 use son_providers::{
-    ProviderConfig, ProviderError, ProviderKind, TaskRole, UnifiedChatMessage, UnifiedChatRequest,
+    ProviderConfig, ProviderError, ProviderKind, StreamEvent, TaskRole, UnifiedChatMessage,
+    UnifiedChatRequest,
 };
 use son_python_runtime::PythonRuntimeManager;
 use son_runtime::{
@@ -71,14 +74,76 @@ use son_windows::{
     WindowsComputerUse,
 };
 use son_workflow::{WorkflowEngine, WorkflowEngineConfig};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 const HEALTH_PROBE_CACHE_TTL: Duration = Duration::from_millis(1500);
+const STREAM_SESSION_TTL: Duration = Duration::from_secs(120);
 
 const V5_PLATFORM_POLICY: &str = "PLATFORM POLICY: Act as an intelligent, reliable local-first Windows desktop AI assistant. Respect workspace bounds, explicit approval gates, user privacy controls, and connected provider limits. Never invent file paths, command outputs, provider capabilities, usage numbers, or external state not directly observed.";
+
+#[derive(Debug)]
+struct StreamQueueBuffer {
+    events: VecDeque<ChatStreamWireEvent>,
+    finished: bool,
+    terminal: Option<InterfaceResponse>,
+    updated_at: Instant,
+}
+
+/// Active async chat streaming queue & cancellation state registered per `stream_id`.
+#[derive(Debug)]
+pub struct StreamSessionState {
+    pub stream_id: String,
+    pub cancel: CancellationToken,
+    buffer: Mutex<StreamQueueBuffer>,
+    notify: Notify,
+}
+
+impl StreamSessionState {
+    fn new(stream_id: impl Into<String>, cancel: CancellationToken) -> Self {
+        Self {
+            stream_id: stream_id.into(),
+            cancel,
+            buffer: Mutex::new(StreamQueueBuffer {
+                events: VecDeque::new(),
+                finished: false,
+                terminal: None,
+                updated_at: Instant::now(),
+            }),
+            notify: Notify::new(),
+        }
+    }
+
+    pub fn push(&self, event: ChatStreamWireEvent) {
+        let mut g = self.buffer.lock();
+        g.events.push_back(event);
+        g.updated_at = Instant::now();
+        drop(g);
+        self.notify.notify_waiters();
+    }
+
+    pub fn finish(&self, response: InterfaceResponse) {
+        let dur = response
+            .execution_metadata
+            .get("duration_ms")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let status = response.status;
+        let mut g = self.buffer.lock();
+        g.events.push_back(ChatStreamWireEvent::Completed {
+            status,
+            duration_ms: dur,
+        });
+        g.finished = true;
+        g.terminal = Some(response);
+        g.updated_at = Instant::now();
+        drop(g);
+        self.notify.notify_waiters();
+    }
+}
 
 /// Central orchestration runtime owning security, execution tiers, memory, MCP, models, voice, vision, and automations.
 pub struct SonOrchestrator {
@@ -119,6 +184,8 @@ pub struct SonOrchestrator {
     pub v5: Arc<V5PlatformController>,
     active_model_override: RwLock<Option<String>>,
     health_probe_cache: tokio::sync::Mutex<Option<Instant>>,
+    active_cancels: Mutex<HashMap<String, CancellationToken>>,
+    stream_sessions: Mutex<HashMap<String, Arc<StreamSessionState>>>,
 }
 
 impl std::fmt::Debug for SonOrchestrator {
@@ -184,6 +251,7 @@ impl SonOrchestrator {
 
         let v5 = Arc::new(V5PlatformController::open(&config.paths)?);
         let active_v5_state = v5.state_for_active(&registry)?;
+        active_v5_state.connectors.allow_tools_in_policy(&policy);
         // Align seeded default Ollama config with runtime son.toml host/model if uncustomized.
         if let Some(mut ollama_cfg) = active_v5_state
             .providers
@@ -361,6 +429,8 @@ impl SonOrchestrator {
             v5,
             active_model_override: RwLock::new(None),
             health_probe_cache: tokio::sync::Mutex::new(None),
+            active_cancels: Mutex::new(HashMap::new()),
+            stream_sessions: Mutex::new(HashMap::new()),
         });
         // Register built-in Tier 1-4 tools, V4.1 browser/computer-use tools, and V4.7 Python worker tools.
         orch.register_native_tools();
@@ -2547,12 +2617,115 @@ impl SonOrchestrator {
     }
 
     /// Execute one validated user/system request via fast-path tool routing or the provider-agnostic V5 ReAct loop.
+    /// Registers an in-flight stream session & cancellation token.
+    pub fn register_stream_session(
+        &self,
+        stream_id: &str,
+    ) -> (Arc<StreamSessionState>, CancellationToken) {
+        let cancel = CancellationToken::new();
+        let session = Arc::new(StreamSessionState::new(stream_id, cancel.clone()));
+        let now = Instant::now();
+        {
+            let mut map = self.stream_sessions.lock();
+            map.retain(|_, s| {
+                let g = s.buffer.lock();
+                !g.finished || now.duration_since(g.updated_at) < STREAM_SESSION_TTL
+            });
+            map.insert(stream_id.to_string(), Arc::clone(&session));
+        }
+        self.active_cancels
+            .lock()
+            .insert(stream_id.to_string(), cancel.clone());
+        (session, cancel)
+    }
+
+    /// Triggers cooperative & HTTP cancellation for an active `request_id` / `stream_id`.
+    pub fn cancel_request(&self, id: &str) -> bool {
+        let mut triggered = false;
+        if let Some(tok) = self.active_cancels.lock().get(id).cloned() {
+            tok.cancel();
+            triggered = true;
+        }
+        if let Some(sess) = self.stream_sessions.lock().get(id).cloned() {
+            sess.cancel.cancel();
+            triggered = true;
+        }
+        triggered
+    }
+
+    /// Waits up to `timeout_ms` for new stream events (or returns immediately if queued/done).
+    pub async fn poll_stream_events(
+        &self,
+        stream_id: &str,
+        timeout_ms: u64,
+    ) -> Result<(bool, Vec<ChatStreamWireEvent>, Option<InterfaceResponse>), String> {
+        let session = self
+            .stream_sessions
+            .lock()
+            .get(stream_id)
+            .cloned()
+            .ok_or_else(|| format!("Unknown or expired stream_id '{stream_id}'"))?;
+
+        let drain = || {
+            let mut g = session.buffer.lock();
+            let evs: Vec<ChatStreamWireEvent> = g.events.drain(..).collect();
+            let done = g.finished;
+            let term = if done { g.terminal.take() } else { None };
+            (done, evs, term)
+        };
+
+        let (done, evs, term) = drain();
+        if done || !evs.is_empty() {
+            if done {
+                self.stream_sessions.lock().remove(stream_id);
+                self.active_cancels.lock().remove(stream_id);
+            }
+            return Ok((done, evs, term));
+        }
+
+        let _ = tokio::time::timeout(
+            Duration::from_millis(timeout_ms.clamp(15, 2000)),
+            session.notify.notified(),
+        )
+        .await;
+
+        let (done, evs, term) = drain();
+        if done {
+            self.stream_sessions.lock().remove(stream_id);
+            self.active_cancels.lock().remove(stream_id);
+        }
+        Ok((done, evs, term))
+    }
+
     pub async fn process_request(
         &self,
         req: &InterfaceRequest,
         sec_ctx: SecurityContext,
     ) -> InterfaceResponse {
+        let cancel = CancellationToken::new();
+        self.active_cancels
+            .lock()
+            .insert(req.request_id.clone(), cancel.clone());
+        let resp = self
+            .process_request_with_stream(req, sec_ctx, None, cancel)
+            .await;
+        self.active_cancels.lock().remove(&req.request_id);
+        resp
+    }
+
+    pub async fn process_request_with_stream(
+        &self,
+        req: &InterfaceRequest,
+        sec_ctx: SecurityContext,
+        stream: Option<Arc<StreamSessionState>>,
+        cancel: CancellationToken,
+    ) -> InterfaceResponse {
         let start = Instant::now();
+        if let Some(s) = &stream {
+            s.push(ChatStreamWireEvent::Phase {
+                label: "Evaluating intent & profile context...".to_string(),
+            });
+        }
         let profile_rec = self.v5.profiles.active_profile();
         let profile_state = match self
             .v5
@@ -2859,9 +3032,25 @@ impl SonOrchestrator {
         let mut tool_results = Vec::new();
         let mut pending_approval = None;
         let max_turns = self.config.models.max_tool_turns.clamp(1, 6);
-        let cancel = CancellationToken::new();
 
         for _turn in 0..max_turns {
+            if cancel.is_cancelled() {
+                let mut m = base_meta.clone();
+                m.insert(
+                    "duration_ms".to_string(),
+                    json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                );
+                m.insert("execution_path".to_string(), json!("cancelled"));
+                return InterfaceResponse {
+                    request_id: req.request_id.clone(),
+                    status: OrchestrationStatus::Cancelled,
+                    response_text: "Generation cancelled by operator.".to_string(),
+                    tool_results,
+                    pending_approval,
+                    error: Some("Cancelled".to_string()),
+                    execution_metadata: m,
+                };
+            }
             let chat_req = UnifiedChatRequest {
                 task_role,
                 model: requested_model.clone(),
@@ -2876,11 +3065,49 @@ impl SonOrchestrator {
                 cloud_confirmed,
             };
 
-            let resp = match profile_state
-                .providers
-                .execute(&chat_req, op_mode, &privacy, explicit_provider, &cancel)
-                .await
-            {
+            let provider_res = if let Some(sess) = &stream {
+                sess.push(ChatStreamWireEvent::Phase {
+                    label: "Streaming response...".to_string(),
+                });
+                let (ev_tx, mut ev_rx) = mpsc::channel::<StreamEvent>(128);
+                let sess_fwd = Arc::clone(sess);
+                let fwd = tokio::spawn(async move {
+                    while let Some(ev) = ev_rx.recv().await {
+                        match ev {
+                            StreamEvent::TextDelta { text } => {
+                                sess_fwd.push(ChatStreamWireEvent::TextDelta { text });
+                            }
+                            StreamEvent::ToolCallStart { name, .. } => {
+                                sess_fwd.push(ChatStreamWireEvent::ToolCallStart { name });
+                            }
+                            StreamEvent::Error { message, .. } => {
+                                sess_fwd.push(ChatStreamWireEvent::Error { message });
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+                let r = profile_state
+                    .providers
+                    .stream_execute(
+                        &chat_req,
+                        op_mode,
+                        &privacy,
+                        explicit_provider,
+                        ev_tx,
+                        &cancel,
+                    )
+                    .await;
+                let _ = fwd.await;
+                r
+            } else {
+                profile_state
+                    .providers
+                    .execute(&chat_req, op_mode, &privacy, explicit_provider, &cancel)
+                    .await
+            };
+
+            let resp = match provider_res {
                 Ok(r) => {
                     if r.provider_kind == ProviderKind::Ollama {
                         self.circuit_breakers.record_success("ollama");
@@ -2975,6 +3202,7 @@ impl SonOrchestrator {
                         | ProviderError::BlockedByPrivacyPolicy { .. } => {
                             OrchestrationStatus::Blocked
                         }
+                        ProviderError::Cancelled(_) => OrchestrationStatus::Cancelled,
                         _ => OrchestrationStatus::Error,
                     };
                     let mut m = base_meta.clone();
@@ -2986,7 +3214,11 @@ impl SonOrchestrator {
                     return InterfaceResponse {
                         request_id: req.request_id.clone(),
                         status,
-                        response_text: err.to_string(),
+                        response_text: if status == OrchestrationStatus::Cancelled {
+                            "Generation cancelled by operator.".to_string()
+                        } else {
+                            err.to_string()
+                        },
                         tool_results,
                         pending_approval,
                         error: Some(err.to_string()),
@@ -3053,12 +3285,28 @@ impl SonOrchestrator {
             });
 
             for call in resp.tool_calls {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let tool_name = call.name;
+                if let Some(sess) = &stream {
+                    sess.push(ChatStreamWireEvent::Phase {
+                        label: format!("Running tool `{tool_name}`..."),
+                    });
+                }
                 let res = self
                     .router
                     .route(&tool_name, call.arguments, &exec_ctx)
                     .await;
-                tool_results.push(to_action_result(&res));
+                let action_res = to_action_result(&res);
+                if let Some(sess) = &stream {
+                    sess.push(ChatStreamWireEvent::ToolResult {
+                        tool_name: tool_name.clone(),
+                        success: action_res.success,
+                        preview: action_res.output.chars().take(160).collect(),
+                    });
+                }
+                tool_results.push(action_res);
                 if res.status == ExecutionStatus::PendingApproval {
                     pending_approval = res
                         .approval_id
@@ -3115,11 +3363,39 @@ impl SonOrchestrator {
             uses_profile_memory,
             cloud_confirmed,
         };
-        if let Ok(synth_resp) = profile_state
-            .providers
-            .execute(&synth_req, op_mode, &privacy, explicit_provider, &cancel)
-            .await
-        {
+        let synth_res = if let Some(sess) = &stream {
+            sess.push(ChatStreamWireEvent::Phase {
+                label: "Synthesizing response...".to_string(),
+            });
+            let (ev_tx, mut ev_rx) = mpsc::channel::<StreamEvent>(128);
+            let sess_fwd = Arc::clone(sess);
+            let fwd = tokio::spawn(async move {
+                while let Some(ev) = ev_rx.recv().await {
+                    if let StreamEvent::TextDelta { text } = ev {
+                        sess_fwd.push(ChatStreamWireEvent::TextDelta { text });
+                    }
+                }
+            });
+            let r = profile_state
+                .providers
+                .stream_execute(
+                    &synth_req,
+                    op_mode,
+                    &privacy,
+                    explicit_provider,
+                    ev_tx,
+                    &cancel,
+                )
+                .await;
+            let _ = fwd.await;
+            r
+        } else {
+            profile_state
+                .providers
+                .execute(&synth_req, op_mode, &privacy, explicit_provider, &cancel)
+                .await
+        };
+        if let Ok(synth_resp) = synth_res {
             if !synth_resp.content.trim().is_empty() {
                 final_text = synth_resp.content;
             }

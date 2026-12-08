@@ -1,6 +1,6 @@
 //! Real GitHub REST API v3 connector (`GET /user`, `/user/repos`, `/repos/.../issues`, `POST .../issues`).
 
-use crate::oauth::ConnectorError;
+use crate::oauth::{get_json_with_retry, ConnectorError};
 use reqwest::Client;
 use serde_json::{json, Value};
 use son_telemetry::scrub_sensitive_text;
@@ -44,8 +44,21 @@ impl GitHubClient {
     }
 
     pub async fn list_repos(&self, token: &str, per_page: u32) -> Result<Value, ConnectorError> {
+        self.list_repos_paged(token, per_page, 1).await
+    }
+
+    pub async fn list_repos_paged(
+        &self,
+        token: &str,
+        per_page: u32,
+        page: u32,
+    ) -> Result<Value, ConnectorError> {
         let limit = per_page.clamp(1, 50);
-        let url = format!("{}/user/repos?per_page={limit}&sort=updated", self.base_url);
+        let pg = page.max(1);
+        let url = format!(
+            "{}/user/repos?per_page={limit}&page={pg}&sort=updated",
+            self.base_url
+        );
         let raw = self.get_json(&url, token).await?;
         let compact: Vec<Value> = raw
             .as_array()
@@ -63,7 +76,7 @@ impl GitHubClient {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(json!({ "repos": compact }))
+        Ok(json!({ "repos": compact, "page": pg, "per_page": limit }))
     }
 
     pub async fn list_issues(
@@ -73,12 +86,27 @@ impl GitHubClient {
         repo: &str,
         state: &str,
     ) -> Result<Value, ConnectorError> {
+        self.list_issues_paged(token, owner, repo, state, 1, 20)
+            .await
+    }
+
+    pub async fn list_issues_paged(
+        &self,
+        token: &str,
+        owner: &str,
+        repo: &str,
+        state: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<Value, ConnectorError> {
         let clean_state = match state {
             "closed" | "all" => state,
             _ => "open",
         };
+        let pg = page.max(1);
+        let limit = per_page.clamp(1, 50);
         let url = format!(
-            "{}/repos/{owner}/{repo}/issues?state={clean_state}&per_page=20",
+            "{}/repos/{owner}/{repo}/issues?state={clean_state}&per_page={limit}&page={pg}",
             self.base_url
         );
         let raw = self.get_json(&url, token).await?;
@@ -97,7 +125,7 @@ impl GitHubClient {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(json!({ "issues": issues }))
+        Ok(json!({ "issues": issues, "page": pg, "per_page": limit }))
     }
 
     pub async fn create_issue(
@@ -143,31 +171,16 @@ impl GitHubClient {
     }
 
     async fn get_json(&self, url: &str, token: &str) -> Result<Value, ConnectorError> {
-        let resp = self
-            .http
-            .get(url)
-            .bearer_auth(token)
-            .header("User-Agent", "SON-V5-Desktop")
-            .header("Accept", "application/vnd.github+json")
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Network {
-                connector: self.connector_id.clone(),
-                message: scrub_sensitive_text(&e.to_string()),
-            })?;
-        let status = resp.status().as_u16();
-        let text = resp.text().await.unwrap_or_default();
-        if status >= 400 {
-            return Err(ConnectorError::ApiError {
-                connector: self.connector_id.clone(),
-                status,
-                message: scrub_sensitive_text(&text),
-            });
-        }
-        serde_json::from_str(&text).map_err(|e| ConnectorError::ApiError {
-            connector: self.connector_id.clone(),
-            status,
-            message: format!("Invalid GitHub JSON response: {e}"),
-        })
+        get_json_with_retry(
+            &self.http,
+            &self.connector_id,
+            url,
+            token,
+            &[
+                ("User-Agent", "SON-V5-Desktop"),
+                ("Accept", "application/vnd.github+json"),
+            ],
+        )
+        .await
     }
 }

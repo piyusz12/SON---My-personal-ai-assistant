@@ -137,7 +137,9 @@ pub struct ProviderConfig {
     pub allow_explicit_fallback: bool,
     pub daily_budget_usd: Option<f64>,
     pub monthly_budget_usd: Option<f64>,
+    pub session_budget_usd: Option<f64>,
     pub daily_token_limit: Option<u64>,
+    pub per_request_max_tokens: Option<u32>,
     pub max_retries: u32,
     pub timeout_secs: u64,
 }
@@ -158,7 +160,9 @@ impl Default for ProviderConfig {
             allow_explicit_fallback: false,
             daily_budget_usd: None,
             monthly_budget_usd: None,
+            session_budget_usd: None,
             daily_token_limit: None,
+            per_request_max_tokens: None,
             max_retries: 1,
             timeout_secs: 90,
         }
@@ -209,7 +213,7 @@ pub struct UnifiedChatRequest {
 }
 
 /// Token accounting metadata reported by providers; missing counts are never fabricated.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct TokenUsage {
     pub usage_available: bool,
     pub input_tokens: Option<u64>,
@@ -239,6 +243,49 @@ pub struct UnifiedChatResponse {
 pub struct StreamDelta {
     pub text: String,
     pub done: bool,
+}
+
+/// Normalized structured streaming event emitted incrementally by `AIProvider::stream_events` (`SON V5.1`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Start {
+        provider_id: String,
+        model: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    ToolCallStart {
+        index: usize,
+        id: String,
+        name: String,
+    },
+    ToolCallDelta {
+        index: usize,
+        id: String,
+        arguments_delta: String,
+    },
+    ToolCallComplete {
+        index: usize,
+        id: String,
+        name: String,
+        arguments: Value,
+    },
+    Usage {
+        usage: TokenUsage,
+    },
+    FinishReason {
+        reason: String,
+    },
+    Error {
+        message: String,
+        retryable: bool,
+    },
+    Done {
+        full_text: String,
+        duration_ms: f64,
+    },
 }
 
 /// Result of probing a configured AI provider's reachability and credentials.

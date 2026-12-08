@@ -5,19 +5,21 @@ use crate::adapters::{build_adapter, secret_key_for_provider};
 use crate::provider::ProviderError;
 use crate::types::{
     CloudPrivacyPreview, ProviderConfig, ProviderHealthReport, ProviderKind, ProviderModelInfo,
-    TaskRole, UnifiedChatRequest, UnifiedChatResponse,
+    StreamEvent, TaskRole, UnifiedChatRequest, UnifiedChatResponse,
 };
 use crate::usage::{compute_verified_cost_usd, UsageLedgerSnapshot, UsageTracker};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use son_profiles::{OperatingMode, PrivacySettings};
 use son_runtime::{CircuitBreakerConfig, CircuitBreakerRegistry};
-use son_telemetry::scrub_sensitive_text;
+use son_telemetry::{scrub_context_untruncated, scrub_json_value};
 use son_windows::DpapiSecretVault;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// Persisted non-secret catalog of configured providers and task role routing for a single user profile.
@@ -472,6 +474,63 @@ impl ProviderRouter {
         }
     }
 
+    /// Streams an inference request with identical privacy, budget, circuit-breaker, and
+    /// pre-output-only explicit fallback guarantees.
+    pub async fn stream_execute(
+        &self,
+        req: &UnifiedChatRequest,
+        op_mode: OperatingMode,
+        privacy: &PrivacySettings,
+        explicit_provider_id: Option<&str>,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: &CancellationToken,
+    ) -> Result<UnifiedChatResponse, ProviderError> {
+        let primary_cfg =
+            self.resolve_primary_config(req.task_role, explicit_provider_id, op_mode)?;
+        let emitted = Arc::new(AtomicBool::new(false));
+        match self
+            .stream_execute_single(
+                &primary_cfg,
+                req,
+                op_mode,
+                privacy,
+                false,
+                tx.clone(),
+                Arc::clone(&emitted),
+                cancel,
+            )
+            .await
+        {
+            Ok(resp) => Ok(resp),
+            Err(primary_err) => {
+                let can_fallback = !emitted.load(Ordering::Acquire)
+                    && primary_err.is_fallback_eligible()
+                    && primary_cfg.allow_explicit_fallback
+                    && primary_cfg.fallback_provider_id.is_some();
+
+                if !can_fallback {
+                    return Err(primary_err);
+                }
+
+                let fb_id = primary_cfg
+                    .fallback_provider_id
+                    .as_deref()
+                    .unwrap_or_default();
+                let fb_cfg = self.get_provider_config(fb_id).ok_or(primary_err)?;
+
+                tracing::warn!(
+                    primary = %primary_cfg.provider_id,
+                    fallback = %fb_cfg.provider_id,
+                    "Streaming via user-configured explicit fallback provider (no output emitted yet)"
+                );
+                self.stream_execute_single(
+                    &fb_cfg, req, op_mode, privacy, true, tx, emitted, cancel,
+                )
+                .await
+            }
+        }
+    }
+
     pub async fn embed_with_routing(
         &self,
         model_override: Option<&str>,
@@ -548,15 +607,21 @@ impl ProviderRouter {
             .ok_or_else(|| ProviderError::Unavailable("No enabled AI provider".to_string()))
     }
 
-    async fn execute_single(
+    fn prepare_execution(
         &self,
         cfg: &ProviderConfig,
         req: &UnifiedChatRequest,
         op_mode: OperatingMode,
         privacy: &PrivacySettings,
-        fallback_used: bool,
-        cancel: &CancellationToken,
-    ) -> Result<UnifiedChatResponse, ProviderError> {
+    ) -> Result<
+        (
+            Arc<dyn crate::AIProvider>,
+            UnifiedChatRequest,
+            CloudPrivacyPreview,
+            String,
+        ),
+        ProviderError,
+    > {
         let is_local = is_config_local(cfg);
         if op_mode == OperatingMode::LocalOnly && !is_local {
             return Err(ProviderError::BlockedByLocalOnlyMode(
@@ -607,7 +672,7 @@ impl ProviderRouter {
             }
         }
 
-        self.usage.check_budget(cfg)?;
+        self.usage.check_request_budget(cfg, req)?;
 
         let breaker_key = format!("provider:{}", cfg.provider_id);
         if self.breakers.allow_request(&breaker_key).is_err() {
@@ -615,20 +680,37 @@ impl ProviderRouter {
         }
 
         let mut prepared = req.clone();
-        prepared.model = target_model.clone();
+        prepared.model = target_model;
         if !is_local && privacy.redact_sensitive_context {
             for msg in &mut prepared.messages {
-                msg.content = scrub_sensitive_text(&msg.content);
+                if msg.role == "tool" {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&msg.content) {
+                        msg.content = serde_json::to_string(&scrub_json_value(&parsed))
+                            .unwrap_or_else(|_| scrub_context_untruncated(&msg.content));
+                    } else {
+                        msg.content = scrub_context_untruncated(&msg.content);
+                    }
+                } else {
+                    msg.content = scrub_context_untruncated(&msg.content);
+                }
+                for tc in &mut msg.tool_calls {
+                    tc.arguments = scrub_json_value(&tc.arguments);
+                }
             }
         }
 
         let adapter = build_adapter(cfg, Some(&self.vault))?;
-        let res = if !prepared.tools.is_empty() {
-            adapter.run_tool_exchange(&prepared, cancel).await
-        } else {
-            adapter.generate(&prepared, cancel).await
-        };
+        Ok((adapter, prepared, preview, breaker_key))
+    }
 
+    fn finalize_result(
+        &self,
+        cfg: &ProviderConfig,
+        breaker_key: &str,
+        fallback_used: bool,
+        preview: CloudPrivacyPreview,
+        res: Result<UnifiedChatResponse, ProviderError>,
+    ) -> Result<UnifiedChatResponse, ProviderError> {
         match res {
             Ok(mut resp) => {
                 let (cost, updated) = compute_verified_cost_usd(cfg.kind, &resp.model, &resp.usage);
@@ -637,18 +719,70 @@ impl ProviderRouter {
                 resp.fallback_used = fallback_used;
                 resp.privacy_preview = Some(preview);
 
-                self.breakers.record_success(&breaker_key);
+                self.breakers.record_success(breaker_key);
                 self.usage
                     .record_success(&cfg.provider_id, &resp.usage, cost, resp.duration_ms);
                 Ok(resp)
             }
             Err(err) => {
                 self.breakers
-                    .record_failure(&breaker_key, err.error_class(), err.to_string());
+                    .record_failure(breaker_key, err.error_class(), err.to_string());
                 self.usage.record_error(&cfg.provider_id, &err.to_string());
                 Err(err)
             }
         }
+    }
+
+    async fn execute_single(
+        &self,
+        cfg: &ProviderConfig,
+        req: &UnifiedChatRequest,
+        op_mode: OperatingMode,
+        privacy: &PrivacySettings,
+        fallback_used: bool,
+        cancel: &CancellationToken,
+    ) -> Result<UnifiedChatResponse, ProviderError> {
+        let (adapter, prepared, preview, breaker_key) =
+            self.prepare_execution(cfg, req, op_mode, privacy)?;
+        let res = if !prepared.tools.is_empty() {
+            adapter.run_tool_exchange(&prepared, cancel).await
+        } else {
+            adapter.generate(&prepared, cancel).await
+        };
+        self.finalize_result(cfg, &breaker_key, fallback_used, preview, res)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_execute_single(
+        &self,
+        cfg: &ProviderConfig,
+        req: &UnifiedChatRequest,
+        op_mode: OperatingMode,
+        privacy: &PrivacySettings,
+        fallback_used: bool,
+        tx: mpsc::Sender<StreamEvent>,
+        emitted: Arc<AtomicBool>,
+        cancel: &CancellationToken,
+    ) -> Result<UnifiedChatResponse, ProviderError> {
+        let (adapter, prepared, preview, breaker_key) =
+            self.prepare_execution(cfg, req, op_mode, privacy)?;
+        let (inner_tx, mut inner_rx) = mpsc::channel::<StreamEvent>(128);
+        let fwd_emitted = Arc::clone(&emitted);
+        let fwd_tx = tx.clone();
+        let fwd = tokio::spawn(async move {
+            while let Some(ev) = inner_rx.recv().await {
+                if matches!(
+                    ev,
+                    StreamEvent::TextDelta { .. } | StreamEvent::ToolCallStart { .. }
+                ) {
+                    fwd_emitted.store(true, Ordering::Release);
+                }
+                let _ = fwd_tx.send(ev).await;
+            }
+        });
+        let res = adapter.stream_events(&prepared, inner_tx, cancel).await;
+        let _ = fwd.await;
+        self.finalize_result(cfg, &breaker_key, fallback_used, preview, res)
     }
 }
 
