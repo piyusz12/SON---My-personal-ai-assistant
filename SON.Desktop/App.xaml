@@ -40,6 +40,12 @@
             <DataTemplate DataType="{x:Type vms:HomeViewModel}">
                 <views:HomeView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:MyWorkViewModel}">
+                <views:MyWorkView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vms:GoalsProjectsViewModel}">
+                <views:GoalsProjectsView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vms:ChatViewModel}">
                 <views:ChatView />
             </DataTemplate>

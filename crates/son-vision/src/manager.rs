@@ -20,8 +20,10 @@ use son_models::{ChatMessage, ChatRequest, OllamaClient, OllamaError};
 use son_security::{wrap_untrusted_content, SecurityAuditLogger};
 use son_windows::{NativeOcr, SafeFilesystem, ScreenInputController};
 use std::fs;
+use std::future::Future;
 use std::io::Cursor;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,6 +81,13 @@ pub struct GroundedTarget {
     pub reason: String,
 }
 
+/// Async vision routing hook enabling `VisionManager` to delegate inference through `ProviderRouter`.
+pub type VisionRouteHook = Arc<
+    dyn Fn(String, String) -> Pin<Box<dyn Future<Output = Result<(String, String), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Rust-native screen/image/camera capture, Windows 11 OCR, visual grounding, and Ollama Vision analyzer.
 #[derive(Clone)]
 pub struct VisionManager {
@@ -91,6 +100,7 @@ pub struct VisionManager {
     ocr_hits: Arc<AtomicU64>,
     ocr_misses: Arc<AtomicU64>,
     probe_cache: Arc<Mutex<Option<(Instant, VisionCapabilityReport)>>>,
+    provider_route_hook: Arc<Mutex<Option<VisionRouteHook>>>,
 }
 
 impl std::fmt::Debug for VisionManager {
@@ -122,7 +132,13 @@ impl VisionManager {
             ocr_hits: Arc::new(AtomicU64::new(0)),
             ocr_misses: Arc::new(AtomicU64::new(0)),
             probe_cache: Arc::new(Mutex::new(None)),
+            provider_route_hook: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Attach a `ProviderRouter`-backed async handler so vision requests honor active profile providers & privacy.
+    pub fn set_provider_route_hook(&self, hook: VisionRouteHook) {
+        *self.provider_route_hook.lock() = Some(hook);
     }
 
     pub fn ocr_cache_stats(&self) -> (u64, u64, usize) {
@@ -404,12 +420,33 @@ impl VisionManager {
     ) -> Result<VisionAnalysisResult, VisionError> {
         let full_prompt =
             format!("Analyze this Windows desktop image concisely and answer: {prompt}");
-        let resp = self
-            .chat_vision_with_local_fallback(&b64, &full_prompt)
-            .await?;
+        let hook = self.provider_route_hook.lock().clone();
+        let (model_used, raw_text, ttft_ms) = if let Some(route) = hook {
+            match route(full_prompt.clone(), b64.clone()).await {
+                Ok((m, text)) => (m, text, 0.0),
+                Err(hook_err) => {
+                    let lower = hook_err.to_ascii_lowercase();
+                    if lower.contains("local-only")
+                        || lower.contains("privacy")
+                        || lower.contains("confirmation")
+                    {
+                        return Err(VisionError::Model(hook_err));
+                    }
+                    let resp = self
+                        .chat_vision_with_local_fallback(&b64, &full_prompt)
+                        .await?;
+                    (resp.model, resp.message.content, resp.ttft_ms)
+                }
+            }
+        } else {
+            let resp = self
+                .chat_vision_with_local_fallback(&b64, &full_prompt)
+                .await?;
+            (resp.model, resp.message.content, resp.ttft_ms)
+        };
 
         let safe_analysis = wrap_untrusted_content(
-            &resp.message.content,
+            &raw_text,
             source,
             "vision_analysis",
             "vision",
@@ -419,9 +456,9 @@ impl VisionManager {
         Ok(VisionAnalysisResult {
             width,
             height,
-            model: resp.model,
+            model: model_used,
             analysis: safe_analysis,
-            ttft_ms: resp.ttft_ms,
+            ttft_ms,
         })
     }
 

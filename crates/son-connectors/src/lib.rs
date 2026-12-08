@@ -5,19 +5,34 @@
 //! - Google Calendar API v3 (`conn.google_calendar.list_calendars`, `conn.google_calendar.list_events`, `conn.google_calendar.create_event`)
 
 pub mod github;
+pub mod gmail;
 pub mod google_calendar;
+pub mod google_drive;
 pub mod ledger;
 pub mod manager;
+pub mod microsoft_graph;
+pub mod notion;
 pub mod oauth;
+pub mod provider;
+pub mod slack;
 
 pub use github::GitHubClient;
+pub use gmail::GmailClient;
 pub use google_calendar::GoogleCalendarClient;
+pub use google_drive::GoogleDriveClient;
 pub use ledger::{ConnectorExecutionLedger, ExecutionLedgerEntry, LedgerStatus};
 pub use manager::{ConnectorConfig, ConnectorKind, ConnectorManager, ConnectorSummary};
+pub use microsoft_graph::MicrosoftGraphClient;
+pub use notion::NotionClient;
 pub use oauth::{
     connector_secret_key, is_token_expired, store_token_set, ConnectorError, LoopbackOAuthStatus,
     OAuthFlowManager, OAuthPkceRequest, OAuthTokenSet,
 };
+pub use provider::{
+    builtin_manifests, ConnectorHttpHelper, ConnectorManifest, ConnectorOperationSpec,
+    ConnectorPermissionTier, ConnectorProvider,
+};
+pub use slack::SlackClient;
 
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
@@ -506,5 +521,197 @@ mod tests {
             ConnectorError::ApiError { status: 409, .. }
         ));
         assert_eq!(st.issues_created.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn v6_connectors_gmail_drive_msgraph_slack_notion_and_three_tier_trust() {
+        let app = Router::new()
+            .route(
+                "/gmail/users/me/profile",
+                get(|| async { Json(json!({ "emailAddress": "alice@gmail.com", "messagesTotal": 42 })) }),
+            )
+            .route(
+                "/gmail/users/me/messages",
+                get(|| async { Json(json!({ "messages": [{ "id": "m1", "threadId": "t1" }], "resultSizeEstimate": 1 })) }),
+            )
+            .route(
+                "/gmail/users/me/messages/send",
+                post(|| async { Json(json!({ "id": "sent_1", "threadId": "t1" })) }),
+            )
+            .route(
+                "/drive/about",
+                get(|| async { Json(json!({ "user": { "emailAddress": "alice@gmail.com" } })) }),
+            )
+            .route(
+                "/drive/files",
+                get(|| async { Json(json!({ "files": [{ "id": "f1", "name": "notes.txt" }] })) })
+                    .post(|| async { Json(json!({ "id": "f_new", "name": "report.txt" })) }),
+            )
+            .route(
+                "/msgraph/me",
+                get(|| async { Json(json!({ "userPrincipalName": "alice@contoso.com" })) }),
+            )
+            .route(
+                "/msgraph/me/messages",
+                get(|| async { Json(json!({ "value": [{ "id": "msg_ms_1", "subject": "Hello" }] })) }),
+            )
+            .route(
+                "/msgraph/me/sendMail",
+                post(|| async { (StatusCode::ACCEPTED, "") }),
+            )
+            .route(
+                "/slack/auth.test",
+                post(|| async { Json(json!({ "ok": true, "user": "son_bot" })) }),
+            )
+            .route(
+                "/slack/conversations.list",
+                get(|| async { Json(json!({ "channels": [{ "id": "C1", "name": "general" }] })) }),
+            )
+            .route(
+                "/slack/chat.postMessage",
+                post(|| async { Json(json!({ "ok": true, "channel": "C1", "ts": "1700.123" })) }),
+            )
+            .route(
+                "/notion/users/me",
+                get(|| async { Json(json!({ "name": "SON Workspace" })) }),
+            )
+            .route(
+                "/notion/search",
+                post(|| async { Json(json!({ "results": [{ "id": "page_1" }] })) }),
+            )
+            .route(
+                "/notion/pages",
+                post(|| async { Json(json!({ "id": "page_new", "url": "https://notion.so/page_new" })) }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{addr}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(DpapiSecretVault::open(
+            dir.path().join("vault.dpapi"),
+            "prof_m6",
+        ));
+        let mgr = Arc::new(ConnectorManager::open(dir.path(), vault));
+        let reg = DefensiveToolRegistry::new();
+        mgr.register_tools(&reg);
+
+        // Verify all 7 built-in connectors registered cleanly into DefensiveToolRegistry
+        for expected_tool in [
+            "conn.github.list_repos",
+            "conn.gmail.send_message",
+            "conn.google_drive.upload_text_file",
+            "conn.microsoft_graph.send_mail",
+            "conn.slack.post_message",
+            "conn.notion.create_page",
+        ] {
+            assert!(
+                reg.get_definition(expected_tool).is_some(),
+                "missing registered connector tool {expected_tool}"
+            );
+        }
+
+        for (cid, suffix) in [
+            ("gmail", "/gmail"),
+            ("google_drive", "/drive"),
+            ("microsoft_graph", "/msgraph"),
+            ("slack", "/slack"),
+            ("notion", "/notion"),
+        ] {
+            let mut cfg = mgr.get_connector(cid).unwrap();
+            cfg.base_url = format!("{base}{suffix}");
+            cfg.enabled = true;
+            mgr.configure_connector(cfg).unwrap();
+            mgr.set_personal_token(cid, "tok_m6", None, Some(format!("{cid}_acct")))
+                .unwrap();
+            let health = mgr.test_connector(cid).await.unwrap();
+            assert_eq!(health["connected"], json!(true));
+        }
+
+        // Tier 1: ReadOnly blocks Gmail send_message
+        let ro_err = mgr
+            .invoke_operation_with_approval(
+                "gmail",
+                "send_message",
+                &json!({ "to": "bob@example.com", "subject": "Hi", "body": "Test" }),
+                Some("appr_ro"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(ro_err, ConnectorError::ReadOnlyViolation(_)));
+
+        // Tier 2: AllowSpecificActions allows only whitelisted write operations
+        mgr.set_permission_policy(
+            "microsoft_graph",
+            ConnectorPermissionTier::AllowSpecificActions,
+            vec!["send_mail".to_string()],
+        )
+        .unwrap();
+        // Unlisted create_event blocked cleanly!
+        let blocked_event = mgr
+            .invoke_operation_with_approval(
+                "microsoft_graph",
+                "create_event",
+                &json!({ "subject": "Sync", "start": "2026-12-10T10:00:00Z", "end": "2026-12-10T11:00:00Z" }),
+                Some("appr_ev"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(blocked_event, ConnectorError::ReadOnlyViolation(_)));
+        // Whitelisted send_mail succeeds with approval!
+        let mail_res = mgr
+            .invoke_operation_with_approval(
+                "microsoft_graph",
+                "send_mail",
+                &json!({ "to": "team@contoso.com", "subject": "Status", "body": "Done" }),
+                Some("appr_ms_1"),
+            )
+            .await
+            .unwrap();
+        assert!(mail_res["data"]["id"].as_str().is_some());
+
+        // Tier 3: AskEveryTime enabled -> Slack post_message, Notion create_page, Drive upload_text_file succeed with approval
+        mgr.set_permission_policy("slack", ConnectorPermissionTier::AskEveryTime, vec![])
+            .unwrap();
+        let sl = mgr
+            .invoke_operation_with_approval(
+                "slack",
+                "post_message",
+                &json!({ "channel": "C1", "text": "Hello team" }),
+                Some("appr_slack_1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sl["data"]["ts"], json!("1700.123"));
+
+        mgr.set_permission_policy("notion", ConnectorPermissionTier::AskEveryTime, vec![])
+            .unwrap();
+        let nt = mgr
+            .invoke_operation_with_approval(
+                "notion",
+                "create_page",
+                &json!({ "parent_page_id": "p0", "title": "V6 Plan", "content": "Details" }),
+                Some("appr_notion_1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(nt["data"]["page_id"], json!("page_new"));
+
+        mgr.set_permission_policy("google_drive", ConnectorPermissionTier::AskEveryTime, vec![])
+            .unwrap();
+        let dr = mgr
+            .invoke_operation_with_approval(
+                "google_drive",
+                "upload_text_file",
+                &json!({ "name": "report.txt", "content": "ok" }),
+                Some("appr_drive_1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dr["data"]["id"], json!("f_new"));
     }
 }

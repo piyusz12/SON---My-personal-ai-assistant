@@ -1,0 +1,113 @@
+<UserControl x:Class="SON.Desktop.Views.MyWorkView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
+             xmlns:models="clr-namespace:SON.Desktop.Models"
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1060">
+    <Grid Background="Transparent" Margin="28,22,28,24">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <controls:WorkspaceHeader Grid.Row="0"
+                                  Title="My Work &amp; Approvals"
+                                  Subtitle="Pending decisions, overdue goals, background runtime posture, and verified artifacts.">
+            <controls:WorkspaceHeader.ActionContent>
+                <Button Command="{Binding RefreshSummaryCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" />
+            </controls:WorkspaceHeader.ActionContent>
+        </controls:WorkspaceHeader>
+
+        <!-- TOP METRICS -->
+        <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,0,16">
+            <controls:MetricCard Caption="PENDING APPROVALS" Value="{Binding PendingApprovalsCount}" Subtitle="Awaiting confirmation" Margin="0,0,8,0" />
+            <controls:MetricCard Caption="OVERDUE GOALS" Value="{Binding OverdueGoalsCount}" Subtitle="Past target date" Margin="0,0,8,0" />
+            <controls:MetricCard Caption="UNAVAILABLE SERVICES" Value="{Binding UnavailableServicesCount}" Subtitle="Health alerts" Margin="0,0,8,0" />
+            <controls:MetricCard Caption="BACKGROUND RUNTIME" Value="{Binding RuntimePostureLabel}" Subtitle="Durable SQLite leases" />
+        </UniformGrid>
+
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="16" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- LEFT: PENDING APPROVALS & ROUTINE RUNS -->
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="18">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="PENDING APPROVALS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <ItemsControl ItemsSource="{Binding PendingApprovals}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type models:ApprovalItem}">
+                                    <Border Style="{DynamicResource RecessedSurface}" Padding="12" Margin="0,0,0,8">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding ToolName}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding ApprovalId, StringFormat='Ticket: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2,0,8" />
+                                            <WrapPanel>
+                                                <Button Content="Approve" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,0"
+                                                        Command="{Binding DataContext.ApproveItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}" />
+                                                <Button Content="Deny" Style="{DynamicResource DangerButton}"
+                                                        Command="{Binding DataContext.DenyItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}" />
+                                            </WrapPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Text="OVERDUE GOALS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,12,0,8" />
+                        <ItemsControl ItemsSource="{Binding OverdueGoals}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate DataType="{x:Type models:GoalDto}">
+                                    <Border Style="{DynamicResource RecessedSurface}" Padding="10" Margin="0,0,0,6">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Title}" FontWeight="Medium" />
+                                            <TextBlock Text="{Binding ProgressLabel, StringFormat='Progress: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- RIGHT: ARTIFACT STRUCTURAL VERIFIER -->
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
+                <StackPanel>
+                    <TextBlock Text="ARTIFACT STRUCTURAL VERIFIER" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <TextBlock Text="Verify generated PDFs, Office OpenXML (.docx/.xlsx), JSON, Markdown, and PNGs directly against disk headers and non-empty bytes."
+                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,12" />
+                    <TextBlock Text="File Path (PDF, DOCX, XLSX, PNG, JSON, MD)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBox Grid.Column="0" Text="{Binding ArtifactPathInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,0" AutomationProperties.Name="Artifact Path" />
+                        <Button Grid.Column="1" Command="{Binding VerifyArtifactCommand}" Style="{DynamicResource PrimaryButton}" Content="Verify File" />
+                    </Grid>
+
+                    <Border Style="{DynamicResource RecessedSurface}" Padding="14"
+                            Visibility="{Binding LastArtifactReport, Converter={StaticResource NotNullToVisibility}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding LastArtifactReport.Path}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding LastArtifactReport.Detail}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                            <TextBlock Text="{Binding LastArtifactReport.ByteSize, StringFormat='Size: {0} bytes'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <TextBlock Grid.Row="3" Text="{Binding StatusMessage}" Style="{DynamicResource MetadataTextStyle}" Margin="0,10,0,0" />
+    </Grid>
+</UserControl>

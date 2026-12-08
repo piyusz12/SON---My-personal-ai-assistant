@@ -106,6 +106,8 @@
                             <TextBox Text="{Binding EditFactCategory, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,10" />
                             <WrapPanel>
                                 <Button Command="{Binding SaveEditedFactCommand}" Style="{DynamicResource SecondaryButton}" Content="Update" Margin="0,0,8,0" />
+                                <Button Command="{Binding PinSelectedFactCommand}" Style="{DynamicResource SecondaryButton}" Content="Pin Memory" Margin="0,0,8,0" />
+                                <Button Command="{Binding ExcludeSelectedFactCommand}" Style="{DynamicResource SecondaryButton}" Content="Exclude from Recall" Margin="0,0,8,0" />
                                 <Button Command="{Binding DeleteSelectedFactCommand}" Style="{DynamicResource DangerButton}" Content="Delete" />
                             </WrapPanel>
                         </StackPanel>

@@ -193,6 +193,10 @@ impl WorkflowEngine {
         }))
     }
 
+    pub fn store(&self) -> &WorkflowStore {
+        &self.store
+    }
+
     pub fn recoveries_count(&self) -> usize {
         self.recoveries_count
             .load(std::sync::atomic::Ordering::Relaxed)

@@ -25,8 +25,17 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string redirectUriInfo = string.Empty;
         [ObservableProperty] private bool isAwaitingOAuthCallback = false;
         [ObservableProperty] private bool readOnlyMode = true;
+        [ObservableProperty] private string selectedPermissionTier = "read_only";
+        [ObservableProperty] private string allowedOperationsCsv = string.Empty;
         [ObservableProperty] private string statusMessage = string.Empty;
         private System.Threading.CancellationTokenSource? _oauthCts;
+
+        public ObservableCollection<string> PermissionTierOptions { get; } = new()
+        {
+            "read_only",
+            "ask_every_time",
+            "allow_specific_actions",
+        };
 
         public ObservableCollection<ConnectorSummaryDto> Connectors { get; } = new();
 
@@ -46,8 +55,18 @@ namespace SON.Desktop.ViewModels
             if (value == null) return;
             ClientIdInput = value.ClientId;
             ReadOnlyMode = value.ReadOnly;
+            SelectedPermissionTier = string.IsNullOrWhiteSpace(value.PermissionTier)
+                ? (value.ReadOnly ? "read_only" : "ask_every_time")
+                : value.PermissionTier;
+            AllowedOperationsCsv = value.AllowedOperations != null ? string.Join(", ", value.AllowedOperations) : string.Empty;
             AccountLabelInput = value.AccountLabel ?? string.Empty;
             PersonalTokenInput = string.Empty;
+        }
+
+        partial void OnReadOnlyModeChanged(bool value)
+        {
+            if (value) SelectedPermissionTier = "read_only";
+            else if (SelectedPermissionTier == "read_only") SelectedPermissionTier = "ask_every_time";
         }
 
         [RelayCommand]
@@ -67,12 +86,21 @@ namespace SON.Desktop.ViewModels
         public async Task SaveConnectorPermissionsAsync()
         {
             if (SelectedConnector == null) return;
+            string tier = ReadOnlyMode ? "read_only" : SelectedPermissionTier;
+            var allowedOps = AllowedOperationsCsv
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
             SelectedConnector.ClientId = ClientIdInput.Trim();
-            SelectedConnector.ReadOnly = ReadOnlyMode;
+            SelectedConnector.ReadOnly = tier == "read_only";
+            SelectedConnector.PermissionTier = tier;
+            SelectedConnector.AllowedOperations = allowedOps;
+
             var updated = await _ipcClient.ConfigureConnectorAsync(SelectedConnector);
-            if (updated != null)
+            var scoped = await _ipcClient.SetConnectorPermissionPolicyAsync(SelectedConnector.ConnectorId, tier, allowedOps);
+            var effective = scoped ?? updated;
+            if (effective != null)
             {
-                StatusMessage = $"Updated '{updated.DisplayName}' permissions (Read-Only: {updated.ReadOnly}).";
+                StatusMessage = $"Updated '{effective.DisplayName}' trust tier ({tier}).";
                 await RefreshConnectorsAsync();
             }
         }

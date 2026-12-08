@@ -115,9 +115,34 @@ impl MemoryManager {
             .upsert("facts", None, fact.trim(), embedding, &meta)
     }
 
+    /// Persists a user/assistant exchange both into L1 working memory and scoped `conversation_id`.
+    pub fn record_conversation_exchange(
+        &self,
+        conversation_id: &str,
+        user_input: &str,
+        assistant_output: &str,
+    ) {
+        self.record_exchange(user_input, assistant_output);
+        if !conversation_id.trim().is_empty() {
+            let meta = serde_json::json!({});
+            let _ = self.structured.append_conversation_message(
+                conversation_id,
+                "user",
+                user_input,
+                &meta,
+            );
+            let _ = self.structured.append_conversation_message(
+                conversation_id,
+                "assistant",
+                assistant_output,
+                &meta,
+            );
+        }
+    }
+
     /// Removes a fact by ID from L2 SQLite and purges any matching document text from L3 `facts`.
     pub fn delete_fact_and_vector(&self, fact_id: i64) -> Result<bool, MemoryError> {
-        let existing = self.structured.get_facts(None, 500)?;
+        let existing = self.structured.get_facts_including_excluded(None, 500)?;
         // Best-effort vector cleanup: match on fact text since L2 integer IDs differ from L3 SHA-256 IDs.
         if let Some(record) = existing.into_iter().find(|f| f.id == fact_id) {
             if let Ok(docs) = self.vectors.list_documents(Some("facts"), 500) {

@@ -172,6 +172,15 @@ impl ActionExecutor {
         }
 
         // 5. Serialize GUI/OS-mutating tools under `windows_lock` and enforce tool timeout.
+        // Forward PolicyEngine approval_id cleanly to connector tools so replay-bound ledger verification succeeds.
+        let mut dispatch_args = validated_args;
+        if tool_name.starts_with("conn.") {
+            if let Some(aid) = decision.approval_id.as_deref() {
+                if let Some(obj) = dispatch_args.as_object_mut() {
+                    obj.insert("_approval_id".to_string(), Value::String(aid.to_string()));
+                }
+            }
+        }
         let needs_lock = WINDOWS_SERIALIZED_TOOLS.contains(&tool_name);
         let timeout_dur = Duration::from_secs_f64(def.timeout_seconds.clamp(1.0, 300.0));
 
@@ -179,13 +188,13 @@ impl ActionExecutor {
             let _guard = self.windows_lock.lock().await;
             tokio::time::timeout(
                 timeout_dur,
-                self.registry.dispatch(tool_name, validated_args),
+                self.registry.dispatch(tool_name, dispatch_args),
             )
             .await
         } else {
             tokio::time::timeout(
                 timeout_dur,
-                self.registry.dispatch(tool_name, validated_args),
+                self.registry.dispatch(tool_name, dispatch_args),
             )
             .await
         };

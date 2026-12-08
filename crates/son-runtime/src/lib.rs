@@ -17,6 +17,7 @@ pub mod circuit_breaker;
 pub mod event_bus;
 pub mod governor;
 pub mod health;
+pub mod lease_store;
 pub mod supervisor;
 
 pub use circuit_breaker::{
@@ -32,8 +33,12 @@ pub use health::{
     ComponentHealthRecord, ComponentHealthState, HealthMonitor, HealthSnapshot, ServiceHealth,
     ServiceStatus, CORE_COMPONENT_CATALOG,
 };
+pub use lease_store::{
+    LeaseAcquireResult, RuntimeLeaseRecord, RuntimeLeaseStore, TaskHeartbeatRecord,
+};
 pub use son_config::RuntimeMode;
 pub use supervisor::{
-    RuntimeError, RuntimeSupervisor, ShutdownStepRecord, StartupStage, StartupStageStatus,
-    SupervisedTaskRecord, SupervisionRegistry, TaskLifecycleState, TaskRetryPolicy,
+    RuntimeError, RuntimeLifecycleReport, RuntimeSupervisor, ShutdownStepRecord, StartupStage,
+    StartupStageStatus, SupervisedTaskRecord, SupervisionRegistry, TaskLifecycleState,
+    TaskRetryPolicy, UiLifecyclePosture,
 };

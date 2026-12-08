@@ -159,6 +159,23 @@ namespace SON.Desktop.Services
         Task<bool> EditMemoryFactAsync(long id, string fact, string? category = null, CancellationToken cancellationToken = default);
         Task<int> ClearMemoryCategoryAsync(string category, CancellationToken cancellationToken = default);
         Task<bool> SetMemoryEnabledAsync(bool enabled, CancellationToken cancellationToken = default);
+
+        // SON V6 Coworker Extensions
+        Task<ConnectorSummaryDto?> SetConnectorPermissionPolicyAsync(string connectorId, string permissionTier, List<string> allowedOperations, CancellationToken cancellationToken = default);
+        Task<bool> PinMemoryFactAsync(long id, bool pinned, CancellationToken cancellationToken = default);
+        Task<bool> ExcludeMemoryFactAsync(long id, bool excluded, CancellationToken cancellationToken = default);
+        Task<List<ProjectDto>> ListProjectsAsync(CancellationToken cancellationToken = default);
+        Task<ProjectDto?> CreateProjectAsync(string name, string description, string? workspacePath = null, CancellationToken cancellationToken = default);
+        Task<List<GoalDto>> ListGoalsAsync(CancellationToken cancellationToken = default);
+        Task<GoalDto?> CreateGoalAsync(string title, string description, string? projectId = null, CancellationToken cancellationToken = default);
+        Task<MilestoneDto?> AddMilestoneAsync(string goalId, string title, CancellationToken cancellationToken = default);
+        Task<GoalDto?> CompleteMilestoneAsync(string milestoneId, CancellationToken cancellationToken = default);
+        Task<GoalExecutionBlueprintDto?> ConvertGoalToPlanAsync(string goalId, CancellationToken cancellationToken = default);
+        Task<MonitoringSummaryDto?> GetMonitoringSummaryAsync(CancellationToken cancellationToken = default);
+        Task<ArtifactVerificationDto?> VerifyArtifactAsync(string path, CancellationToken cancellationToken = default);
+        Task<List<ConversationRecordDto>> ListConversationsAsync(CancellationToken cancellationToken = default);
+        Task<ConversationRecordDto?> CreateConversationAsync(string? title = null, string? projectId = null, string? goalId = null, CancellationToken cancellationToken = default);
+        Task<bool> SetRuntimePostureAsync(string posture, CancellationToken cancellationToken = default);
     }
 }
 

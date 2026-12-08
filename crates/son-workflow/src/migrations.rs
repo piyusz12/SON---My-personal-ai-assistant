@@ -143,6 +143,21 @@ const MIGRATIONS: &[Migration] = &[Migration {
 
         CREATE INDEX IF NOT EXISTS idx_checkpoints_wf_created ON workflow_checkpoints(workflow_id, created_at DESC);
     "#,
+},
+Migration {
+    version: 2,
+    name: "v6_workflow_leases",
+    sql: r#"
+        CREATE TABLE IF NOT EXISTS workflow_leases (
+            workflow_id TEXT PRIMARY KEY,
+            holder_id TEXT NOT NULL,
+            boot_id TEXT NOT NULL,
+            lease_expires_at REAL NOT NULL,
+            heartbeat_at TEXT NOT NULL,
+            FOREIGN KEY (workflow_id) REFERENCES workflows(workflow_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_wf_leases_expires ON workflow_leases(lease_expires_at);
+    "#,
 }];
 
 /// Apply any pending SQLite migrations transactionally against `conn`.

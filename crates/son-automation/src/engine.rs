@@ -1951,6 +1951,28 @@ impl AutomationEngine {
                 }
                 TriggerDefinition::Condition { rule, config } => {
                     let crashed = self.crashed_browser_sessions.load(Ordering::Relaxed);
+                    let failed_wf_count = match rule {
+                        crate::ConditionRule::WorkflowFailedRecently {
+                            objective_contains,
+                            window_seconds,
+                        } => self
+                            .workflow
+                            .store()
+                            .count_recent_failed_workflows(
+                                *window_seconds,
+                                objective_contains.as_deref(),
+                            )
+                            .ok(),
+                        _ => None,
+                    };
+                    let snap = self.health.snapshot();
+                    let unavailable_services: Vec<String> = snap
+                        .components
+                        .values()
+                        .filter(|c| !c.readiness || !c.liveness)
+                        .map(|c| c.component_id.clone())
+                        .collect();
+                    let t_cond = Instant::now();
                     if let Some(outcome) = self.condition_monitor.evaluate_routine_condition(
                         &rtn.routine_id,
                         rule,
@@ -1958,11 +1980,15 @@ impl AutomationEngine {
                         now,
                         self.process_probe.as_ref(),
                         &self.store,
-                        None,
+                        failed_wf_count,
                         crashed,
-                        &[],
+                        &unavailable_services,
                         None,
                     )? {
+                        self.metrics.record(
+                            "automation.condition_eval_ms",
+                            t_cond.elapsed().as_secs_f64() * 1000.0,
+                        );
                         let _ = self.store.upsert_source_health(&EventSourceHealth {
                             source_id: format!("cond_{}", rtn.routine_id),
                             routine_id: Some(rtn.routine_id.clone()),

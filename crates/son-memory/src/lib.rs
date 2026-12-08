@@ -9,6 +9,7 @@
 //! All layers are coordinated by `MemoryManager` (`manager`).
 
 pub mod cache;
+pub mod goals;
 pub mod indexer;
 pub mod manager;
 pub mod ram;
@@ -16,11 +17,15 @@ pub mod structured;
 pub mod vector;
 
 pub use cache::ByteBoundedLruCache;
+pub use goals::{
+    GoalExecutionBlueprint, GoalPlanStep, GoalRecord, MilestoneRecord, OverdueReport,
+    ProjectRecord,
+};
 pub use indexer::{CodeChunk, CodebaseIndexer};
 pub use manager::{MemoryContextBundle, MemoryManager, MemoryStats};
 pub use ram::{ConversationTurn, WorkingMemory};
 pub use structured::{
-    FactRecord, MemoryError, SqliteHealthReport, SqlitePragmaReport, StructuredMemory,
-    WhatsAppContactRecord,
+    ConversationMessageRecord, ConversationRecord, ConversationSummaryRecord, FactRecord,
+    MemoryError, SqliteHealthReport, SqlitePragmaReport, StructuredMemory, WhatsAppContactRecord,
 };
 pub use vector::{ChromaDocumentPreview, SemanticMatch, VectorStore};

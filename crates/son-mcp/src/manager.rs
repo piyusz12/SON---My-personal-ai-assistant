@@ -51,6 +51,7 @@ pub struct MCPManager {
     audit: Arc<SecurityAuditLogger>,
     trackers: DashMap<String, ServerLifecycleTracker>,
     clients: DashMap<String, Arc<RunningService<RoleClient, ()>>>,
+    job_objects: DashMap<String, son_windows::WinJobObject>,
 }
 
 impl std::fmt::Debug for MCPManager {
@@ -80,6 +81,7 @@ impl MCPManager {
             audit,
             trackers,
             clients: DashMap::new(),
+            job_objects: DashMap::new(),
         }
     }
 
@@ -262,6 +264,17 @@ impl MCPManager {
                 }
                 let transport =
                     TokioChildProcess::new(cmd).map_err(|e| McpError::Connection(e.to_string()))?;
+                if let Some(pid) = transport.id() {
+                    if let Ok(job) = son_windows::WinJobObject::create(son_windows::JobObjectLimits {
+                        kill_on_job_close: true,
+                        memory_limit_mb: Some(512),
+                        active_process_limit: Some(4),
+                    }) {
+                        if job.assign_pid(pid).is_ok() {
+                            self.job_objects.insert(cfg.id.clone(), job);
+                        }
+                    }
+                }
                 let svc = tokio::time::timeout(timeout, ().serve(transport))
                     .await
                     .map_err(|_| McpError::Connection("MCP stdio handshake timed out".to_string()))?
@@ -286,6 +299,7 @@ impl MCPManager {
         if let Some((_, client)) = self.clients.remove(server_id) {
             drop(client);
         }
+        self.job_objects.remove(server_id);
         if let Some(mut t) = self.trackers.get_mut(server_id) {
             t.registered_tool_names.clear();
             t.transition(ServerLifecycleState::Disconnected, None);

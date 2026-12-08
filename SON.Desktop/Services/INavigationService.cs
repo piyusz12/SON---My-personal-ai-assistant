@@ -15,6 +15,8 @@ namespace SON.Desktop.Services
     {
         // Primary
         Home,
+        MyWork,
+        GoalsProjects,
         Chat,
         Voice,
         Memory,

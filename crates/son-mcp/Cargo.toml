@@ -15,6 +15,7 @@ serde.workspace = true
 serde_json.workspace = true
 son-security = { path = "../son-security" }
 son-tools = { path = "../son-tools" }
+son-windows = { path = "../son-windows" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

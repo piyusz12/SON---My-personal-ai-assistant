@@ -3476,6 +3476,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "son-security",
+ "son-windows",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3628,6 +3629,7 @@ dependencies = [
  "serde_json",
  "son-security",
  "son-tools",
+ "son-windows",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3647,6 +3649,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
  "walkdir",
 ]
 
@@ -3738,6 +3741,7 @@ name = "son-runtime"
 version = "3.0.0"
 dependencies = [
  "parking_lot",
+ "rusqlite",
  "serde",
  "serde_json",
  "son-config",
@@ -3747,6 +3751,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

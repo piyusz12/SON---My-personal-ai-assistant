@@ -23,7 +23,7 @@
 use crate::contracts::{
     ActionResult, ChatStreamWireEvent, InterfaceRequest, InterfaceResponse, OrchestrationStatus,
 };
-use crate::intent_router::{IntentRouter, IntentType};
+use crate::intent_router::IntentType;
 use crate::planner::ThinkingTracker;
 use crate::v5_platform::{filter_tools_for_agent_mode, ProfileRuntimeState, V5PlatformController};
 use parking_lot::{Mutex, RwLock};
@@ -50,7 +50,8 @@ use son_python_runtime::PythonRuntimeManager;
 use son_runtime::{
     AdaptiveResourceGovernor, CircuitBreakerRegistry, ComponentHealthState, EffectiveRuntimeLimits,
     EventBus, EventType, HealthMonitor, HealthSnapshot, ResourcePressureState,
-    ResourceTelemetrySample, StartupStage, SupervisionRegistry, TaskLifecycleState,
+    ResourceTelemetrySample, RuntimeLeaseStore, StartupStage, SupervisionRegistry,
+    TaskLifecycleState, UiLifecyclePosture,
 };
 use son_security::audit::AuditEventInput;
 use son_security::policy::RiskTier;
@@ -82,6 +83,7 @@ use tokio_util::sync::CancellationToken;
 
 const HEALTH_PROBE_CACHE_TTL: Duration = Duration::from_millis(1500);
 const STREAM_SESSION_TTL: Duration = Duration::from_secs(120);
+type ProfileEnginePair = (Arc<WorkflowEngine>, Arc<AutomationEngine>);
 
 const V5_PLATFORM_POLICY: &str = "PLATFORM POLICY: Act as an intelligent, reliable local-first Windows desktop AI assistant. Respect workspace bounds, explicit approval gates, user privacy controls, and connected provider limits. Never invent file paths, command outputs, provider capabilities, usage numbers, or external state not directly observed.";
 
@@ -182,6 +184,10 @@ pub struct SonOrchestrator {
     pub computer_router: Arc<ComputerUseRouter>,
     pub python_runtime: Arc<PythonRuntimeManager>,
     pub v5: Arc<V5PlatformController>,
+    pub lease_store: Arc<RuntimeLeaseStore>,
+    pub boot_id: String,
+    ui_posture: RwLock<UiLifecyclePosture>,
+    profile_engines: Mutex<HashMap<String, ProfileEnginePair>>,
     active_model_override: RwLock<Option<String>>,
     health_probe_cache: tokio::sync::Mutex<Option<Instant>>,
     active_cancels: Mutex<HashMap<String, CancellationToken>>,
@@ -251,6 +257,27 @@ impl SonOrchestrator {
 
         let v5 = Arc::new(V5PlatformController::open(&config.paths)?);
         let active_v5_state = v5.state_for_active(&registry)?;
+        let active_layout = v5
+            .profiles
+            .layout_for(&active_v5_state.profile_id)
+            .map_err(|e| e.to_string())?;
+        let _ = active_layout.ensure_all();
+        let boot_id = format!("orch_{}", uuid::Uuid::new_v4().simple());
+        let lease_store = Arc::new(RuntimeLeaseStore::open(
+            config.paths.data_dir.join("son_runtime_leases.db"),
+        )?);
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        let _ = lease_store.recover_stale_heartbeats(&boot_id, 60.0, now_epoch);
+        let _ = lease_store.acquire_or_renew_lease(
+            "orchestrator_runtime",
+            &boot_id,
+            &boot_id,
+            120.0,
+            now_epoch,
+            json!({ "profile_id": active_v5_state.profile_id }),
+        );
         active_v5_state.connectors.allow_tools_in_policy(&policy);
         // Align seeded default Ollama config with runtime son.toml host/model if uncustomized.
         if let Some(mut ollama_cfg) = active_v5_state
@@ -330,11 +357,26 @@ impl SonOrchestrator {
             Arc::clone(&policy),
             Arc::clone(&audit),
         ));
+        let wf_db_path = if active_v5_state.profile_id == "prof_default"
+            && !active_layout.workflows_dir.join("son_workflows.db").is_file()
+        {
+            config.paths.memory_dir.join("son_workflows.db")
+        } else {
+            active_layout.workflows_dir.join("son_workflows.db")
+        };
+        let auto_db_path = if active_v5_state.profile_id == "prof_default"
+            && !active_layout.routines_dir.join("son_automations.db").is_file()
+        {
+            config.paths.memory_dir.join("son_automations.db")
+        } else {
+            active_layout.routines_dir.join("son_automations.db")
+        };
+
         let mut wf_cfg = WorkflowEngineConfig::default();
         wf_cfg.planner.default_model = config.models.main_model.clone();
         wf_cfg.planner.context_window = (config.models.context_window as usize).clamp(2048, 8192);
         let workflow = WorkflowEngine::open(
-            config.paths.memory_dir.join("son_workflows.db"),
+            wf_db_path,
             wf_cfg,
             registry.clone(),
             Arc::clone(&policy),
@@ -366,7 +408,7 @@ impl SonOrchestrator {
         ));
 
         let automation = AutomationEngine::open(
-            config.paths.memory_dir.join("son_automations.db"),
+            auto_db_path,
             AutomationEngineConfig::default(),
             Arc::clone(&workflow),
             registry.clone(),
@@ -376,13 +418,18 @@ impl SonOrchestrator {
             Arc::clone(&audit),
             Arc::clone(&events),
             Arc::new(PerformanceMetrics::new()),
-            Arc::new(HealthMonitor::new()),
+            Arc::clone(&health),
             None,
             None,
         )
         .map_err(|e| format!("Failed opening AutomationEngine: {e}"))?;
 
         automation.set_governor(Arc::clone(&governor));
+        let mut initial_engines = HashMap::new();
+        initial_engines.insert(
+            active_v5_state.profile_id.clone(),
+            (Arc::clone(&workflow), Arc::clone(&automation)),
+        );
 
         let python_runtime = Arc::new(PythonRuntimeManager::new(
             Arc::clone(&config),
@@ -427,6 +474,10 @@ impl SonOrchestrator {
             computer_router,
             python_runtime,
             v5,
+            lease_store,
+            boot_id,
+            ui_posture: RwLock::new(UiLifecyclePosture::DesktopUiActive),
+            profile_engines: Mutex::new(initial_engines),
             active_model_override: RwLock::new(None),
             health_probe_cache: tokio::sync::Mutex::new(None),
             active_cancels: Mutex::new(HashMap::new()),
@@ -436,6 +487,48 @@ impl SonOrchestrator {
         orch.register_native_tools();
         crate::computer_use_tools::register_computer_use_tools(&orch);
         orch.register_python_worker_tools();
+        {
+            let orch_v = Arc::clone(&orch);
+            orch.vision.set_provider_route_hook(Arc::new(move |prompt, b64| {
+                let o = Arc::clone(&orch_v);
+                Box::pin(async move {
+                    let prof = o.v5.profiles.active_profile();
+                    let state = o.v5.state_for_profile(&prof.profile_id, &o.registry)?;
+                    let model = o.vision.active_vision_model();
+                    let req = UnifiedChatRequest {
+                        task_role: TaskRole::Vision,
+                        model,
+                        messages: vec![UnifiedChatMessage {
+                            role: "user".to_string(),
+                            content: prompt,
+                            images_base64: vec![b64],
+                            tool_call_id: None,
+                            tool_calls: Vec::new(),
+                        }],
+                        tools: Vec::new(),
+                        structured_schema: None,
+                        temperature: Some(0.1),
+                        max_tokens: None,
+                        has_file_attachments: false,
+                        has_image_attachments: true,
+                        uses_profile_memory: false,
+                        cloud_confirmed: false,
+                    };
+                    let resp = state
+                        .providers
+                        .execute(
+                            &req,
+                            prof.operating_mode,
+                            &prof.privacy,
+                            None,
+                            &CancellationToken::new(),
+                        )
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok((resp.model, resp.content))
+                })
+            }));
+        }
         let _ = orch.supervision.advance_stage(
             StartupStage::BackendServicesReady,
             "orchestrator & tools registered",
@@ -2616,6 +2709,136 @@ impl SonOrchestrator {
             .unwrap_or_else(|_| Arc::clone(&self.memory))
     }
 
+    /// Resolves (or lazily opens) profile-isolated `WorkflowEngine` and `AutomationEngine` under `profile_id`.
+    pub fn engines_for_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<(Arc<WorkflowEngine>, Arc<AutomationEngine>), String> {
+        if let Some(pair) = self.profile_engines.lock().get(profile_id).cloned() {
+            return Ok(pair);
+        }
+        let state = self.v5.state_for_profile(profile_id, &self.registry)?;
+        let layout = self
+            .v5
+            .profiles
+            .layout_for(profile_id)
+            .map_err(|e| e.to_string())?;
+        layout.ensure_all().map_err(|e| e.to_string())?;
+
+        let wf_db_path = if profile_id == "prof_default"
+            && !layout.workflows_dir.join("son_workflows.db").is_file()
+        {
+            self.config.paths.memory_dir.join("son_workflows.db")
+        } else {
+            layout.workflows_dir.join("son_workflows.db")
+        };
+        let auto_db_path = if profile_id == "prof_default"
+            && !layout.routines_dir.join("son_automations.db").is_file()
+        {
+            self.config.paths.memory_dir.join("son_automations.db")
+        } else {
+            layout.routines_dir.join("son_automations.db")
+        };
+
+        let mut wf_cfg = WorkflowEngineConfig::default();
+        wf_cfg.planner.default_model = self.config.models.main_model.clone();
+        wf_cfg.planner.context_window = (self.config.models.context_window as usize).clamp(2048, 8192);
+        let wf = WorkflowEngine::open(
+            wf_db_path,
+            wf_cfg,
+            self.registry.clone(),
+            Arc::clone(&self.policy),
+            Arc::clone(&self.identity),
+            Arc::clone(&self.sessions),
+            Arc::clone(&self.approvals),
+            Arc::clone(&self.audit),
+            Arc::clone(&self.router),
+            Arc::clone(&state.memory),
+            Arc::clone(&self.ollama),
+            Arc::clone(&self.gpu),
+            Arc::clone(&self.events),
+            self.config.models.embed_model.clone(),
+            CancellationToken::new(),
+        )
+        .map_err(|e| format!("Failed opening profile WorkflowEngine '{profile_id}': {e}"))?;
+        let _ = wf.recover_on_startup();
+
+        let auto = AutomationEngine::open(
+            auto_db_path,
+            AutomationEngineConfig::default(),
+            Arc::clone(&wf),
+            self.registry.clone(),
+            Arc::clone(&self.policy),
+            Arc::clone(&self.identity),
+            Arc::clone(&self.sessions),
+            Arc::clone(&self.audit),
+            Arc::clone(&self.events),
+            Arc::new(PerformanceMetrics::new()),
+            Arc::clone(&self.health),
+            None,
+            None,
+        )
+        .map_err(|e| format!("Failed opening profile AutomationEngine '{profile_id}': {e}"))?;
+        auto.set_governor(Arc::clone(&self.governor));
+
+        let pair = (Arc::clone(&wf), Arc::clone(&auto));
+        self.profile_engines
+            .lock()
+            .insert(profile_id.to_string(), (wf, auto));
+        Ok(pair)
+    }
+
+    pub fn active_workflow(&self) -> Arc<WorkflowEngine> {
+        let pid = self.v5.profiles.active_profile_id();
+        self.engines_for_profile(&pid)
+            .map(|(w, _)| w)
+            .unwrap_or_else(|_| Arc::clone(&self.workflow))
+    }
+
+    pub fn active_automation(&self) -> Arc<AutomationEngine> {
+        let pid = self.v5.profiles.active_profile_id();
+        self.engines_for_profile(&pid)
+            .map(|(_, a)| a)
+            .unwrap_or_else(|_| Arc::clone(&self.automation))
+    }
+
+    pub fn set_ui_posture(&self, posture: UiLifecyclePosture) {
+        *self.ui_posture.write() = posture;
+    }
+
+    pub fn ui_posture(&self) -> UiLifecyclePosture {
+        *self.ui_posture.read()
+    }
+
+    pub fn runtime_lifecycle_snapshot(&self) -> Value {
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        let posture = self.ui_posture();
+        let _ = self.lease_store.acquire_or_renew_lease(
+            "orchestrator_runtime",
+            &self.boot_id,
+            &self.boot_id,
+            120.0,
+            now_epoch,
+            json!({ "posture": posture.as_str(), "profile_id": self.v5.profiles.active_profile_id() }),
+        );
+        json!({
+            "boot_id": self.boot_id,
+            "ui_posture": posture.as_str(),
+            "background_continuing_when_ui_closed": !matches!(
+                posture,
+                UiLifecyclePosture::FullShutdownRequested | UiLifecyclePosture::BackgroundRuntimePaused
+            ),
+            "active_profile_id": self.v5.profiles.active_profile_id(),
+            "leases": self.lease_store.list_leases().unwrap_or_default(),
+            "heartbeats": self.lease_store.list_heartbeats().unwrap_or_default(),
+            "supervised_tasks": self.supervision.tasks_snapshot(),
+            "startup_stages": self.supervision.startup_stages(),
+            "automation_ticks": self.active_automation().background_tick_count(),
+        })
+    }
+
     /// Execute one validated user/system request via fast-path tool routing or the provider-agnostic V5 ReAct loop.
     /// Registers an in-flight stream session & cancellation token.
     pub fn register_stream_session(
@@ -2796,9 +3019,61 @@ impl SonOrchestrator {
             };
         }
 
-        let intent = IntentRouter::classify(&req.message);
+        let resolved_intent =
+            crate::agent_engine::AgentIntentResolver::resolve(req, agent_mode, &profile_rec);
+        let intent = resolved_intent.classification.clone();
         self.thinking
             .record("intent", format!("{:?}: {}", intent.intent, intent.reason));
+
+        if intent.intent != IntentType::Command {
+            if let Some(clar) = resolved_intent.clarification.as_ref() {
+                let mut m = base_meta.clone();
+                m.insert(
+                    "duration_ms".to_string(),
+                    json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                );
+                m.insert("execution_path".to_string(), json!("clarification_needed"));
+                m.insert("clarification".to_string(), json!(clar));
+                let numbered: Vec<String> = clar
+                    .questions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| format!("{}. {q}", i + 1))
+                    .collect();
+                let msg = format!(
+                    "Before I proceed, please clarify a quick detail ({}):\n{}",
+                    clar.reason,
+                    numbered.join("\n")
+                );
+                return InterfaceResponse {
+                    request_id: req.request_id.clone(),
+                    status: OrchestrationStatus::PendingApproval,
+                    response_text: msg,
+                    tool_results: Vec::new(),
+                    pending_approval: Some(json!({
+                        "type": "clarification",
+                        "reason": clar.reason,
+                        "missing_fields": clar.missing_fields,
+                        "questions": clar.questions,
+                    })),
+                    error: None,
+                    execution_metadata: m,
+                };
+            }
+        }
+
+        let loop_limits = crate::agent_engine::AgentLoopLimits::from_request_metadata(
+            req,
+            self.config.models.max_tool_turns as usize,
+        );
+        let mut loop_guard = crate::agent_engine::AgentLoopGuard::new(loop_limits.clone());
+        let mut agent_plan = crate::agent_engine::AgentPlanner::build_initial_plan(
+            &req.message,
+            &resolved_intent,
+            &loop_limits,
+        );
+        let mut agent_verifications: Vec<crate::agent_engine::OutcomeVerificationResult> =
+            Vec::new();
 
         let approval_id = req
             .metadata
@@ -3051,6 +3326,88 @@ impl SonOrchestrator {
                     execution_metadata: m,
                 };
             }
+            if let Err(stop_reason) = loop_guard.begin_iteration(&cancel) {
+                let mut m = base_meta.clone();
+                m.insert(
+                    "duration_ms".to_string(),
+                    json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                );
+                m.insert("execution_path".to_string(), json!("agent_loop_guard"));
+                let summary = crate::agent_engine::ResponseComposer::build_summary(
+                    &agent_plan,
+                    resolved_intent.task_role,
+                    &loop_guard,
+                    &agent_verifications,
+                    Some(&self.audit),
+                    &profile_rec.profile_id,
+                    &req.request_id,
+                );
+                m.insert("agent_engine".to_string(), json!(summary));
+                return InterfaceResponse {
+                    request_id: req.request_id.clone(),
+                    status: if stop_reason == crate::agent_engine::LoopTerminationReason::CancelledByOperator {
+                        OrchestrationStatus::Cancelled
+                    } else {
+                        OrchestrationStatus::Success
+                    },
+                    response_text: crate::agent_engine::ResponseComposer::compose_final_text(
+                        "",
+                        &tool_results,
+                        &agent_verifications,
+                        stop_reason,
+                    ),
+                    tool_results,
+                    pending_approval,
+                    error: None,
+                    execution_metadata: m,
+                };
+            }
+            if loop_guard.iterations_used == 1 {
+                if let Some(sys_msg) = messages.first_mut() {
+                    if sys_msg.role == "system" && !sys_msg.content.contains("[WORK & PROJECT CONTEXT]") {
+                        let mut extra = String::new();
+                        if !profile_rec.work_context.trim().is_empty()
+                            || !profile_rec.project_context.trim().is_empty()
+                        {
+                            extra.push_str("\n\n[WORK & PROJECT CONTEXT]");
+                            if !profile_rec.work_context.trim().is_empty() {
+                                extra.push_str(&format!("\nWork context: {}", profile_rec.work_context.trim()));
+                            }
+                            if !profile_rec.project_context.trim().is_empty() {
+                                extra.push_str(&format!("\nProject context: {}", profile_rec.project_context.trim()));
+                            }
+                        }
+                        if let Ok(goals_sum) = active_mem.structured.active_goals_summary(5) {
+                            if !goals_sum.trim().is_empty() {
+                                extra.push_str(&format!("\n\n[ACTIVE GOALS]\n{goals_sum}"));
+                            }
+                        }
+                        if let Some(cid) = req.conversation_id.as_deref().filter(|c| !c.trim().is_empty()) {
+                            if let Ok(side_msgs) = active_mem.structured.get_conversation_messages(cid, 6) {
+                                if !side_msgs.is_empty() {
+                                    let lines: Vec<String> = side_msgs
+                                        .iter()
+                                        .map(|m| format!("{}: {}", m.role, m.content))
+                                        .collect();
+                                    extra.push_str(&format!("\n\n[THREAD HISTORY ({cid})]\n{}", lines.join("\n")));
+                                }
+                            }
+                            if let Ok(shared) = active_mem.structured.get_shared_cross_conversation_context(cid, &req.message, 3) {
+                                if !shared.is_empty() {
+                                    let lines: Vec<String> = shared
+                                        .iter()
+                                        .map(|m| format!("- ({}): {}", m.conversation_id, m.content))
+                                        .collect();
+                                    extra.push_str(&format!("\n\n[CROSS-CONVERSATION CONTEXT]\n{}", lines.join("\n")));
+                                }
+                            }
+                        }
+                        if !extra.is_empty() {
+                            sys_msg.content.push_str(&extra);
+                        }
+                    }
+                }
+            }
             let chat_req = UnifiedChatRequest {
                 task_role,
                 model: requested_model.clone(),
@@ -3122,6 +3479,39 @@ impl SonOrchestrator {
                             OperationErrorClass::None,
                             None,
                         );
+                    }
+                    let budget_res = loop_guard.record_usage(&r.usage, r.estimated_cost_usd);
+                    if budget_res.is_err() {
+                        let mut m = base_meta.clone();
+                        m.insert("execution_path".to_string(), json!("agent_budget_limit"));
+                        m.insert(
+                            "duration_ms".to_string(),
+                            json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
+                        );
+                        let summary = crate::agent_engine::ResponseComposer::build_summary(
+                            &agent_plan,
+                            resolved_intent.task_role,
+                            &loop_guard,
+                            &agent_verifications,
+                            Some(&self.audit),
+                            &profile_rec.profile_id,
+                            &req.request_id,
+                        );
+                        m.insert("agent_engine".to_string(), json!(summary));
+                        return InterfaceResponse {
+                            request_id: req.request_id.clone(),
+                            status: OrchestrationStatus::Success,
+                            response_text: crate::agent_engine::ResponseComposer::compose_final_text(
+                                &r.content,
+                                &tool_results,
+                                &agent_verifications,
+                                loop_guard.termination_reason,
+                            ),
+                            tool_results,
+                            pending_approval,
+                            error: None,
+                            execution_metadata: m,
+                        };
                     }
                     r
                 }
@@ -3230,7 +3620,8 @@ impl SonOrchestrator {
             if resp.tool_calls.is_empty() {
                 let text = resp.content.clone();
                 if privacy.memory_enabled {
-                    active_mem.record_exchange(&req.message, &text);
+                    let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
+                    active_mem.record_conversation_exchange(cid, &req.message, &text);
                 }
                 let mut m = base_meta.clone();
                 m.insert("provider_id".to_string(), json!(resp.provider_id));
@@ -3255,6 +3646,32 @@ impl SonOrchestrator {
                     json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
                 );
                 m.insert("execution_path".to_string(), json!("provider_router"));
+                agent_plan.mark_step(
+                    "step_gather",
+                    crate::agent_engine::PlanStepStatus::Verified,
+                    None,
+                );
+                agent_plan.mark_step(
+                    "step_synthesize",
+                    crate::agent_engine::PlanStepStatus::Verified,
+                    None,
+                );
+                let summary = crate::agent_engine::ResponseComposer::build_summary(
+                    &agent_plan,
+                    resolved_intent.task_role,
+                    &loop_guard,
+                    &agent_verifications,
+                    Some(&self.audit),
+                    &profile_rec.profile_id,
+                    &req.request_id,
+                );
+                m.insert("agent_engine".to_string(), json!(summary));
+                let composed = crate::agent_engine::ResponseComposer::compose_final_text(
+                    &text,
+                    &tool_results,
+                    &agent_verifications,
+                    crate::agent_engine::LoopTerminationReason::Completed,
+                );
 
                 let mut evt_payload = BTreeMap::new();
                 evt_payload.insert("provider_id".to_string(), json!(resp.provider_id));
@@ -3268,7 +3685,7 @@ impl SonOrchestrator {
                 return InterfaceResponse {
                     request_id: req.request_id.clone(),
                     status: OrchestrationStatus::Success,
-                    response_text: text,
+                    response_text: composed,
                     tool_results,
                     pending_approval,
                     error: None,
@@ -3285,20 +3702,88 @@ impl SonOrchestrator {
             });
 
             for call in resp.tool_calls {
-                if cancel.is_cancelled() {
+                if loop_guard.reserve_tool_call(&cancel).is_err() {
                     break;
                 }
                 let tool_name = call.name;
+                if let crate::agent_engine::PolicyMediationDecision::Denied { reason } =
+                    crate::agent_engine::PolicyMediator::mediate_tool_call(
+                        &tool_name,
+                        agent_mode,
+                        &self.registry,
+                    )
+                {
+                    let denied = ActionResult {
+                        success: false,
+                        output: String::new(),
+                        tool_name: tool_name.clone(),
+                        requires_approval: false,
+                        approval_id: None,
+                        risk_tier: "Denied".to_string(),
+                        error: Some(reason.clone()),
+                        execution_metadata: BTreeMap::new(),
+                    };
+                    tool_results.push(denied);
+                    messages.push(UnifiedChatMessage {
+                        role: "tool".to_string(),
+                        content: format!("Policy denied: {reason}"),
+                        images_base64: Vec::new(),
+                        tool_call_id: Some(call.id),
+                        tool_calls: Vec::new(),
+                    });
+                    continue;
+                }
                 if let Some(sess) = &stream {
                     sess.push(ChatStreamWireEvent::Phase {
                         label: format!("Running tool `{tool_name}`..."),
                     });
                 }
-                let res = self
+                let (_step_type, idempotency, verif_rule) =
+                    crate::agent_engine::classify_tool_contract(&tool_name);
+                let mut res = self
                     .router
-                    .route(&tool_name, call.arguments, &exec_ctx)
+                    .route(&tool_name, call.arguments.clone(), &exec_ctx)
                     .await;
-                let action_res = to_action_result(&res);
+                let mut obs = crate::agent_engine::ToolObserver::observe(&call.arguments, &res);
+                let mut verif = crate::agent_engine::OutcomeVerifier::verify(verif_rule, &obs);
+                if !verif.verified {
+                    if let crate::agent_engine::RecoveryAction::RetrySameStep { delay_ms, .. } =
+                        crate::agent_engine::RecoveryManager::decide(
+                            idempotency,
+                            0,
+                            loop_limits.max_retries_per_step,
+                            &obs,
+                            &verif,
+                        )
+                    {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        res = self
+                            .router
+                            .route(&tool_name, call.arguments.clone(), &exec_ctx)
+                            .await;
+                        obs = crate::agent_engine::ToolObserver::observe(&call.arguments, &res);
+                        verif = crate::agent_engine::OutcomeVerifier::verify(verif_rule, &obs);
+                    }
+                }
+                agent_verifications.push(verif.clone());
+                agent_plan.mark_step(
+                    "step_execute",
+                    if verif.verified {
+                        crate::agent_engine::PlanStepStatus::Verified
+                    } else {
+                        crate::agent_engine::PlanStepStatus::Failed
+                    },
+                    Some(format!("{}: {}", tool_name, verif.reason)),
+                );
+                let mut action_res = to_action_result(&res);
+                action_res.execution_metadata.insert(
+                    "outcome_verified".to_string(),
+                    json!(verif.verified),
+                );
+                action_res.execution_metadata.insert(
+                    "verification_reason".to_string(),
+                    json!(verif.reason),
+                );
                 if let Some(sess) = &stream {
                     sess.push(ChatStreamWireEvent::ToolResult {
                         tool_name: tool_name.clone(),
@@ -3333,11 +3818,17 @@ impl SonOrchestrator {
                         execution_metadata: m,
                     };
                 }
-                let serialized = match (&res.output, &res.error) {
+                let mut serialized = match (&res.output, &res.error) {
                     (Some(out), _) => serde_json::to_string(out).unwrap_or_default(),
                     (None, Some(err)) => format!("Error: {err}"),
                     _ => "ok".to_string(),
                 };
+                if !verif.verified {
+                    serialized.push_str(&format!(
+                        "\n[OutcomeVerifier: UNVERIFIED - {}]",
+                        verif.reason
+                    ));
+                }
                 messages.push(UnifiedChatMessage {
                     role: "tool".to_string(),
                     content: serialized,
@@ -3400,33 +3891,15 @@ impl SonOrchestrator {
                 final_text = synth_resp.content;
             }
         }
-        if final_text.is_empty() {
-            if tool_results.is_empty() {
-                final_text = "Completed execution.".to_string();
-            } else {
-                let summary_lines: Vec<String> = tool_results
-                    .iter()
-                    .map(|t| {
-                        let status = if t.success { "succeeded" } else { "failed" };
-                        let preview = if t.output.len() > 200 {
-                            let end = t
-                                .output
-                                .char_indices()
-                                .take_while(|(i, _)| *i < 200)
-                                .last()
-                                .map_or(0, |(i, c)| i + c.len_utf8());
-                            format!("{}...", &t.output[..end])
-                        } else {
-                            t.output.clone()
-                        };
-                        format!("- {} ({}): {}", t.tool_name, status, preview)
-                    })
-                    .collect();
-                final_text = format!("Completed tool steps:\n{}", summary_lines.join("\n"));
-            }
-        }
+        final_text = crate::agent_engine::ResponseComposer::compose_final_text(
+            &final_text,
+            &tool_results,
+            &agent_verifications,
+            crate::agent_engine::LoopTerminationReason::MaxIterationsReached,
+        );
         if privacy.memory_enabled {
-            active_mem.record_exchange(&req.message, &final_text);
+            let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
+            active_mem.record_conversation_exchange(cid, &req.message, &final_text);
         }
 
         let mut m = base_meta;
@@ -3435,6 +3908,16 @@ impl SonOrchestrator {
             json!((start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0),
         );
         m.insert("execution_path".to_string(), json!("tool_loop_limit"));
+        let summary = crate::agent_engine::ResponseComposer::build_summary(
+            &agent_plan,
+            resolved_intent.task_role,
+            &loop_guard,
+            &agent_verifications,
+            Some(&self.audit),
+            &profile_rec.profile_id,
+            &req.request_id,
+        );
+        m.insert("agent_engine".to_string(), json!(summary));
         InterfaceResponse {
             request_id: req.request_id.clone(),
             status: OrchestrationStatus::Success,
