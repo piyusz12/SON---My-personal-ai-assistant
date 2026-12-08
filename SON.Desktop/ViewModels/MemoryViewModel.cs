@@ -256,6 +256,28 @@ namespace SON.Desktop.ViewModels
                     : "Profile memory persistence paused (new chats will not recall or store personal memory).";
             }
         }
+
+        [RelayCommand]
+        public async Task PinSelectedFactAsync()
+        {
+            if (SelectedFact == null || !_ipcClient.IsConnected) return;
+            if (await _ipcClient.PinMemoryFactAsync(SelectedFact.Id, true))
+            {
+                StatusMessage = $"Pinned memory #{SelectedFact.Id} (protected from expiration/decay).";
+            }
+        }
+
+        [RelayCommand]
+        public async Task ExcludeSelectedFactAsync()
+        {
+            if (SelectedFact == null || !_ipcClient.IsConnected) return;
+            long fid = SelectedFact.Id;
+            if (await _ipcClient.ExcludeMemoryFactAsync(fid, true))
+            {
+                await LoadFactsAsync();
+                StatusMessage = $"Excluded memory #{fid} from prompt recall.";
+            }
+        }
     }
 }
 

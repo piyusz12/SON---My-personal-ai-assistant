@@ -1686,6 +1686,96 @@ namespace SON.Desktop.Services
             return IsSuccessStatus(resp);
         }
 
+        public async Task<ConnectorSummaryDto?> SetConnectorPermissionPolicyAsync(string connectorId, string permissionTier, List<string> allowedOperations, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.set_permission_policy", new { connector_id = connectorId, permission_tier = permissionTier, allowed_operations = allowedOperations }, cancellationToken);
+            return DeserializeNested<ConnectorSummaryDto>(resp, "connector");
+        }
+
+        public async Task<bool> PinMemoryFactAsync(long id, bool pinned, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("memory.pin", new { id, pinned }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<bool> ExcludeMemoryFactAsync(long id, bool excluded, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("memory.exclude", new { id, excluded }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<List<ProjectDto>> ListProjectsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.list", new { }, cancellationToken);
+            return DeserializeNested<List<ProjectDto>>(resp, "projects") ?? new();
+        }
+
+        public async Task<ProjectDto?> CreateProjectAsync(string name, string description, string? workspacePath = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.create", new { name, description, workspace_path = workspacePath }, cancellationToken);
+            return DeserializeNested<ProjectDto>(resp, "project");
+        }
+
+        public async Task<List<GoalDto>> ListGoalsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("goal.list", new { }, cancellationToken);
+            return DeserializeNested<List<GoalDto>>(resp, "goals") ?? new();
+        }
+
+        public async Task<GoalDto?> CreateGoalAsync(string title, string description, string? projectId = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("goal.create", new { title, description, project_id = projectId }, cancellationToken);
+            return DeserializeNested<GoalDto>(resp, "goal");
+        }
+
+        public async Task<MilestoneDto?> AddMilestoneAsync(string goalId, string title, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("goal.add_milestone", new { goal_id = goalId, title }, cancellationToken);
+            return DeserializeNested<MilestoneDto>(resp, "milestone");
+        }
+
+        public async Task<GoalDto?> CompleteMilestoneAsync(string milestoneId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("goal.complete_milestone", new { milestone_id = milestoneId }, cancellationToken);
+            return DeserializeNested<GoalDto>(resp, "goal");
+        }
+
+        public async Task<GoalExecutionBlueprintDto?> ConvertGoalToPlanAsync(string goalId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("goal.to_plan", new { goal_id = goalId }, cancellationToken);
+            return DeserializeNested<GoalExecutionBlueprintDto>(resp, "plan");
+        }
+
+        public async Task<MonitoringSummaryDto?> GetMonitoringSummaryAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("monitoring.summary", new { }, cancellationToken);
+            return DeserializePayload<MonitoringSummaryDto>(resp);
+        }
+
+        public async Task<ArtifactVerificationDto?> VerifyArtifactAsync(string path, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("research.verify_artifact", new { path }, cancellationToken);
+            return DeserializeNested<ArtifactVerificationDto>(resp, "artifact");
+        }
+
+        public async Task<List<ConversationRecordDto>> ListConversationsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("conversation.list", new { }, cancellationToken);
+            return DeserializeNested<List<ConversationRecordDto>>(resp, "conversations") ?? new();
+        }
+
+        public async Task<ConversationRecordDto?> CreateConversationAsync(string? title = null, string? projectId = null, string? goalId = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("conversation.create", new { title, project_id = projectId, goal_id = goalId }, cancellationToken);
+            return DeserializeNested<ConversationRecordDto>(resp, "conversation");
+        }
+
+        public async Task<bool> SetRuntimePostureAsync(string posture, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("runtime.set_posture", new { posture }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
         private static T? DeserializePayload<T>(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object)

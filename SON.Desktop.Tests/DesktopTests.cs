@@ -1219,6 +1219,120 @@ namespace SON.Desktop.Tests
             return Task.FromResult(true);
         }
 
+        public List<ProjectDto> MockProjects { get; } = new();
+        public List<GoalDto> MockGoals { get; } = new();
+        public List<ConversationRecordDto> MockConversations { get; } = new();
+        public string LastRuntimePosture { get; set; } = "desktop_ui_active";
+
+        public Task<ConnectorSummaryDto?> SetConnectorPermissionPolicyAsync(string connectorId, string permissionTier, List<string> allowedOperations, CancellationToken cancellationToken = default)
+        {
+            var target = MockConnectors.FirstOrDefault(c => c.ConnectorId == connectorId);
+            if (target == null) return Task.FromResult<ConnectorSummaryDto?>(null);
+            target.PermissionTier = permissionTier;
+            target.ReadOnly = permissionTier == "read_only";
+            target.AllowedOperations = allowedOperations;
+            return Task.FromResult<ConnectorSummaryDto?>(target);
+        }
+
+        public Task<bool> PinMemoryFactAsync(long id, bool pinned, CancellationToken cancellationToken = default)
+            => Task.FromResult(MockFacts.Any(f => f.Id == id));
+
+        public Task<bool> ExcludeMemoryFactAsync(long id, bool excluded, CancellationToken cancellationToken = default)
+        {
+            int removed = excluded ? MockFacts.RemoveAll(f => f.Id == id) : 0;
+            return Task.FromResult(removed > 0 || !excluded);
+        }
+
+        public Task<List<ProjectDto>> ListProjectsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockProjects.ToList());
+
+        public Task<ProjectDto?> CreateProjectAsync(string name, string description, string? workspacePath = null, CancellationToken cancellationToken = default)
+        {
+            var prj = new ProjectDto { ProjectId = $"prj_{MockProjects.Count + 1}", Name = name, Description = description, WorkspacePath = workspacePath };
+            MockProjects.Add(prj);
+            return Task.FromResult<ProjectDto?>(prj);
+        }
+
+        public Task<List<GoalDto>> ListGoalsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockGoals.ToList());
+
+        public Task<GoalDto?> CreateGoalAsync(string title, string description, string? projectId = null, CancellationToken cancellationToken = default)
+        {
+            var g = new GoalDto { GoalId = $"goal_{MockGoals.Count + 1}", ProjectId = projectId, Title = title, Description = description };
+            MockGoals.Add(g);
+            return Task.FromResult<GoalDto?>(g);
+        }
+
+        public Task<MilestoneDto?> AddMilestoneAsync(string goalId, string title, CancellationToken cancellationToken = default)
+        {
+            var g = MockGoals.FirstOrDefault(x => x.GoalId == goalId);
+            if (g == null) return Task.FromResult<MilestoneDto?>(null);
+            var m = new MilestoneDto { MilestoneId = $"ms_{g.Milestones.Count + 1}", GoalId = goalId, Title = title };
+            g.Milestones.Add(m);
+            return Task.FromResult<MilestoneDto?>(m);
+        }
+
+        public Task<GoalDto?> CompleteMilestoneAsync(string milestoneId, CancellationToken cancellationToken = default)
+        {
+            var g = MockGoals.FirstOrDefault(x => x.Milestones.Any(m => m.MilestoneId == milestoneId));
+            if (g == null) return Task.FromResult<GoalDto?>(null);
+            var ms = g.Milestones.First(m => m.MilestoneId == milestoneId);
+            ms.Status = "completed";
+            int done = g.Milestones.Count(m => m.Status == "completed");
+            g.ProgressPercent = g.Milestones.Count > 0 ? Math.Round(done * 100.0 / g.Milestones.Count, 1) : 100.0;
+            return Task.FromResult<GoalDto?>(g);
+        }
+
+        public Task<GoalExecutionBlueprintDto?> ConvertGoalToPlanAsync(string goalId, CancellationToken cancellationToken = default)
+        {
+            var g = MockGoals.FirstOrDefault(x => x.GoalId == goalId);
+            if (g == null) return Task.FromResult<GoalExecutionBlueprintDto?>(null);
+            return Task.FromResult<GoalExecutionBlueprintDto?>(new GoalExecutionBlueprintDto
+            {
+                GoalId = g.GoalId,
+                GoalTitle = g.Title,
+                WorkflowObjective = g.Description,
+                Steps = g.Milestones.Where(m => !m.IsCompleted).Select((m, idx) => new GoalPlanStepDto { StepIndex = idx + 1, Title = m.Title, ExpectedOutcome = "Completed" }).ToList()
+            });
+        }
+
+        public Task<MonitoringSummaryDto?> GetMonitoringSummaryAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<MonitoringSummaryDto?>(new MonitoringSummaryDto
+            {
+                OverdueGoals = MockGoals.Where(g => g.Status != "completed").Take(1).ToList(),
+                PendingApprovalsCount = 1,
+                PendingApprovals = new List<ApprovalItem> { new() { ApprovalId = "appr_1", ToolName = "conn.github.create_issue" } },
+                UnavailableServices = new List<string>()
+            });
+
+        public Task<ArtifactVerificationDto?> VerifyArtifactAsync(string path, CancellationToken cancellationToken = default)
+            => Task.FromResult<ArtifactVerificationDto?>(new ArtifactVerificationDto
+            {
+                Path = path,
+                Exists = true,
+                NonEmpty = true,
+                ByteSize = 512,
+                Format = "docx",
+                StructurallyValid = true,
+                Detail = "Verified OpenXML header."
+            });
+
+        public Task<List<ConversationRecordDto>> ListConversationsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(MockConversations.ToList());
+
+        public Task<ConversationRecordDto?> CreateConversationAsync(string? title = null, string? projectId = null, string? goalId = null, CancellationToken cancellationToken = default)
+        {
+            var c = new ConversationRecordDto { ConversationId = $"conv_{MockConversations.Count + 1}", Title = title ?? "Side Chat", ProjectId = projectId, GoalId = goalId };
+            MockConversations.Add(c);
+            return Task.FromResult<ConversationRecordDto?>(c);
+        }
+
+        public Task<bool> SetRuntimePostureAsync(string posture, CancellationToken cancellationToken = default)
+        {
+            LastRuntimePosture = posture;
+            return Task.FromResult(true);
+        }
+
         public void Dispose() { }
     }
 

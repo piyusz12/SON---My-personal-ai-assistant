@@ -17,6 +17,7 @@
 use crate::circuit_breaker::CircuitBreakerRegistry;
 use crate::event_bus::{EventBus, EventType};
 use crate::health::{ComponentHealthState, HealthMonitor, ServiceStatus};
+use crate::lease_store::{RuntimeLeaseRecord, RuntimeLeaseStore, TaskHeartbeatRecord};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use son_config::SonConfig;
@@ -46,6 +47,56 @@ pub enum RuntimeError {
 
     #[error("Shutdown timed out while waiting for managed background tasks")]
     ShutdownTimeout,
+
+    #[error("Runtime storage failure: {0}")]
+    Storage(String),
+}
+
+/// Explicit UI vs. background daemon lifecycle posture for desktop & tray transitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLifecyclePosture {
+    #[default]
+    DesktopUiActive,
+    UiClosedTrayResidentBackgroundActive,
+    BackgroundRuntimePaused,
+    FullShutdownRequested,
+}
+
+impl UiLifecyclePosture {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DesktopUiActive => "desktop_ui_active",
+            Self::UiClosedTrayResidentBackgroundActive => "ui_closed_tray_resident_background_active",
+            Self::BackgroundRuntimePaused => "background_runtime_paused",
+            Self::FullShutdownRequested => "full_shutdown_requested",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "desktop_ui_active" | "active" | "ui_open" => Some(Self::DesktopUiActive),
+            "ui_closed_tray_resident_background_active" | "tray" | "ui_closed" | "background_active" => {
+                Some(Self::UiClosedTrayResidentBackgroundActive)
+            }
+            "background_runtime_paused" | "paused" => Some(Self::BackgroundRuntimePaused),
+            "full_shutdown_requested" | "shutdown" | "exit" => Some(Self::FullShutdownRequested),
+            _ => None,
+        }
+    }
+}
+
+/// Consolidated runtime health, lease, heartbeat, and UI lifecycle snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeLifecycleReport {
+    pub boot_id: String,
+    pub posture: UiLifecyclePosture,
+    pub background_continuing_when_ui_closed: bool,
+    pub active_leases: Vec<RuntimeLeaseRecord>,
+    pub persisted_heartbeats: Vec<TaskHeartbeatRecord>,
+    pub stale_recovered_tasks: Vec<TaskHeartbeatRecord>,
+    pub supervised_tasks: Vec<SupervisedTaskRecord>,
+    pub startup_stages: Vec<StartupStageStatus>,
 }
 
 /// Ordered boot readiness milestones checked via `required_prerequisite`.
@@ -355,6 +406,7 @@ impl SupervisionRegistry {
 /// Structured runtime supervisor owning shared services, managed tasks, circuit breakers, diagnostics, and clean cancellation.
 #[derive(Debug)]
 pub struct RuntimeSupervisor {
+    pub boot_id: String,
     pub config: Arc<SonConfig>,
     pub event_bus: Arc<EventBus>,
     pub health: Arc<HealthMonitor>,
@@ -362,14 +414,32 @@ pub struct RuntimeSupervisor {
     pub diagnostics: Arc<DiagnosticBuffer>,
     pub circuit_breakers: Arc<CircuitBreakerRegistry>,
     pub registry: Arc<SupervisionRegistry>,
+    pub lease_store: Arc<RuntimeLeaseStore>,
+    pub ui_posture: RwLock<UiLifecyclePosture>,
+    stale_recovered_on_boot: RwLock<Vec<TaskHeartbeatRecord>>,
     shutdown_token: CancellationToken,
     tasks: JoinSet<(&'static str, Result<(), String>)>,
 }
 
 impl RuntimeSupervisor {
-    /// Build a supervisor from validated `SonConfig`.
+    /// Build a supervisor from validated `SonConfig`, recovering stale leases/heartbeats from prior boots.
     pub fn new(config: SonConfig) -> Result<Self, RuntimeError> {
         config.paths.ensure_directories()?;
+        let boot_id = format!("boot_{}", uuid::Uuid::new_v4().simple());
+        let lease_db_path = config.paths.data_dir.join("son_runtime_leases.db");
+        let lease_store =
+            Arc::new(RuntimeLeaseStore::open(lease_db_path).map_err(RuntimeError::Storage)?);
+        let stale_recovered = lease_store
+            .recover_stale_heartbeats(&boot_id, 60.0, now_epoch_secs())
+            .unwrap_or_default();
+        let _ = lease_store.acquire_or_renew_lease(
+            "runtime_supervisor",
+            &boot_id,
+            &boot_id,
+            120.0,
+            now_epoch_secs(),
+            serde_json::json!({ "recovered_stale": stale_recovered.len() }),
+        );
         let event_bus = Arc::new(EventBus::new(config.runtime.event_bus_capacity));
         let health = Arc::new(HealthMonitor::new());
         let metrics = Arc::new(PerformanceMetrics::new());
@@ -395,9 +465,16 @@ impl RuntimeSupervisor {
             ComponentHealthState::Healthy,
             true,
             true,
-            vec!["bounded_restart".to_string(), "circuit_breaker".to_string()],
+            vec![
+                "bounded_restart".to_string(),
+                "circuit_breaker".to_string(),
+                "sqlite_leases".to_string(),
+            ],
             0.0,
-            "supervision registry active",
+            format!(
+                "supervision registry & durable lease store active (recovered_stale={})",
+                stale_recovered.len()
+            ),
             OperationErrorClass::None,
             None,
         );
@@ -409,9 +486,14 @@ impl RuntimeSupervisor {
                 format!("{:?}", config.runtime.backend_engine).to_lowercase(),
             ),
         );
+        start_payload.insert(
+            "boot_id".to_string(),
+            serde_json::Value::String(boot_id.clone()),
+        );
         event_bus.publish(EventType::SonStarted, "runtime", start_payload, None, None);
 
         Ok(Self {
+            boot_id,
             config: Arc::new(config),
             event_bus,
             health,
@@ -419,9 +501,63 @@ impl RuntimeSupervisor {
             diagnostics,
             circuit_breakers,
             registry,
+            lease_store,
+            ui_posture: RwLock::new(UiLifecyclePosture::DesktopUiActive),
+            stale_recovered_on_boot: RwLock::new(stale_recovered),
             shutdown_token: CancellationToken::new(),
             tasks: JoinSet::new(),
         })
+    }
+
+    pub fn set_ui_posture(&self, posture: UiLifecyclePosture) {
+        *self.ui_posture.write() = posture;
+    }
+
+    pub fn ui_posture(&self) -> UiLifecyclePosture {
+        *self.ui_posture.read()
+    }
+
+    /// Persist a supervised task heartbeat into `son_runtime_leases.db` as well as in-memory registry.
+    pub fn record_task_heartbeat(&self, task_id: &str, detail: &str) {
+        self.registry.heartbeat(task_id);
+        let snap = self.registry.tasks_snapshot();
+        if let Some(t) = snap.into_iter().find(|r| r.task_id == task_id) {
+            let _ = self.lease_store.record_heartbeat(
+                &t.task_id,
+                &t.task_type,
+                &format!("{:?}", t.state),
+                &self.boot_id,
+                now_epoch_secs(),
+                t.restart_count,
+                detail,
+            );
+        }
+    }
+
+    /// Renew coordinator lease and return complete runtime lifecycle snapshot.
+    pub fn lifecycle_report(&self) -> RuntimeLifecycleReport {
+        let _ = self.lease_store.acquire_or_renew_lease(
+            "runtime_supervisor",
+            &self.boot_id,
+            &self.boot_id,
+            120.0,
+            now_epoch_secs(),
+            serde_json::json!({ "posture": self.ui_posture().as_str() }),
+        );
+        let posture = self.ui_posture();
+        RuntimeLifecycleReport {
+            boot_id: self.boot_id.clone(),
+            posture,
+            background_continuing_when_ui_closed: !matches!(
+                posture,
+                UiLifecyclePosture::FullShutdownRequested | UiLifecyclePosture::BackgroundRuntimePaused
+            ),
+            active_leases: self.lease_store.list_leases().unwrap_or_default(),
+            persisted_heartbeats: self.lease_store.list_heartbeats().unwrap_or_default(),
+            stale_recovered_tasks: self.stale_recovered_on_boot.read().clone(),
+            supervised_tasks: self.registry.tasks_snapshot(),
+            startup_stages: self.registry.startup_stages(),
+        }
     }
 
     /// Child cancellation token passed to every managed subsystem task.
@@ -702,6 +838,8 @@ impl RuntimeSupervisor {
 
         self.registry
             .record_shutdown_step("task_drain", 0.0, "completed");
+        let _ = self.lease_store.release_all_for_boot(&self.boot_id);
+        self.set_ui_posture(UiLifecyclePosture::FullShutdownRequested);
         self.health
             .set_status("runtime", ServiceStatus::Offline, 0.0, "shutdown complete");
         tracing::info!("SON Rust runtime shutdown complete.");

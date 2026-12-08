@@ -15,6 +15,7 @@ use parking_lot::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -29,13 +30,85 @@ pub enum MemoryError {
     Io(#[from] std::io::Error),
 }
 
-/// Row from the `facts` table representing a persisted user or system fact.
+/// Row from the `facts` table representing a persisted user or system fact with V6.0 provenance & lifecycle fields.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactRecord {
     pub id: i64,
     pub fact: String,
     pub category: String,
     pub confidence: f64,
+    pub created_at: String,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub excluded: bool,
+    #[serde(default = "default_decay")]
+    pub decay_score: f64,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub last_accessed_at: Option<String>,
+    #[serde(default)]
+    pub access_count: i64,
+    #[serde(default = "default_origin")]
+    pub origin: String,
+    #[serde(default = "default_confirm")]
+    pub confirmation_status: String,
+    #[serde(default = "default_sens")]
+    pub sensitivity: String,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub goal_id: Option<String>,
+}
+
+fn default_decay() -> f64 {
+    1.0
+}
+fn default_origin() -> String {
+    "user_stated".to_string()
+}
+fn default_confirm() -> String {
+    "confirmed".to_string()
+}
+fn default_sens() -> String {
+    "standard".to_string()
+}
+
+/// Persisted session or thread summary in `conversation_summaries`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationSummaryRecord {
+    pub id: i64,
+    pub session_date: String,
+    pub summary: String,
+    pub key_topics: Vec<String>,
+    pub created_at: String,
+}
+
+/// Side-conversation metadata row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationRecord {
+    pub conversation_id: String,
+    pub title: String,
+    pub project_id: Option<String>,
+    pub goal_id: Option<String>,
+    pub summary: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Scoped turn stored inside a specific `conversation_id`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationMessageRecord {
+    pub id: i64,
+    pub conversation_id: String,
+    pub role: String,
+    pub content: String,
+    pub metadata: Value,
     pub created_at: String,
 }
 
@@ -159,12 +232,76 @@ impl StructuredMemory {
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS conversations (
+                conversation_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                project_id TEXT,
+                goal_id TEXT,
+                summary TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS conversation_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES conversations(conversation_id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS projects (
+                project_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                workspace_path TEXT,
+                status TEXT NOT NULL DEFAULT 'active',
+                priority INTEGER NOT NULL DEFAULT 2,
+                summary TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS goals (
+                goal_id TEXT PRIMARY KEY,
+                project_id TEXT,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                priority INTEGER NOT NULL DEFAULT 2,
+                target_date TEXT,
+                progress_percent REAL NOT NULL DEFAULT 0.0,
+                blocker_reason TEXT,
+                next_action TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS milestones (
+                milestone_id TEXT PRIMARY KEY,
+                goal_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                due_at TEXT,
+                completed_at TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (goal_id) REFERENCES goals(goal_id) ON DELETE CASCADE
+            );
             CREATE INDEX IF NOT EXISTS idx_facts_category ON facts (category);
             CREATE INDEX IF NOT EXISTS idx_episodic_timestamp ON episodic_events (timestamp);
             CREATE INDEX IF NOT EXISTS idx_episodic_type ON episodic_events (event_type);
+            CREATE INDEX IF NOT EXISTS idx_conv_messages_cid ON conversation_messages(conversation_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status, project_id);
+            CREATE INDEX IF NOT EXISTS idx_milestones_goal ON milestones(goal_id);
             CREATE INDEX IF NOT EXISTS idx_whatsapp_contacts_name ON whatsapp_contacts(display_name);",
         )?;
+        ensure_fact_v6_columns(&conn)?;
         Ok(())
+    }
+
+    pub(crate) fn lock_conn(&self) -> parking_lot::MutexGuard<'_, Connection> {
+        self.conn.lock()
     }
 
     pub fn set_preference(&self, key: &str, value: &Value) -> Result<(), MemoryError> {
@@ -280,7 +417,7 @@ impl StructuredMemory {
         Ok(())
     }
 
-    /// Queries recent facts (optionally filtered by category), ordered newest first.
+    /// Queries active (non-excluded, non-rejected) facts sorted by pinned DESC, decay_score DESC, id DESC.
     pub fn get_facts(
         &self,
         category: Option<&str>,
@@ -289,24 +426,441 @@ impl StructuredMemory {
         let conn = self.conn.lock();
         let mut out = Vec::new();
         let lim = limit.max(1) as i64;
+        let cols = "id, fact, category, confidence, created_at, pinned, excluded, decay_score, expires_at, last_accessed_at, access_count, origin, confirmation_status, sensitivity, conversation_id, project_id, goal_id";
         if let Some(cat) = category {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, fact, category, confidence, created_at FROM facts WHERE category = ?1 ORDER BY id DESC LIMIT ?2",
-            )?;
+            let sql = format!(
+                "SELECT {cols} FROM facts
+                 WHERE excluded = 0 AND confirmation_status != 'rejected' AND category = ?1
+                 ORDER BY pinned DESC, decay_score DESC, id DESC LIMIT ?2"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map(params![cat, lim], map_fact_row)?;
             for row in rows {
                 out.push(row?);
             }
         } else {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, fact, category, confidence, created_at FROM facts ORDER BY id DESC LIMIT ?1",
-            )?;
+            let sql = format!(
+                "SELECT {cols} FROM facts
+                 WHERE excluded = 0 AND confirmation_status != 'rejected'
+                 ORDER BY pinned DESC, decay_score DESC, id DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map(params![lim], map_fact_row)?;
             for row in rows {
                 out.push(row?);
             }
         }
         Ok(out)
+    }
+
+    /// Queries all stored facts (including excluded/unconfirmed rows) for user Memory Management.
+    pub fn get_facts_including_excluded(
+        &self,
+        category: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<FactRecord>, MemoryError> {
+        let conn = self.conn.lock();
+        let mut out = Vec::new();
+        let lim = limit.max(1) as i64;
+        let cols = "id, fact, category, confidence, created_at, pinned, excluded, decay_score, expires_at, last_accessed_at, access_count, origin, confirmation_status, sensitivity, conversation_id, project_id, goal_id";
+        if let Some(cat) = category {
+            let sql = format!(
+                "SELECT {cols} FROM facts WHERE category = ?1 ORDER BY pinned DESC, id DESC LIMIT ?2"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params![cat, lim], map_fact_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let sql = format!(
+                "SELECT {cols} FROM facts ORDER BY pinned DESC, id DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params![lim], map_fact_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Store a fact with explicit V6.0 provenance, confirmation status, sensitivity, TTL, and scope links.
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_fact_with_metadata(
+        &self,
+        fact: &str,
+        category: &str,
+        confidence: f64,
+        pinned: bool,
+        origin: &str,
+        confirmation_status: &str,
+        sensitivity: &str,
+        expires_at: Option<&str>,
+        conversation_id: Option<&str>,
+        project_id: Option<&str>,
+        goal_id: Option<&str>,
+    ) -> Result<(), MemoryError> {
+        let conn = self.conn.lock();
+        let now = Local::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO facts (
+                fact, category, confidence, created_at, pinned, excluded, decay_score,
+                expires_at, last_accessed_at, access_count, origin, confirmation_status,
+                sensitivity, conversation_id, project_id, goal_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 1.0, ?6, ?4, 1, ?7, ?8, ?9, ?10, ?11, ?12)
+            ON CONFLICT(fact) DO UPDATE SET
+                category = excluded.category,
+                confidence = excluded.confidence,
+                pinned = MAX(facts.pinned, excluded.pinned),
+                expires_at = COALESCE(excluded.expires_at, facts.expires_at),
+                origin = excluded.origin,
+                confirmation_status = excluded.confirmation_status,
+                sensitivity = excluded.sensitivity,
+                conversation_id = COALESCE(excluded.conversation_id, facts.conversation_id),
+                project_id = COALESCE(excluded.project_id, facts.project_id),
+                goal_id = COALESCE(excluded.goal_id, facts.goal_id)",
+            params![
+                fact.trim(),
+                category,
+                confidence,
+                now,
+                i64::from(pinned),
+                expires_at,
+                origin,
+                confirmation_status,
+                sensitivity,
+                conversation_id,
+                project_id,
+                goal_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn pin_fact(&self, fact_id: i64, pinned: bool) -> Result<bool, MemoryError> {
+        let conn = self.conn.lock();
+        let count = conn.execute(
+            "UPDATE facts SET pinned = ?1, decay_score = CASE WHEN ?1 = 1 THEN 1.0 ELSE decay_score END WHERE id = ?2",
+            params![i64::from(pinned), fact_id],
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn exclude_fact(&self, fact_id: i64, excluded: bool) -> Result<bool, MemoryError> {
+        let conn = self.conn.lock();
+        let count = conn.execute(
+            "UPDATE facts SET excluded = ?1 WHERE id = ?2",
+            params![i64::from(excluded), fact_id],
+        )?;
+        Ok(count > 0)
+    }
+
+    pub fn confirm_fact(&self, fact_id: i64, status: &str) -> Result<bool, MemoryError> {
+        let norm = match status.trim().to_ascii_lowercase().as_str() {
+            "confirmed" | "unconfirmed" | "rejected" => status.trim().to_ascii_lowercase(),
+            _ => "confirmed".to_string(),
+        };
+        let conn = self.conn.lock();
+        let count = conn.execute(
+            "UPDATE facts SET confirmation_status = ?1 WHERE id = ?2",
+            params![norm, fact_id],
+        )?;
+        Ok(count > 0)
+    }
+
+    /// Decay unpinned old facts and remove unpinned facts whose `expires_at` has passed.
+    pub fn apply_decay_and_prune_expired(&self, decay_factor: f64) -> Result<(usize, usize), MemoryError> {
+        let factor = decay_factor.clamp(0.1, 0.999);
+        let now_rfc = chrono::Utc::now().to_rfc3339();
+        let conn = self.conn.lock();
+        let expired_deleted = conn.execute(
+            "DELETE FROM facts WHERE pinned = 0 AND expires_at IS NOT NULL AND expires_at <= ?1",
+            params![now_rfc],
+        )?;
+        let decayed = conn.execute(
+            "UPDATE facts SET decay_score = MAX(0.05, decay_score * ?1) WHERE pinned = 0 AND excluded = 0",
+            params![factor],
+        )?;
+        Ok((expired_deleted, decayed))
+    }
+
+    // ------------------------------------------------------------------------
+    // Conversation Summaries CRUD
+    // ------------------------------------------------------------------------
+
+    pub fn upsert_conversation_summary(
+        &self,
+        session_date: &str,
+        summary: &str,
+        key_topics: &[String],
+    ) -> Result<ConversationSummaryRecord, MemoryError> {
+        let topics_json = serde_json::to_string(key_topics).unwrap_or_else(|_| "[]".to_string());
+        let now = Local::now().to_rfc3339();
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO conversation_summaries (session_date, summary, key_topics, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![session_date, summary.trim(), topics_json, now],
+        )?;
+        let id = conn.last_insert_rowid();
+        Ok(ConversationSummaryRecord {
+            id,
+            session_date: session_date.to_string(),
+            summary: summary.trim().to_string(),
+            key_topics: key_topics.to_vec(),
+            created_at: now,
+        })
+    }
+
+    pub fn list_conversation_summaries(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<ConversationSummaryRecord>, MemoryError> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, session_date, summary, key_topics, created_at
+             FROM conversation_summaries ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.clamp(1, 200) as i64], |r| {
+            let topics_raw: String = r.get::<_, Option<String>>(3)?.unwrap_or_else(|| "[]".to_string());
+            let topics: Vec<String> = serde_json::from_str(&topics_raw).unwrap_or_default();
+            Ok(ConversationSummaryRecord {
+                id: r.get(0)?,
+                session_date: r.get(1)?,
+                summary: r.get(2)?,
+                key_topics: topics,
+                created_at: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_conversation_summary(&self, id: i64) -> Result<bool, MemoryError> {
+        let conn = self.conn.lock();
+        let n = conn.execute("DELETE FROM conversation_summaries WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    // ------------------------------------------------------------------------
+    // Side Conversations & Cross-Conversation Relevance
+    // ------------------------------------------------------------------------
+
+    pub fn create_or_touch_conversation(
+        &self,
+        conversation_id: &str,
+        title: Option<&str>,
+        project_id: Option<&str>,
+        goal_id: Option<&str>,
+    ) -> Result<ConversationRecord, MemoryError> {
+        let cid = if conversation_id.trim().is_empty() {
+            "conv_main"
+        } else {
+            conversation_id.trim()
+        };
+        let now = Local::now().to_rfc3339();
+        let conn = self.conn.lock();
+        let existing_title: Option<String> = conn
+            .query_row(
+                "SELECT title FROM conversations WHERE conversation_id = ?1",
+                params![cid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing_title.is_some() {
+            conn.execute(
+                "UPDATE conversations
+                 SET updated_at = ?1,
+                     title = COALESCE(?2, title),
+                     project_id = COALESCE(?3, project_id),
+                     goal_id = COALESCE(?4, goal_id)
+                 WHERE conversation_id = ?5",
+                params![now, title.map(str::trim).filter(|s| !s.is_empty()), project_id, goal_id, cid],
+            )?;
+        } else {
+            let init_title = title
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("New Conversation");
+            conn.execute(
+                "INSERT INTO conversations (conversation_id, title, project_id, goal_id, summary, pinned, archived, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, '', 0, 0, ?5, ?5)",
+                params![cid, init_title, project_id, goal_id, now],
+            )?;
+        }
+        drop(conn);
+        self.get_conversation(cid)?
+            .ok_or_else(|| MemoryError::Sqlite(rusqlite::Error::QueryReturnedNoRows))
+    }
+
+    pub fn get_conversation(&self, conversation_id: &str) -> Result<Option<ConversationRecord>, MemoryError> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT conversation_id, title, project_id, goal_id, summary, pinned, archived, created_at, updated_at
+             FROM conversations WHERE conversation_id = ?1",
+            params![conversation_id],
+            map_conversation_row,
+        )
+        .optional()
+        .map_err(MemoryError::from)
+    }
+
+    pub fn list_conversations(
+        &self,
+        include_archived: bool,
+        limit: usize,
+    ) -> Result<Vec<ConversationRecord>, MemoryError> {
+        let conn = self.conn.lock();
+        let sql = if include_archived {
+            "SELECT conversation_id, title, project_id, goal_id, summary, pinned, archived, created_at, updated_at
+             FROM conversations ORDER BY pinned DESC, updated_at DESC LIMIT ?1"
+        } else {
+            "SELECT conversation_id, title, project_id, goal_id, summary, pinned, archived, created_at, updated_at
+             FROM conversations WHERE archived = 0 ORDER BY pinned DESC, updated_at DESC LIMIT ?1"
+        };
+        let mut stmt = conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params![limit.clamp(1, 200) as i64], map_conversation_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn rename_conversation(&self, conversation_id: &str, title: &str) -> Result<bool, MemoryError> {
+        let conn = self.conn.lock();
+        let n = conn.execute(
+            "UPDATE conversations SET title = ?1, updated_at = ?2 WHERE conversation_id = ?3",
+            params![title.trim(), Local::now().to_rfc3339(), conversation_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn archive_conversation(&self, conversation_id: &str, archived: bool) -> Result<bool, MemoryError> {
+        let conn = self.conn.lock();
+        let n = conn.execute(
+            "UPDATE conversations SET archived = ?1, updated_at = ?2 WHERE conversation_id = ?3",
+            params![i64::from(archived), Local::now().to_rfc3339(), conversation_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_conversation(&self, conversation_id: &str) -> Result<bool, MemoryError> {
+        let conn = self.conn.lock();
+        let n = conn.execute(
+            "DELETE FROM conversations WHERE conversation_id = ?1",
+            params![conversation_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn append_conversation_message(
+        &self,
+        conversation_id: &str,
+        role: &str,
+        content: &str,
+        metadata: &Value,
+    ) -> Result<(), MemoryError> {
+        self.create_or_touch_conversation(conversation_id, None, None, None)?;
+        let now = Local::now().to_rfc3339();
+        let meta_str = serde_json::to_string(metadata).unwrap_or_else(|_| "{}".to_string());
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO conversation_messages (conversation_id, role, content, metadata_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![conversation_id, role, content, meta_str, now],
+        )?;
+        conn.execute(
+            "UPDATE conversations SET updated_at = ?1 WHERE conversation_id = ?2",
+            params![now, conversation_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_conversation_messages(
+        &self,
+        conversation_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ConversationMessageRecord>, MemoryError> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, conversation_id, role, content, metadata_json, created_at
+             FROM conversation_messages
+             WHERE conversation_id = ?1
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![conversation_id, limit.clamp(1, 500) as i64],
+            |r| {
+                let raw_meta: String = r.get(4)?;
+                Ok(ConversationMessageRecord {
+                    id: r.get(0)?,
+                    conversation_id: r.get(1)?,
+                    role: r.get(2)?,
+                    content: r.get(3)?,
+                    metadata: serde_json::from_str(&raw_meta).unwrap_or(Value::Null),
+                    created_at: r.get(5)?,
+                })
+            },
+        )?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Retrieve cross-conversation snippets relevant to `query` from OTHER threads inside the same profile.
+    pub fn get_shared_cross_conversation_context(
+        &self,
+        exclude_conversation_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<ConversationMessageRecord>, MemoryError> {
+        let terms: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.len() >= 4)
+            .map(|w| w.to_ascii_lowercase())
+            .take(5)
+            .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, conversation_id, role, content, metadata_json, created_at
+             FROM conversation_messages
+             WHERE conversation_id != ?1
+             ORDER BY id DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map(params![exclude_conversation_id], |r| {
+            let raw_meta: String = r.get(4)?;
+            Ok(ConversationMessageRecord {
+                id: r.get(0)?,
+                conversation_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                metadata: serde_json::from_str(&raw_meta).unwrap_or(Value::Null),
+                created_at: r.get(5)?,
+            })
+        })?;
+        let mut matches = Vec::new();
+        for r in rows {
+            let rec = r?;
+            let lower = rec.content.to_ascii_lowercase();
+            if terms.iter().any(|t| lower.contains(t)) {
+                matches.push(rec);
+                if matches.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(matches)
     }
 
     pub fn delete_fact_by_id(&self, fact_id: i64) -> Result<bool, MemoryError> {
@@ -443,5 +997,70 @@ fn map_fact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FactRecord> {
             .unwrap_or_else(|| "general".to_string()),
         confidence: row.get::<_, Option<f64>>(3)?.unwrap_or(1.0),
         created_at: row.get(4)?,
+        pinned: row.get::<_, i64>(5).unwrap_or(0) != 0,
+        excluded: row.get::<_, i64>(6).unwrap_or(0) != 0,
+        decay_score: row.get::<_, Option<f64>>(7)?.unwrap_or(1.0),
+        expires_at: row.get(8)?,
+        last_accessed_at: row.get(9)?,
+        access_count: row.get::<_, Option<i64>>(10)?.unwrap_or(0),
+        origin: row
+            .get::<_, Option<String>>(11)?
+            .unwrap_or_else(default_origin),
+        confirmation_status: row
+            .get::<_, Option<String>>(12)?
+            .unwrap_or_else(default_confirm),
+        sensitivity: row
+            .get::<_, Option<String>>(13)?
+            .unwrap_or_else(default_sens),
+        conversation_id: row.get(14)?,
+        project_id: row.get(15)?,
+        goal_id: row.get(16)?,
     })
+}
+
+fn map_conversation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {
+    Ok(ConversationRecord {
+        conversation_id: row.get(0)?,
+        title: row.get(1)?,
+        project_id: row.get(2)?,
+        goal_id: row.get(3)?,
+        summary: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        pinned: row.get::<_, i64>(5).unwrap_or(0) != 0,
+        archived: row.get::<_, i64>(6).unwrap_or(0) != 0,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn ensure_fact_v6_columns(conn: &Connection) -> Result<(), MemoryError> {
+    let mut existing = BTreeSet::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(facts)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(1)?;
+            existing.insert(name);
+        }
+    }
+    let cols: &[(&str, &str)] = &[
+        ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+        ("excluded", "INTEGER NOT NULL DEFAULT 0"),
+        ("decay_score", "REAL NOT NULL DEFAULT 1.0"),
+        ("expires_at", "TEXT"),
+        ("last_accessed_at", "TEXT"),
+        ("access_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("origin", "TEXT NOT NULL DEFAULT 'user_stated'"),
+        ("confirmation_status", "TEXT NOT NULL DEFAULT 'confirmed'"),
+        ("sensitivity", "TEXT NOT NULL DEFAULT 'standard'"),
+        ("conversation_id", "TEXT"),
+        ("project_id", "TEXT"),
+        ("goal_id", "TEXT"),
+    ];
+    for (name, ddl) in cols {
+        if !existing.contains(*name) {
+            let sql = format!("ALTER TABLE facts ADD COLUMN {name} {ddl}");
+            conn.execute(&sql, [])?;
+        }
+    }
+    Ok(())
 }

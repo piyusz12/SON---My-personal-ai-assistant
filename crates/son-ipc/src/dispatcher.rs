@@ -1098,6 +1098,41 @@ impl ProtocolDispatcher {
                 dispatch_python_action(orch, a, payload, request_id).await
             }
 
+            "runtime.lifecycle_status" => Ok(json!({
+                "status": "SUCCESS",
+                "lifecycle": orch.runtime_lifecycle_snapshot(),
+            })),
+
+            "runtime.set_posture" => {
+                let raw = str_field(payload, "posture")
+                    .ok_or_else(|| "posture is required".to_string())?;
+                let posture = son_runtime::UiLifecyclePosture::parse(raw)
+                    .ok_or_else(|| format!("Unknown UI posture '{raw}'"))?;
+                orch.set_ui_posture(posture);
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "ui_posture": posture.as_str(),
+                    "lifecycle": orch.runtime_lifecycle_snapshot(),
+                }))
+            }
+
+            "runtime.recover_stale" => {
+                let now_epoch = epoch_secs();
+                let recovered = orch
+                    .lease_store
+                    .recover_stale_heartbeats(&orch.boot_id, 60.0, now_epoch)?;
+                let wf_reclaimed = orch
+                    .active_workflow()
+                    .store()
+                    .reclaim_stale_workflow_leases(&orch.boot_id, now_epoch)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "recovered_heartbeats": recovered,
+                    "reclaimed_workflow_leases": wf_reclaimed,
+                }))
+            }
+
             a if a.starts_with("profile.")
                 || a.starts_with("onboarding.")
                 || a.starts_with("privacy.")
@@ -1105,7 +1140,12 @@ impl ProtocolDispatcher {
                 || a.starts_with("usage.")
                 || a.starts_with("connector.")
                 || a.starts_with("skill.")
-                || a.starts_with("memory.") =>
+                || a.starts_with("memory.")
+                || a.starts_with("conversation.")
+                || a.starts_with("project.")
+                || a.starts_with("goal.")
+                || a.starts_with("research.")
+                || a.starts_with("monitoring.") =>
             {
                 dispatch_v5_action(orch, a, payload, request_id).await
             }

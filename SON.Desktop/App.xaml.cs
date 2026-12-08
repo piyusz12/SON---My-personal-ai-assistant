@@ -177,6 +177,8 @@ namespace SON.Desktop
                 NavigationPage[] pages =
                 {
                     NavigationPage.Home,
+                    NavigationPage.MyWork,
+                    NavigationPage.GoalsProjects,
                     NavigationPage.Chat,
                     NavigationPage.Voice,
                     NavigationPage.Memory,
@@ -211,7 +213,13 @@ namespace SON.Desktop
             {
                 themeSvc.SetSidebarCollapsed(originalCollapsed);
                 themeSvc.SetTheme(originalTheme);
-                _serviceProvider?.GetService<IBackendProcessManager>()?.Dispose();
+                var backendMgr = _serviceProvider?.GetService<IBackendProcessManager>();
+                if (backendMgr != null)
+                {
+                    await System.Threading.Tasks.Task.WhenAny(
+                        backendMgr.StopBackendAsync(),
+                        System.Threading.Tasks.Task.Delay(1500));
+                }
                 _serviceProvider?.GetService<TrayService>()?.Dispose();
                 Environment.Exit(0);
             }
@@ -271,6 +279,8 @@ namespace SON.Desktop
             // ViewModels
             services.AddSingleton<MainWindowViewModel>();
             services.AddSingleton<HomeViewModel>();
+            services.AddSingleton<MyWorkViewModel>();
+            services.AddSingleton<GoalsProjectsViewModel>();
             services.AddSingleton<ChatViewModel>();
             services.AddSingleton<VoiceViewModel>();
             services.AddSingleton<MemoryViewModel>();
@@ -302,6 +312,8 @@ namespace SON.Desktop
                 return new NavigationService(page => page switch
                 {
                     NavigationPage.Home => sp.GetRequiredService<HomeViewModel>(),
+                    NavigationPage.MyWork => sp.GetRequiredService<MyWorkViewModel>(),
+                    NavigationPage.GoalsProjects => sp.GetRequiredService<GoalsProjectsViewModel>(),
                     NavigationPage.Chat => sp.GetRequiredService<ChatViewModel>(),
                     NavigationPage.Voice => sp.GetRequiredService<VoiceViewModel>(),
                     NavigationPage.Memory => sp.GetRequiredService<MemoryViewModel>(),

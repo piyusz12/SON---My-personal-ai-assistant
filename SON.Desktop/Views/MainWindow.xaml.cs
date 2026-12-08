@@ -67,6 +67,7 @@ namespace SON.Desktop.Views
                 {
                     e.Cancel = true;
                     Hide();
+                    _ = App.Services?.GetService<IIpcClient>()?.SetRuntimePostureAsync("ui_closed_tray_resident_background_active");
                     _trayService.ShowNotification("SON Desktop", "Continuing in system tray so scheduled routines keep running.");
                 }
             };

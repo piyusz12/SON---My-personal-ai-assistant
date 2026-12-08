@@ -151,6 +151,16 @@ impl ControlledShellRunner {
 
         let start = Instant::now();
         let child = cmd.spawn()?;
+        let _job_guard = child.id().and_then(|pid| {
+            let job = crate::job_object::WinJobObject::create(crate::job_object::JobObjectLimits {
+                kill_on_job_close: true,
+                memory_limit_mb: Some(1024),
+                active_process_limit: Some(4),
+            })
+            .ok()?;
+            let _ = job.assign_pid(pid);
+            Some(job)
+        });
         let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
             .await
             .map_err(|_| ShellError::Timeout(timeout_secs))??;

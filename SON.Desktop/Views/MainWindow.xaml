@@ -213,6 +213,16 @@
                                 converters:SonProps.Icon="{StaticResource GeometryHome}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Home}"
                                 ToolTip="Home (Ctrl+1)" AutomationProperties.Name="Home" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="My Work"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.MyWork}"
+                                converters:SonProps.Icon="{StaticResource GeometryTasks}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=MyWork}"
+                                ToolTip="My Work &amp; Approvals" AutomationProperties.Name="My Work" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Goals &amp; Projects"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.GoalsProjects}"
+                                converters:SonProps.Icon="{StaticResource GeometrySparkle}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=GoalsProjects}"
+                                ToolTip="Goals &amp; Projects" AutomationProperties.Name="Goals &amp; Projects" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Chat"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Chat}"
                                 converters:SonProps.Icon="{StaticResource GeometryChat}"

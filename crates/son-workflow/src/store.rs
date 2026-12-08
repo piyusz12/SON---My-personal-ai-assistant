@@ -768,6 +768,105 @@ impl WorkflowStore {
         tx.commit()?;
         Ok(updated)
     }
+
+    /// Acquire or renew an exclusive execution lease for `workflow_id` with TTL `ttl_secs`.
+    pub fn acquire_workflow_lease(
+        &self,
+        workflow_id: &str,
+        holder_id: &str,
+        boot_id: &str,
+        ttl_secs: f64,
+        now_epoch: f64,
+    ) -> Result<bool, WorkflowError> {
+        let mut guard = self.conn.lock();
+        let tx = guard.transaction()?;
+        let new_expires = now_epoch + ttl_secs.max(1.0);
+        let existing: Option<(String, f64)> = tx
+            .query_row(
+                "SELECT holder_id, lease_expires_at FROM workflow_leases WHERE workflow_id = ?1",
+                params![workflow_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match existing {
+            None => {
+                tx.execute(
+                    "INSERT INTO workflow_leases (workflow_id, holder_id, boot_id, lease_expires_at, heartbeat_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![workflow_id, holder_id, boot_id, new_expires, now_iso()],
+                )?;
+                tx.commit()?;
+                Ok(true)
+            }
+            Some((cur_holder, cur_exp)) if cur_holder == holder_id || cur_exp <= now_epoch => {
+                tx.execute(
+                    "UPDATE workflow_leases
+                     SET holder_id = ?1, boot_id = ?2, lease_expires_at = ?3, heartbeat_at = ?4
+                     WHERE workflow_id = ?5",
+                    params![holder_id, boot_id, new_expires, now_iso(), workflow_id],
+                )?;
+                tx.commit()?;
+                Ok(true)
+            }
+            Some(_) => Ok(false),
+        }
+    }
+
+    /// Release a workflow execution lease owned by `holder_id`.
+    pub fn release_workflow_lease(&self, workflow_id: &str, holder_id: &str) -> Result<(), WorkflowError> {
+        let guard = self.conn.lock();
+        guard.execute(
+            "DELETE FROM workflow_leases WHERE workflow_id = ?1 AND holder_id = ?2",
+            params![workflow_id, holder_id],
+        )?;
+        Ok(())
+    }
+
+    /// Remove stale workflow leases left by previous boots or expired TTLs.
+    pub fn reclaim_stale_workflow_leases(&self, current_boot_id: &str, now_epoch: f64) -> Result<usize, WorkflowError> {
+        let guard = self.conn.lock();
+        let count = guard.execute(
+            "DELETE FROM workflow_leases WHERE boot_id != ?1 OR lease_expires_at <= ?2",
+            params![current_boot_id, now_epoch],
+        )?;
+        Ok(count)
+    }
+
+    /// Count recently failed workflows matching an optional objective filter within `window_seconds`.
+    pub fn count_recent_failed_workflows(
+        &self,
+        window_seconds: u64,
+        objective_contains: Option<&str>,
+    ) -> Result<usize, WorkflowError> {
+        let guard = self.conn.lock();
+        let mut stmt = guard.prepare(
+            "SELECT objective, updated_at FROM workflows WHERE state = 'Failed' ORDER BY updated_at DESC LIMIT 50",
+        )?;
+        let cutoff = chrono::Utc::now() - chrono::Duration::seconds(window_seconds as i64);
+        let filter_lower = objective_contains
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+
+        let mut count = 0usize;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let obj: String = row.get(0)?;
+            let updated: String = row.get(1)?;
+            let within_window = chrono::DateTime::parse_from_rfc3339(&updated)
+                .map(|dt| dt.with_timezone(&chrono::Utc) >= cutoff)
+                .unwrap_or(false);
+            if !within_window {
+                continue;
+            }
+            if let Some(ref f) = filter_lower {
+                if !obj.to_ascii_lowercase().contains(f) {
+                    continue;
+                }
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
 }
 
 fn redact_plan(plan: &WorkflowPlan) -> WorkflowPlan {

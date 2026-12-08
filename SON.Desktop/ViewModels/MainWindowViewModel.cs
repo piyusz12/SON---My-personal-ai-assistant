@@ -229,6 +229,8 @@ namespace SON.Desktop.ViewModels
             (ActivePageTitle, ActivePageSubtitle) = page switch
             {
                 NavigationPage.Home => ("Home", "Assistant status, quick actions, active work, and live resource snapshot"),
+                NavigationPage.MyWork => ("My Work & Approvals", "Pending human approvals, overdue goals, runtime posture, and artifact verification"),
+                NavigationPage.GoalsProjects => ("Goals & Projects", "Active workspaces, milestones, completion progress, and Goal-to-Plan execution"),
                 NavigationPage.Chat => ("Chat", "Local conversation workspace with tool transparency and code blocks"),
                 NavigationPage.Voice => ("Voice", "Hands-free local WASAPI speech recognition and neural playback"),
                 NavigationPage.Memory => ("Memory", "Persistent structured SQLite knowledge and recalled facts"),
@@ -329,6 +331,8 @@ namespace SON.Desktop.ViewModels
 
             // Primary
             AllCommands.Add(new CommandPaletteItem { Title = "Home", Subtitle = "Assistant status & overview", Category = "Primary", Shortcut = "Ctrl+1", IconKey = "GeometryHome", ExecuteAction = () => Navigate(NavigationPage.Home) });
+            AllCommands.Add(new CommandPaletteItem { Title = "My Work & Approvals", Subtitle = "Pending decisions, overdue items & artifact verifier", Category = "Primary", Shortcut = "", IconKey = "GeometryTasks", ExecuteAction = () => Navigate(NavigationPage.MyWork) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Goals & Projects", Subtitle = "Projects, goals, milestones & execution plans", Category = "Primary", Shortcut = "", IconKey = "GeometryWorkflows", ExecuteAction = () => Navigate(NavigationPage.GoalsProjects) });
             AllCommands.Add(new CommandPaletteItem { Title = "Chat", Subtitle = "Conversational workspace & tool results", Category = "Primary", Shortcut = "Ctrl+2", IconKey = "GeometryChat", ExecuteAction = () => Navigate(NavigationPage.Chat) });
             AllCommands.Add(new CommandPaletteItem { Title = "Voice", Subtitle = "Local STT, TTS & microphone controls", Category = "Primary", Shortcut = "Ctrl+3", IconKey = "GeometryVoice", ExecuteAction = () => Navigate(NavigationPage.Voice) });
             AllCommands.Add(new CommandPaletteItem { Title = "Memory", Subtitle = "Persistent facts & search", Category = "Primary", Shortcut = "Ctrl+4", IconKey = "GeometryMemory", ExecuteAction = () => Navigate(NavigationPage.Memory) });

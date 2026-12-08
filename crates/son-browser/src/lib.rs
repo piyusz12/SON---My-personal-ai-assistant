@@ -25,6 +25,7 @@
 //!   non-idempotent action was in flight.
 
 pub mod cdp;
+pub mod credentials;
 pub mod discovery;
 pub mod error;
 pub mod manager;
@@ -32,6 +33,10 @@ pub mod policy;
 pub mod transfers;
 
 pub use cdp::{fetch_browser_ws_url, fetch_page_targets, CdpConnection, CdpTargetInfo};
+pub use credentials::{
+    BrowserCredentialBinding, BrowserCredentialBroker, PersistentBrowserProfileRecord,
+    PersistentProfileRegistry,
+};
 pub use discovery::{
     detect_installed_browsers, select_preferred_browser, BrowserKind, InstalledBrowser,
 };

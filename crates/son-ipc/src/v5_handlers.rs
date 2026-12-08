@@ -573,7 +573,37 @@ pub async fn dispatch_v5_action(
             Ok(json!({
                 "status": "SUCCESS",
                 "connectors": state.connectors.list_connectors(),
+                "manifests": son_connectors::builtin_manifests(),
             }))
+        }
+
+        "connector.manifests" => Ok(json!({
+            "status": "SUCCESS",
+            "manifests": son_connectors::builtin_manifests(),
+        })),
+
+        "connector.set_permission_policy" => {
+            let state = orch.active_profile_state()?;
+            let cid = payload
+                .get("connector_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "connector_id is required.".to_string())?;
+            let raw_tier = payload
+                .get("permission_tier")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "permission_tier is required.".to_string())?;
+            let tier = son_connectors::ConnectorPermissionTier::parse(raw_tier)
+                .ok_or_else(|| format!("Unknown permission_tier '{raw_tier}'."))?;
+            let allowed_ops: Vec<String> = payload
+                .get("allowed_operations")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let summary = state
+                .connectors
+                .set_permission_policy(cid, tier, allowed_ops)
+                .map_err(|e| e.to_string())?;
+            audit_v5(orch, "V6_CONNECTOR_POLICY_UPDATED", cid, request_id);
+            Ok(json!({ "status": "SUCCESS", "connector": summary }))
         }
 
         "connector.configure" => {
@@ -737,7 +767,16 @@ pub async fn dispatch_v5_action(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "operation is required.".to_string())?;
             let args = payload.get("args").cloned().unwrap_or_else(|| json!({}));
-            let is_write = matches!(op, "create_issue" | "create_event");
+            let is_write = matches!(
+                op,
+                "create_issue"
+                    | "create_event"
+                    | "send_message"
+                    | "upload_text_file"
+                    | "send_mail"
+                    | "post_message"
+                    | "create_page"
+            );
             let approval_id = payload.get("approval_id").and_then(|v| v.as_str());
 
             if is_write {
@@ -853,6 +892,78 @@ pub async fn dispatch_v5_action(
             Ok(json!({ "status": "SUCCESS", "skill": skill }))
         }
 
+        "skill.propose_and_validate" => {
+            let state = orch.active_profile_state()?;
+            let proposal: son_core::SkillProposal = serde_json::from_value(payload.clone())
+                .map_err(|e| format!("Invalid SkillProposal: {e}"))?;
+            let approved = payload
+                .get("operator_approved")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let sid = proposal.skill_id.clone();
+            let res = state.skills.create_validated_skill(proposal, approved)?;
+            audit_v5(orch, "V6_SKILL_VALIDATED", &sid, request_id);
+            Ok(json!({ "status": "SUCCESS", "result": res }))
+        }
+
+        "skill.check_permission" => {
+            let state = orch.active_profile_state()?;
+            let sid = payload
+                .get("skill_id")
+                .and_then(|v| v.as_str())
+                .ok_or("skill_id is required")?;
+            let tool = payload
+                .get("tool_name")
+                .and_then(|v| v.as_str())
+                .ok_or("tool_name is required")?;
+            let check = state.skills.check_tool_permission(sid, tool);
+            Ok(json!({
+                "status": "SUCCESS",
+                "allowed": check.is_ok(),
+                "reason": check.err(),
+            }))
+        }
+
+        "research.verify_artifact" => {
+            let raw_path = payload
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("path is required")?;
+            let report = son_core::verify_generated_artifact(&PathBuf::from(raw_path));
+            Ok(json!({ "status": "SUCCESS", "artifact": report }))
+        }
+
+        "monitoring.summary" => {
+            let mem = orch.active_memory();
+            let now = chrono::Utc::now().to_rfc3339();
+            let overdue = tokio::task::spawn_blocking(move || mem.structured.list_overdue_items(&now))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            let pending_approvals = orch.approvals.list_pending();
+            let snap = orch.health.snapshot();
+            let unavailable: Vec<String> = snap
+                .components
+                .values()
+                .filter(|c| !c.readiness || !c.liveness)
+                .map(|c| c.component_id.clone())
+                .collect();
+            let routine_runs = orch
+                .active_automation()
+                .store
+                .list_recent_runs(15)
+                .unwrap_or_default();
+            Ok(json!({
+                "status": "SUCCESS",
+                "overdue_goals": overdue.overdue_goals,
+                "overdue_milestones": overdue.overdue_milestones,
+                "pending_approvals_count": pending_approvals.len(),
+                "pending_approvals": pending_approvals.into_iter().map(|a| a.to_public_json()).collect::<Vec<_>>(),
+                "unavailable_services": unavailable,
+                "recent_routine_runs": routine_runs,
+            }))
+        }
+
         "skill.delete" => {
             let state = orch.active_profile_state()?;
             let sid = payload
@@ -953,6 +1064,362 @@ pub async fn dispatch_v5_action(
                 "status": "SUCCESS",
                 "memory_enabled": updated.privacy.memory_enabled,
             }))
+        }
+
+        "memory.add" => {
+            let fact = payload
+                .get("fact")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or("fact is required")?
+                .to_string();
+            let cat = payload
+                .get("category")
+                .and_then(|v| v.as_str())
+                .unwrap_or("general")
+                .to_string();
+            let mem = orch.active_memory();
+            tokio::task::spawn_blocking(move || mem.remember_fact(&fact, &cat))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS" }))
+        }
+
+        "memory.list_all" => {
+            let cat = payload.get("category").and_then(|v| v.as_str()).map(str::to_string);
+            let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+            let mem = orch.active_memory();
+            let facts = tokio::task::spawn_blocking(move || {
+                mem.structured.get_facts_including_excluded(cat.as_deref(), limit)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "facts": facts, "count": facts.len() }))
+        }
+
+        "memory.pin" => {
+            let fact_id = payload.get("id").and_then(|v| v.as_i64()).ok_or("id is required")?;
+            let pinned = payload.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || mem.structured.pin_fact(fact_id, pinned))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated, "pinned": pinned }))
+        }
+
+        "memory.exclude" => {
+            let fact_id = payload.get("id").and_then(|v| v.as_i64()).ok_or("id is required")?;
+            let excluded = payload.get("excluded").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || mem.structured.exclude_fact(fact_id, excluded))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated, "excluded": excluded }))
+        }
+
+        "memory.confirm" => {
+            let fact_id = payload.get("id").and_then(|v| v.as_i64()).ok_or("id is required")?;
+            let status = payload
+                .get("confirmation_status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("confirmed")
+                .to_string();
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || mem.structured.confirm_fact(fact_id, &status))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated }))
+        }
+
+        "memory.prune_expired" => {
+            let decay = payload.get("decay_factor").and_then(|v| v.as_f64()).unwrap_or(0.95);
+            let mem = orch.active_memory();
+            let (deleted, decayed) =
+                tokio::task::spawn_blocking(move || mem.structured.apply_decay_and_prune_expired(decay))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "expired_deleted": deleted, "decayed": decayed }))
+        }
+
+        "memory.summaries" => {
+            let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let mem = orch.active_memory();
+            let list = tokio::task::spawn_blocking(move || mem.structured.list_conversation_summaries(limit))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "summaries": list }))
+        }
+
+        "memory.summarize_add" => {
+            let date = payload.get("session_date").and_then(|v| v.as_str()).unwrap_or("today").to_string();
+            let summary = payload.get("summary").and_then(|v| v.as_str()).ok_or("summary required")?.to_string();
+            let topics: Vec<String> = payload
+                .get("key_topics")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let mem = orch.active_memory();
+            let rec = tokio::task::spawn_blocking(move || {
+                mem.structured.upsert_conversation_summary(&date, &summary, &topics)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "summary": rec }))
+        }
+
+        "memory.summarize_delete" => {
+            let id = payload.get("id").and_then(|v| v.as_i64()).ok_or("id is required")?;
+            let mem = orch.active_memory();
+            let deleted = tokio::task::spawn_blocking(move || mem.structured.delete_conversation_summary(id))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "deleted": deleted }))
+        }
+
+        // -------------------------------------------------------------------
+        // Side Conversations (`conversation.*`)
+        // -------------------------------------------------------------------
+        "conversation.list" => {
+            let include_archived = payload.get("include_archived").and_then(|v| v.as_bool()).unwrap_or(false);
+            let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) as usize;
+            let mem = orch.active_memory();
+            let list = tokio::task::spawn_blocking(move || mem.structured.list_conversations(include_archived, limit))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "conversations": list }))
+        }
+
+        "conversation.create" => {
+            let cid = payload
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("conv_{}", uuid::Uuid::new_v4().simple()));
+            let title = payload.get("title").and_then(|v| v.as_str()).map(str::to_string);
+            let project_id = payload.get("project_id").and_then(|v| v.as_str()).map(str::to_string);
+            let goal_id = payload.get("goal_id").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let rec = tokio::task::spawn_blocking(move || {
+                mem.structured.create_or_touch_conversation(
+                    &cid,
+                    title.as_deref(),
+                    project_id.as_deref(),
+                    goal_id.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "conversation": rec }))
+        }
+
+        "conversation.messages" => {
+            let cid = payload
+                .get("conversation_id")
+                .and_then(|v| v.as_str())
+                .ok_or("conversation_id is required")?
+                .to_string();
+            let limit = payload.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+            let mem = orch.active_memory();
+            let msgs = tokio::task::spawn_blocking(move || mem.structured.get_conversation_messages(&cid, limit))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "messages": msgs }))
+        }
+
+        "conversation.rename" => {
+            let cid = payload.get("conversation_id").and_then(|v| v.as_str()).ok_or("conversation_id required")?.to_string();
+            let title = payload.get("title").and_then(|v| v.as_str()).ok_or("title required")?.to_string();
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || mem.structured.rename_conversation(&cid, &title))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated }))
+        }
+
+        "conversation.archive" => {
+            let cid = payload.get("conversation_id").and_then(|v| v.as_str()).ok_or("conversation_id required")?.to_string();
+            let archived = payload.get("archived").and_then(|v| v.as_bool()).unwrap_or(true);
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || mem.structured.archive_conversation(&cid, archived))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated }))
+        }
+
+        "conversation.delete" => {
+            let cid = payload.get("conversation_id").and_then(|v| v.as_str()).ok_or("conversation_id required")?.to_string();
+            let mem = orch.active_memory();
+            let deleted = tokio::task::spawn_blocking(move || mem.structured.delete_conversation(&cid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "deleted": deleted }))
+        }
+
+        // -------------------------------------------------------------------
+        // Projects & Goals (`project.*`, `goal.*`)
+        // -------------------------------------------------------------------
+        "project.create" => {
+            let name = payload.get("name").and_then(|v| v.as_str()).ok_or("name required")?.to_string();
+            let description = payload.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let workspace_path = payload.get("workspace_path").and_then(|v| v.as_str()).map(str::to_string);
+            let priority = payload.get("priority").and_then(|v| v.as_i64()).unwrap_or(2);
+            let tags: Vec<String> = payload
+                .get("tags")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let mem = orch.active_memory();
+            let rec = tokio::task::spawn_blocking(move || {
+                mem.structured.create_project(&name, &description, workspace_path.as_deref(), priority, &tags)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "project": rec }))
+        }
+
+        "project.list" => {
+            let status_filter = payload.get("status").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let projects = tokio::task::spawn_blocking(move || mem.structured.list_projects(status_filter.as_deref()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "projects": projects }))
+        }
+
+        "project.update_status" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let status = payload.get("status").and_then(|v| v.as_str()).ok_or("status required")?.to_string();
+            let summary = payload.get("summary").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || {
+                mem.structured.update_project_status(&pid, &status, summary.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated }))
+        }
+
+        "project.delete" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let mem = orch.active_memory();
+            let deleted = tokio::task::spawn_blocking(move || mem.structured.delete_project(&pid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "deleted": deleted }))
+        }
+
+        "goal.create" => {
+            let title = payload.get("title").and_then(|v| v.as_str()).ok_or("title required")?.to_string();
+            let description = payload.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let project_id = payload.get("project_id").and_then(|v| v.as_str()).map(str::to_string);
+            let priority = payload.get("priority").and_then(|v| v.as_i64()).unwrap_or(2);
+            let target_date = payload.get("target_date").and_then(|v| v.as_str()).map(str::to_string);
+            let next_action = payload.get("next_action").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let rec = tokio::task::spawn_blocking(move || {
+                mem.structured.create_goal(
+                    &title,
+                    &description,
+                    project_id.as_deref(),
+                    priority,
+                    target_date.as_deref(),
+                    next_action.as_deref(),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "goal": rec }))
+        }
+
+        "goal.list" => {
+            let project_id = payload.get("project_id").and_then(|v| v.as_str()).map(str::to_string);
+            let status_filter = payload.get("status").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let goals = tokio::task::spawn_blocking(move || {
+                mem.structured.list_goals(project_id.as_deref(), status_filter.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "goals": goals }))
+        }
+
+        "goal.update_status" => {
+            let gid = payload.get("goal_id").and_then(|v| v.as_str()).ok_or("goal_id required")?.to_string();
+            let status = payload.get("status").and_then(|v| v.as_str()).ok_or("status required")?.to_string();
+            let blocker = payload.get("blocker_reason").and_then(|v| v.as_str()).map(str::to_string);
+            let next = payload.get("next_action").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || {
+                mem.structured.update_goal_status(&gid, &status, blocker.as_deref(), next.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated }))
+        }
+
+        "goal.add_milestone" => {
+            let gid = payload.get("goal_id").and_then(|v| v.as_str()).ok_or("goal_id required")?.to_string();
+            let title = payload.get("title").and_then(|v| v.as_str()).ok_or("title required")?.to_string();
+            let due_at = payload.get("due_at").and_then(|v| v.as_str()).map(str::to_string);
+            let mem = orch.active_memory();
+            let ms = tokio::task::spawn_blocking(move || mem.structured.add_milestone(&gid, &title, due_at.as_deref()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "milestone": ms }))
+        }
+
+        "goal.complete_milestone" => {
+            let mid = payload.get("milestone_id").and_then(|v| v.as_str()).ok_or("milestone_id required")?.to_string();
+            let mem = orch.active_memory();
+            let goal = tokio::task::spawn_blocking(move || mem.structured.complete_milestone(&mid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "goal": goal }))
+        }
+
+        "goal.overdue" => {
+            let now = chrono::Utc::now().to_rfc3339();
+            let mem = orch.active_memory();
+            let report = tokio::task::spawn_blocking(move || mem.structured.list_overdue_items(&now))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "overdue": report }))
+        }
+
+        "goal.to_plan" => {
+            let gid = payload.get("goal_id").and_then(|v| v.as_str()).ok_or("goal_id required")?.to_string();
+            let mem = orch.active_memory();
+            let blueprint = tokio::task::spawn_blocking(move || mem.structured.goal_to_execution_plan(&gid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Goal not found.".to_string())?;
+            Ok(json!({ "status": "SUCCESS", "plan": blueprint }))
         }
 
         _ => Err(format!("Unknown V5 IPC action: '{action}'")),

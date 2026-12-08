@@ -39,6 +39,28 @@ pub struct WebSearchHit {
     pub snippet: String,
 }
 
+/// Verifiable source citation attached to structured research findings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResearchCitation {
+    pub citation_id: String,
+    pub source_url: String,
+    pub title: String,
+    pub domain: String,
+    pub snippet: String,
+    pub accessed_at_utc: String,
+    pub content_sha256: Option<String>,
+}
+
+/// Structured research report combining synthesized notes with provenance links.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VerifiedResearchFinding {
+    pub topic: String,
+    pub summary: String,
+    pub citations: Vec<ResearchCitation>,
+    pub verified_sources_count: usize,
+    pub confidence: f64,
+}
+
 /// Returns `true` for private, loopback, link-local, CGNAT, IMDS, or unspecified IP addresses.
 fn is_forbidden_ip(ip: IpAddr) -> bool {
     match ip {

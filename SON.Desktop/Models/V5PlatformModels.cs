@@ -366,12 +366,22 @@ namespace SON.Desktop.Models
         [JsonPropertyName("reauth_required")]
         public bool ReauthRequired { get; set; }
 
+        [JsonPropertyName("permission_tier")]
+        public string PermissionTier { get; set; } = "read_only";
+
+        [JsonPropertyName("allowed_operations")]
+        public List<string> AllowedOperations { get; set; } = new();
+
         public string ScopesSummary => GrantedScopes.Count > 0 ? string.Join(", ", GrantedScopes) : "None";
 
         public string StatusBadge => ReauthRequired
             ? "Re-auth Required"
             : (Connected
-                ? (ReadOnly ? $"Connected ({AccountLabel ?? "Active"}) · Read-Only" : $"Connected ({AccountLabel ?? "Active"}) · Read/Write")
+                ? (ReadOnly || PermissionTier == "read_only"
+                    ? $"Connected ({AccountLabel ?? "Active"}) · Read-Only"
+                    : PermissionTier == "allow_specific_actions"
+                        ? $"Connected ({AccountLabel ?? "Active"}) · Scoped"
+                        : $"Connected ({AccountLabel ?? "Active"}) · Ask Every Time")
                 : "Disconnected");
     }
 

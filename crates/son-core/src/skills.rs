@@ -17,6 +17,45 @@ pub enum SkillKind {
     ToolBundle,
 }
 
+/// Canonical least-privilege skill permission scopes checked at execution time.
+pub const KNOWN_SKILL_PERMISSIONS: &[&str] = &[
+    "read_workspace",
+    "write_workspace",
+    "web_search",
+    "browser_read",
+    "connector_read",
+    "connector_write",
+    "python_document",
+    "desktop_notification",
+];
+
+/// Controlled proposal input prior to static validation & sandbox test gating.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillProposal {
+    pub skill_id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    #[serde(default)]
+    pub worker_script: Option<String>,
+}
+
+/// Static security & syntax analysis result before a skill can be staged or approved.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillStaticAnalysisReport {
+    pub skill_id: String,
+    pub safe_to_proceed: bool,
+    pub blockers: Vec<String>,
+    pub warnings: Vec<String>,
+    pub requested_permissions: Vec<String>,
+    pub unknown_permissions: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct V5SkillRecord {
@@ -168,6 +207,157 @@ impl SkillsManager {
             .map(|s| format!("[Skill: {}]\n{}", s.name, s.instructions.trim()))
             .take(5)
             .collect()
+    }
+
+    /// Run static security/permission/template inspection on a proposed skill before approval.
+    pub fn analyze_skill_proposal(&self, proposal: &SkillProposal) -> SkillStaticAnalysisReport {
+        let mut blockers = Vec::new();
+        let mut warnings = Vec::new();
+        let mut unknown_permissions = Vec::new();
+
+        if let Err(e) = validate_skill_id(&proposal.skill_id) {
+            blockers.push(e);
+        }
+        if proposal.name.trim().is_empty() || proposal.description.trim().is_empty() {
+            blockers.push("Skill proposal requires non-empty name and description.".to_string());
+        }
+        for p in &proposal.permissions {
+            let norm = p.trim().to_ascii_lowercase();
+            if norm == "*" || norm == "all" || norm == "admin" || norm == "root" {
+                blockers.push(format!("Wildcard/privileged permission '{p}' is forbidden."));
+            } else if !KNOWN_SKILL_PERMISSIONS.contains(&norm.as_str()) {
+                unknown_permissions.push(p.clone());
+                blockers.push(format!("Unknown skill permission scope '{p}'."));
+            }
+        }
+        if let Some(script) = proposal.worker_script.as_deref() {
+            let lower = script.to_ascii_lowercase();
+            for pat in [
+                "eval(",
+                "exec(",
+                "os.system",
+                "subprocess",
+                "ctypes",
+                "__import__",
+                "socket.",
+                "urllib.request",
+                "shutil.rmtree",
+            ] {
+                if lower.contains(pat) {
+                    blockers.push(format!(
+                        "Unsafe primitive '{pat}' blocked by skill static analyzer."
+                    ));
+                }
+            }
+            if !script.contains("def run(") && !script.contains("def handle(") {
+                warnings.push("Worker template lacks standard 'def run(...)' entrypoint.".to_string());
+            }
+        }
+
+        SkillStaticAnalysisReport {
+            skill_id: proposal.skill_id.clone(),
+            safe_to_proceed: blockers.is_empty(),
+            blockers,
+            warnings,
+            requested_permissions: proposal.permissions.clone(),
+            unknown_permissions,
+        }
+    }
+
+    /// Stage or install a dynamic skill strictly AFTER static validation, template verification,
+    /// and explicit operator confirmation (`operator_approved == true`).
+    pub fn create_validated_skill(
+        &self,
+        proposal: SkillProposal,
+        operator_approved: bool,
+    ) -> Result<serde_json::Value, String> {
+        let report = self.analyze_skill_proposal(&proposal);
+        if !report.safe_to_proceed {
+            return Err(format!(
+                "Skill static analysis rejected '{}': {}",
+                proposal.skill_id,
+                report.blockers.join("; ")
+            ));
+        }
+        if !operator_approved {
+            let staged_dir = self.profile_skills_dir.join(".staged");
+            fs::create_dir_all(&staged_dir)
+                .map_err(|e| format!("Failed creating staged skills dir: {e}"))?;
+            let staged_path = staged_dir.join(format!("{}.json", proposal.skill_id));
+            let body = serde_json::to_string_pretty(&serde_json::json!({
+                "proposal": proposal,
+                "static_analysis": report,
+            }))
+            .map_err(|e| e.to_string())?;
+            fs::write(&staged_path, body).map_err(|e| e.to_string())?;
+            return Ok(serde_json::json!({
+                "status": "PENDING_APPROVAL",
+                "staged_path": staged_path,
+                "static_analysis": report,
+            }));
+        }
+
+        let rec = self.install_declarative_skill(
+            &proposal.skill_id,
+            &proposal.name,
+            &proposal.description,
+            &proposal.instructions,
+            proposal.triggers.clone(),
+            proposal.permissions.clone(),
+        )?;
+        Ok(serde_json::json!({
+            "status": "INSTALLED",
+            "skill": rec,
+            "static_analysis": report,
+        }))
+    }
+
+    /// Enforce that `skill_id`'s declared `permissions` cover `tool_name`.
+    pub fn check_tool_permission(&self, skill_id: &str, tool_name: &str) -> Result<(), String> {
+        let skill = self
+            .list_skills()
+            .into_iter()
+            .find(|s| s.skill_id == skill_id)
+            .ok_or_else(|| format!("Unknown skill '{skill_id}'."))?;
+        if !skill.enabled {
+            return Err(format!("Skill '{skill_id}' is disabled."));
+        }
+        if skill.permissions.is_empty() {
+            return Ok(());
+        }
+        let required_perm = required_permission_for_tool(tool_name);
+        if skill
+            .permissions
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(required_perm))
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "Skill '{skill_id}' lacks declared permission '{required_perm}' required by '{tool_name}'."
+            ))
+        }
+    }
+}
+
+fn required_permission_for_tool(tool_name: &str) -> &'static str {
+    let l = tool_name.to_ascii_lowercase();
+    if l.starts_with("web_") {
+        "web_search"
+    } else if l.starts_with("browser_") {
+        "browser_read"
+    } else if l.starts_with("py.") {
+        "python_document"
+    } else if l.starts_with("conn.") {
+        if l.contains("create_") || l.contains("send_") || l.contains("post_") || l.contains("upload_") {
+            "connector_write"
+        } else {
+            "connector_read"
+        }
+    } else if l.contains("write") || l.contains("edit") || l.contains("delete") {
+        "write_workspace"
+    } else {
+        "read_workspace"
     }
 }
 
@@ -331,4 +521,51 @@ fn persist_disabled(path: &Path, disabled: &BTreeSet<String>) -> Result<(), Stri
     let json = serde_json::to_string_pretty(disabled)
         .map_err(|e| format!("Failed serializing disabled skills: {e}"))?;
     fs::write(path, json).map_err(|e| format!("Failed writing disabled skills state: {e}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn static_analyzer_blocks_unsafe_scripts_and_wildcards_and_enforces_permissions() {
+        let dir = tempdir().unwrap();
+        let mgr = SkillsManager::open(dir.path(), &dir.path().join("ws"));
+
+        // 1. Rejects subprocess/eval/wildcard permission proposals
+        let unsafe_prop = SkillProposal {
+            skill_id: "evil_skill".into(),
+            name: "Bad".into(),
+            description: "Exec".into(),
+            instructions: "Run shell".into(),
+            triggers: vec![],
+            permissions: vec!["*".into()],
+            worker_script: Some("import subprocess\ndef run(): subprocess.Popen(['calc'])".into()),
+        };
+        assert!(mgr.create_validated_skill(unsafe_prop, true).is_err());
+
+        // 2. Stages unapproved safe skill and installs on explicit approval
+        let safe_prop = SkillProposal {
+            skill_id: "research_brief".into(),
+            name: "Research Brief".into(),
+            description: "Summarize web pages cleanly".into(),
+            instructions: "Cite URLs honestly.".into(),
+            triggers: vec!["research".into()],
+            permissions: vec!["web_search".into()],
+            worker_script: None,
+        };
+        let staged = mgr.create_validated_skill(safe_prop.clone(), false).unwrap();
+        assert_eq!(staged["status"], serde_json::json!("PENDING_APPROVAL"));
+
+        let installed = mgr.create_validated_skill(safe_prop, true).unwrap();
+        assert_eq!(installed["status"], serde_json::json!("INSTALLED"));
+
+        // 3. Enforceable skill permission check blocks undeclared write_workspace / connector_write
+        assert!(mgr.check_tool_permission("research_brief", "web_search").is_ok());
+        assert!(mgr
+            .check_tool_permission("research_brief", "conn.gmail.send_message")
+            .is_err());
+    }
 }

@@ -185,18 +185,18 @@ namespace SON.Desktop.Services
         /// </summary>
         public async Task StopBackendAsync()
         {
-            await _lock.WaitAsync();
+            await _lock.WaitAsync().ConfigureAwait(false);
             try
             {
                 _intentionalStop = true;
-                await _ipcClient.DisconnectAsync();
+                await _ipcClient.DisconnectAsync().ConfigureAwait(false);
 
                 if (_backendProcess != null && !_backendProcess.HasExited)
                 {
                     try
                     {
                         _backendProcess.Kill(entireProcessTree: true);
-                        await _backendProcess.WaitForExitAsync();
+                        await _backendProcess.WaitForExitAsync().ConfigureAwait(false);
                     }
                     catch (Exception)
                     {
@@ -249,9 +249,15 @@ namespace SON.Desktop.Services
             _disposed = true;
             try
             {
-                StopBackendAsync().GetAwaiter().GetResult();
+                if (!Task.Run(StopBackendAsync).Wait(1500))
+                {
+                    try { _backendProcess?.Kill(entireProcessTree: true); } catch { }
+                }
             }
-            catch { }
+            catch
+            {
+                try { _backendProcess?.Kill(entireProcessTree: true); } catch { }
+            }
             _lock.Dispose();
         }
     }

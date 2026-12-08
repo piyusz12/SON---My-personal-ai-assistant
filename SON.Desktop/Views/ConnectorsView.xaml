@@ -70,7 +70,13 @@
 
                         <CheckBox Style="{DynamicResource SonToggleSwitchStyle}"
                                   Content="Read-only mode (prevents write actions even when connected)"
-                                  IsChecked="{Binding ReadOnlyMode}" Margin="0,0,0,12" />
+                                  IsChecked="{Binding ReadOnlyMode}" Margin="0,0,0,10" />
+
+                        <TextBlock Text="Scoped Trust Tier (read_only · ask_every_time · allow_specific_actions)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <ComboBox ItemsSource="{Binding PermissionTierOptions}" SelectedItem="{Binding SelectedPermissionTier, Mode=TwoWay}" Margin="0,0,0,8" />
+
+                        <TextBlock Text="Allowed Operations (comma-separated for allow_specific_actions)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding AllowedOperationsCsv, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,12" />
 
                         <TextBlock Text="OAuth Application Client ID" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                         <TextBox Text="{Binding ClientIdInput, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,12" />

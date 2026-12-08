@@ -15,15 +15,25 @@
 //!   a trusted `SecurityContext` before any tool or LLM step runs.
 //! - High-risk tools pause execution and return `OrchestrationStatus::PendingApproval`.
 
+pub mod agent_engine;
 pub mod computer_use_tools;
 pub mod contracts;
 pub mod host_agent;
 pub mod intent_router;
 pub mod orchestrator;
 pub mod planner;
+pub mod research;
 pub mod skills;
 pub mod v5_platform;
 
+pub use agent_engine::{
+    AgentContextBuilder, AgentContextInput, AgentContextPacket, AgentExecutionSummary,
+    AgentIntentResolver, AgentLoopGuard, AgentLoopLimits, AgentPlan, AgentPlanner, AgentStep,
+    ClarificationRequest, CompletionVerificationRule, IdempotencyClass, LoopTerminationReason,
+    ObservedToolOutcome, OutcomeVerificationResult, OutcomeVerifier, PlanStepStatus,
+    PolicyMediationDecision, PolicyMediator, RecoveryAction, RecoveryManager, ResolvedIntent,
+    ResponseComposer, StepRetryPolicy, StepType, ToolObserver,
+};
 pub use contracts::{
     ActionResult, ChatStreamWireEvent, ContractError, HandshakePayload, HandshakeResult,
     InterfaceRequest, InterfaceResponse, InterfaceType, IpcMessageEnvelope, IpcResponseEnvelope,
@@ -33,5 +43,9 @@ pub use host_agent::HostAgent;
 pub use intent_router::{IntentClassification, IntentRouter, IntentType};
 pub use orchestrator::SonOrchestrator;
 pub use planner::{ExecutionPlan, ThinkingStep, ThinkingTracker};
-pub use skills::{SkillKind, SkillsManager, V5SkillRecord};
+pub use research::{verify_generated_artifact, ArtifactVerificationReport};
+pub use skills::{
+    SkillKind, SkillProposal, SkillStaticAnalysisReport, SkillsManager, V5SkillRecord,
+    KNOWN_SKILL_PERMISSIONS,
+};
 pub use v5_platform::{filter_tools_for_agent_mode, ProfileRuntimeState, V5PlatformController};

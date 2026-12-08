@@ -26,6 +26,9 @@
 //! - `Drop` kills and cleans up all active browser child processes.
 
 use crate::cdp::{fetch_browser_ws_url, fetch_page_targets, CdpConnection};
+use crate::credentials::{
+    BrowserCredentialBroker, BrowserJobHandle, PersistentProfileRegistry,
+};
 use crate::discovery::{detect_installed_browsers, select_preferred_browser, BrowserKind};
 use crate::error::BrowserError;
 use crate::policy::{
@@ -167,6 +170,7 @@ struct SessionRuntime {
     info: RwLock<BrowserSessionInfo>,
     options: LaunchSessionOptions,
     child: Mutex<Option<Child>>,
+    _job_object: Mutex<Option<BrowserJobHandle>>,
     screenshots: Mutex<Vec<PathBuf>>,
     in_flight_non_idempotent: AtomicBool,
 }
@@ -188,6 +192,8 @@ pub struct BrowserManager {
     sessions: DashMap<String, Arc<SessionRuntime>>,
     browser_ws: DashMap<String, Arc<CdpConnection>>,
     tab_ws: DashMap<String, Arc<CdpConnection>>,
+    profile_registry: Arc<PersistentProfileRegistry>,
+    credential_broker: Arc<BrowserCredentialBroker>,
 }
 
 impl std::fmt::Debug for BrowserManager {
@@ -216,7 +222,25 @@ impl BrowserManager {
             sessions: DashMap::new(),
             browser_ws: DashMap::new(),
             tab_ws: DashMap::new(),
+            profile_registry: Arc::new(PersistentProfileRegistry::open(data_dir.as_ref())),
+            credential_broker: Arc::new(BrowserCredentialBroker::open(data_dir.as_ref())),
         }
+    }
+
+    pub fn profile_registry(&self) -> &PersistentProfileRegistry {
+        &self.profile_registry
+    }
+
+    pub fn credential_broker(&self) -> &BrowserCredentialBroker {
+        &self.credential_broker
+    }
+
+    /// Returns honest Windows Job Object + profile isolation posture for the browser runtime.
+    pub fn isolation_posture(&self) -> son_windows::IsolationPostureReport {
+        son_windows::describe_isolation_posture(
+            "browser_cdp",
+            son_windows::IsolationLevel::DedicatedPersistentBrowserProfile,
+        )
     }
 
     pub fn installed_browsers(&self) -> Vec<crate::discovery::InstalledBrowser> {
@@ -245,6 +269,12 @@ impl BrowserManager {
         let (profile_dir, is_persistent) = match options.persistent_profile_name.as_deref() {
             Some(name) if !name.trim().is_empty() => {
                 let clean = sanitize_profile_segment(name);
+                let _ = self.profile_registry.register_or_touch(
+                    &clean,
+                    "active_profile",
+                    Some(name.trim()),
+                    &[],
+                );
                 (
                     self.data_dir
                         .join("browser_profiles")
@@ -324,10 +354,19 @@ impl BrowserManager {
             created_at: Utc::now().to_rfc3339(),
         };
 
+        let job_object = son_windows::WinJobObject::create(son_windows::JobObjectLimits {
+            kill_on_job_close: true,
+            memory_limit_mb: Some(2048),
+            active_process_limit: None,
+        })
+        .ok()
+        .and_then(|j| j.assign_pid(pid).ok().map(|_| j));
+
         let runtime = Arc::new(SessionRuntime {
             info: RwLock::new(info.clone()),
             options,
             child: Mutex::new(Some(child)),
+            _job_object: Mutex::new(job_object),
             screenshots: Mutex::new(Vec::new()),
             in_flight_non_idempotent: AtomicBool::new(false),
         });
@@ -842,6 +881,47 @@ impl BrowserManager {
             ),
             current_url: cur_url,
             page_title: title,
+        })
+    }
+
+    /// Inject a DPAPI-protected, origin-bound secret directly into a DOM input without exposing it to the LLM or logs.
+    pub async fn fill_with_credential_broker(
+        &self,
+        session_id: &str,
+        tab_id: Option<&str>,
+        selector: &str,
+        binding_id: &str,
+        approval_confirmed: bool,
+    ) -> Result<BrowserActionVerification, BrowserError> {
+        let (_tid, conn) = self.get_or_connect_tab(session_id, tab_id).await?;
+        let cur_url = self
+            .eval_value(&conn, "location.href", Duration::from_secs(3))
+            .await?
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let secret = self
+            .credential_broker
+            .resolve_secret_for_origin(binding_id, &cur_url, approval_confirmed)
+            .map_err(|reason| BrowserError::PolicyBlocked {
+                url: sanitize_url_for_audit(&cur_url),
+                reason,
+            })?;
+        self.fill(session_id, tab_id, selector, &secret).await?;
+        self.log_browser_audit(
+            "BROWSER_CREDENTIAL_INJECTED",
+            session_id,
+            Some(&sanitize_url_for_audit(&cur_url)),
+            "HIGH",
+            "APPROVED",
+            json!({ "binding_id": binding_id, "selector": selector, "value": "[REDACTED_CREDENTIAL]" }),
+        );
+        Ok(BrowserActionVerification {
+            verified: true,
+            action: "browser.fill_credential".to_string(),
+            detail: format!("Injected DPAPI credential binding '{binding_id}' into '{selector}' (value redacted)."),
+            current_url: cur_url,
+            page_title: String::new(),
         })
     }
 

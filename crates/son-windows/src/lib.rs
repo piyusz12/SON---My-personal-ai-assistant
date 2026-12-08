@@ -15,6 +15,7 @@ pub mod computer_use;
 pub mod dpapi;
 pub mod filesystem;
 pub mod input;
+pub mod isolation;
 pub mod job_object;
 pub mod monitoring;
 pub mod ocr;
@@ -34,6 +35,7 @@ pub use filesystem::{FileEntry, FsError, OfficeDocFormat, SafeFilesystem};
 pub use input::{
     CaptureEnvironmentReport, CaptureResult, DesktopCaptureState, HotkeySpec, ScreenInputController,
 };
+pub use isolation::{describe_isolation_posture, IsolationLevel, IsolationPostureReport};
 pub use job_object::{JobObjectError, JobObjectLimits, JobObjectStatus, WinJobObject};
 pub use monitoring::{BatteryInfo, DisplayMetrics, SystemMonitor, SystemSnapshot};
 pub use ocr::{NativeOcr, OcrError};
