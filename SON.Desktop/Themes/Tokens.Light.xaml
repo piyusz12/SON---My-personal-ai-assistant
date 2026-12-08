@@ -2,47 +2,49 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- SON V4.6 — PORCELAIN LIGHT DESIGN TOKENS                         -->
-    <!-- Crisp Windows 11 light workspace with accessible contrast ratios -->
+    <!-- SON V5.2 — SON PORCELAIN (INTENTIONAL LIGHT DESIGN TOKENS)       -->
+    <!-- Crisp airy surfaces designed specifically for bright daylight    -->
     <!-- ════════════════════════════════════════════════════════════════ -->
 
-    <Color x:Key="AppBackgroundColor">#FFF5F7FA</Color>
+    <Color x:Key="AppBackgroundColor">#FFF5F7FB</Color>
     <Color x:Key="SidebarBackgroundColor">#FFEDF1F7</Color>
     <Color x:Key="SurfaceColor">#FFFFFFFF</Color>
     <Color x:Key="ElevatedSurfaceColor">#FFFFFFFF</Color>
-    <Color x:Key="SubtleSurfaceColor">#FFF1F5F9</Color>
+    <Color x:Key="SubtleSurfaceColor">#FFF1F5FA</Color>
 
-    <Color x:Key="TextPrimaryColor">#FF0F172A</Color>
-    <Color x:Key="TextSecondaryColor">#FF334155</Color>
-    <Color x:Key="TextMutedColor">#FF64748B</Color>
+    <Color x:Key="TextPrimaryColor">#FF182238</Color>
+    <Color x:Key="TextSecondaryColor">#FF66748A</Color>
+    <Color x:Key="TextMutedColor">#FF8C98AA</Color>
     <Color x:Key="TextOnAccentColor">#FFFFFFFF</Color>
 
-    <Color x:Key="BorderColor">#FFD8E0EC</Color>
-    <Color x:Key="BorderStrongColor">#FFB8C5D6</Color>
+    <Color x:Key="BorderColor">#FFDDE3ED</Color>
+    <Color x:Key="BorderStrongColor">#FFC2CCDC</Color>
 
-    <Color x:Key="AccentColor">#FF1D4ED8</Color>
-    <Color x:Key="AccentHoverColor">#FF2563EB</Color>
-    <Color x:Key="AccentPressedColor">#FF1E40AF</Color>
-    <Color x:Key="AccentSubtleColor">#161D4ED8</Color>
-    <Color x:Key="AccentTextColor">#FF1D4ED8</Color>
+    <Color x:Key="AccentColor">#FF2867E8</Color>
+    <Color x:Key="AccentHoverColor">#FF3B78F2</Color>
+    <Color x:Key="AccentPressedColor">#FF1D52C4</Color>
+    <Color x:Key="AccentSubtleColor">#162867E8</Color>
+    <Color x:Key="AccentTextColor">#FF1E56CC</Color>
+    <Color x:Key="SecondaryAccentColor">#FF7868DD</Color>
+    <Color x:Key="SecondaryAccentSubtleColor">#167868DD</Color>
 
     <Color x:Key="HoverColor">#FFE6ECF5</Color>
-    <Color x:Key="SelectedColor">#FFDCE6F7</Color>
+    <Color x:Key="SelectedColor">#FFDFE8FA</Color>
 
-    <Color x:Key="SuccessColor">#FF059669</Color>
-    <Color x:Key="SuccessSubtleColor">#16059669</Color>
-    <Color x:Key="WarningColor">#FFD97706</Color>
-    <Color x:Key="WarningSubtleColor">#18D97706</Color>
-    <Color x:Key="ErrorColor">#FFDC2626</Color>
-    <Color x:Key="ErrorSubtleColor">#16DC2626</Color>
-    <Color x:Key="InfoColor">#FF0284C7</Color>
-    <Color x:Key="InfoSubtleColor">#160284C7</Color>
+    <Color x:Key="SuccessColor">#FF168B61</Color>
+    <Color x:Key="SuccessSubtleColor">#16168B61</Color>
+    <Color x:Key="WarningColor">#FFA86A0A</Color>
+    <Color x:Key="WarningSubtleColor">#18A86A0A</Color>
+    <Color x:Key="ErrorColor">#FFD74350</Color>
+    <Color x:Key="ErrorSubtleColor">#16D74350</Color>
+    <Color x:Key="InfoColor">#FF2867E8</Color>
+    <Color x:Key="InfoSubtleColor">#162867E8</Color>
 
-    <Color x:Key="DisabledColor">#FFE2E8F0</Color>
-    <Color x:Key="DisabledTextColor">#FF94A3B8</Color>
-    <Color x:Key="OverlayBackdropColor">#660F172A</Color>
-    <Color x:Key="UserBubbleBgColor">#FF1D4ED8</Color>
-    <Color x:Key="UserBubbleBorderColor">#FF1E40AF</Color>
+    <Color x:Key="DisabledColor">#FFE4E9F2</Color>
+    <Color x:Key="DisabledTextColor">#FF9AA6B8</Color>
+    <Color x:Key="OverlayBackdropColor">#66182238</Color>
+    <Color x:Key="UserBubbleBgColor">#FF2867E8</Color>
+    <Color x:Key="UserBubbleBorderColor">#FF1D52C4</Color>
 
     <!-- Primary Semantic Brushes -->
     <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource AppBackgroundColor}" />
@@ -64,6 +66,8 @@
     <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressedColor}" />
     <SolidColorBrush x:Key="AccentSubtleBrush" Color="{StaticResource AccentSubtleColor}" />
     <SolidColorBrush x:Key="AccentTextBrush" Color="{StaticResource AccentTextColor}" />
+    <SolidColorBrush x:Key="SecondaryAccentBrush" Color="{StaticResource SecondaryAccentColor}" />
+    <SolidColorBrush x:Key="SecondaryAccentSubtleBrush" Color="{StaticResource SecondaryAccentSubtleColor}" />
 
     <SolidColorBrush x:Key="HoverBrush" Color="{StaticResource HoverColor}" />
     <SolidColorBrush x:Key="SelectedBrush" Color="{StaticResource SelectedColor}" />
@@ -99,7 +103,7 @@
     <SolidColorBrush x:Key="AccentCyanBrush" Color="{StaticResource AccentTextColor}" />
     <SolidColorBrush x:Key="AccentBlueBrush" Color="{StaticResource InfoColor}" />
     <SolidColorBrush x:Key="AccentIndigoBrush" Color="{StaticResource AccentColor}" />
-    <SolidColorBrush x:Key="AccentPurpleBrush" Color="#FF6D28D9" />
+    <SolidColorBrush x:Key="AccentPurpleBrush" Color="{StaticResource SecondaryAccentColor}" />
     <SolidColorBrush x:Key="AccentEmeraldBrush" Color="{StaticResource SuccessColor}" />
     <SolidColorBrush x:Key="AccentAmberBrush" Color="{StaticResource WarningColor}" />
     <SolidColorBrush x:Key="AccentRoseBrush" Color="{StaticResource ErrorColor}" />

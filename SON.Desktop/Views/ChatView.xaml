@@ -3,20 +3,23 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
              xmlns:models="clr-namespace:SON.Desktop.Models"
-             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="1020">
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1040">
     <Grid Background="Transparent">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="240" />
+            <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- LEFT: CONVERSATION HISTORY & SEARCH RAIL -->
+        <!-- LEFT: COLLAPSIBLE CONVERSATION SIDEBAR -->
         <Border Grid.Column="0"
+                Width="248"
                 Background="{DynamicResource SidebarBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="0,0,1,0"
-                Padding="12">
+                Padding="12"
+                Visibility="{Binding IsConversationSidebarOpen, Converter={StaticResource BoolToVisibility}}">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -27,12 +30,25 @@
                 <Grid Grid.Row="0" Margin="0,0,0,10">
                     <TextBlock Text="CONVERSATIONS" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
                     <Button Command="{Binding NewConversationCommand}" Style="{DynamicResource PrimaryButton}" Content="+ New"
-                            Padding="10,4" FontSize="11.5" HorizontalAlignment="Right" AutomationProperties.Name="New Conversation" />
+                            Padding="10,5" FontSize="11.5" HorizontalAlignment="Right" AutomationProperties.Name="New Conversation" />
                 </Grid>
 
-                <TextBox Grid.Row="1" Text="{Binding ConversationSearchQuery, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="Search conversations" Margin="0,0,0,10" FontSize="12" Padding="8,6"
-                         AutomationProperties.Name="Search Conversations" />
+                <Border Grid.Row="1" Style="{DynamicResource RecessedSurface}" Padding="8,4" Margin="0,0,0,10">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="12" Height="12" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" VerticalAlignment="Center" Margin="2,0,8,0" />
+                        <Grid Grid.Column="1">
+                            <TextBox Text="{Binding ConversationSearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                                     Background="Transparent" BorderThickness="0" FontSize="12" Padding="2,4"
+                                     AutomationProperties.Name="Search Conversations" />
+                            <TextBlock Text="Search threads..." Style="{DynamicResource MetadataTextStyle}" Margin="4,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                       Visibility="{Binding ConversationSearchQuery, Converter={StaticResource NullToVisibility}}" />
+                        </Grid>
+                    </Grid>
+                </Border>
 
                 <ListBox Grid.Row="2" ItemsSource="{Binding FilteredConversations}"
                          SelectedItem="{Binding ActiveConversation, Mode=TwoWay}"
@@ -68,7 +84,7 @@
             </Grid>
         </Border>
 
-        <!-- RIGHT: ACTIVE CONVERSATION STREAM + COMPOSER -->
+        <!-- RIGHT: EDITORIAL CHAT CANVAS + COMPOSER -->
         <Grid Grid.Column="1">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -77,7 +93,7 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Conversation Header Bar -->
+            <!-- Compact Header Bar -->
             <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="18,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -86,38 +102,41 @@
                     </Grid.ColumnDefinitions>
 
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding ActiveConversation.Title, FallbackValue='Chat'}"
-                                   FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="260"
+                        <Button Command="{Binding ToggleConversationSidebarCommand}"
+                                Style="{StaticResource IconButton}"
+                                Margin="0,0,8,0"
+                                ToolTip="Toggle conversation list"
+                                AutomationProperties.Name="Toggle Conversation List">
+                            <Path Data="{StaticResource GeometrySidebar}" Width="13" Height="13" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                        </Button>
+                        <TextBlock Text="{Binding ActiveConversation.Title, FallbackValue='New Conversation'}"
+                                   FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="240" VerticalAlignment="Center"
                                    Visibility="{Binding IsRenamingActive, Converter={StaticResource InverseBoolToVisibility}}" />
                         <StackPanel Orientation="Horizontal" Visibility="{Binding IsRenamingActive, Converter={StaticResource BoolToVisibility}}">
-                            <TextBox Text="{Binding RenameTitleInput, UpdateSourceTrigger=PropertyChanged}" Width="200" Padding="6,4" Margin="0,0,6,0" />
+                            <TextBox Text="{Binding RenameTitleInput, UpdateSourceTrigger=PropertyChanged}" Width="180" Padding="6,4" Margin="0,0,6,0" />
                             <Button Command="{Binding CommitRenameConversationCommand}" Style="{DynamicResource PrimaryButton}" Content="Save" Padding="10,4" FontSize="11.5" />
                         </StackPanel>
-                        <Button Command="{Binding BeginRenameConversationCommand}" Style="{StaticResource GhostButton}" Content="Rename" FontSize="11" Margin="8,0,0,0"
+                        <Button Command="{Binding BeginRenameConversationCommand}" Style="{StaticResource GhostButton}" Content="Rename" FontSize="11" Margin="6,0,0,0"
                                 Visibility="{Binding IsRenamingActive, Converter={StaticResource InverseBoolToVisibility}}" />
-                        <Border Style="{DynamicResource StatusPill}" Margin="10,0,0,0">
-                            <TextBlock Text="{Binding AssistantActivityText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
-                        </Border>
+                        <controls:StatusBadge Text="{Binding AssistantActivityText}" Tone="Accent" Margin="10,0,0,0" />
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <ComboBox ItemsSource="{Binding AgentModes}" SelectedItem="{Binding SelectedAgentMode, Mode=TwoWay}"
-                                  Width="115" Margin="0,0,8,0" ToolTip="Agent task execution mode" AutomationProperties.Name="Select Agent Mode" />
+                                  Width="110" Margin="0,0,8,0" ToolTip="Agent mode" AutomationProperties.Name="Select Agent Mode" />
                         <ComboBox ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel, Mode=TwoWay}"
-                                  Width="165" Margin="0,0,8,0" ToolTip="Active conversation model" AutomationProperties.Name="Select Chat Model" />
-                        <Button Command="{Binding StopGenerationCommand}"
-                                Visibility="{Binding IsSending, Converter={StaticResource BoolToVisibility}}"
-                                Style="{DynamicResource DangerButton}" Content="Stop Generating" Padding="12,5" Margin="0,0,8,0" />
-                        <Button Command="{Binding ClearChatCommand}" Style="{DynamicResource SecondaryButton}" Content="Clear View" Padding="12,5" />
+                                  Width="170" Margin="0,0,8,0" ToolTip="Active model" AutomationProperties.Name="Select Chat Model" />
+                        <Button Command="{Binding ClearChatCommand}" Style="{DynamicResource GhostButton}" Content="Clear" Padding="10,5" ToolTip="Clear current transcript" />
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <!-- Messages Stream (Virtualized) + Interactive Modern Welcome Deck -->
+            <!-- Scrollable Editorial Stream & Focused Empty State -->
             <Grid Grid.Row="1">
                 <ScrollViewer x:Name="MessagesScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                              CanContentScroll="True" Padding="24,16">
+                              CanContentScroll="True" Padding="24,18">
                     <ItemsControl ItemsSource="{Binding Messages}"
+                                  MaxWidth="820"
                                   VirtualizingStackPanel.IsVirtualizing="True"
                                   VirtualizingStackPanel.VirtualizationMode="Recycling">
                         <ItemsControl.ItemsPanel>
@@ -127,42 +146,50 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate DataType="{x:Type models:ChatMessage}">
-                                <Grid Margin="0,8">
-                                    <!-- User Message Card -->
-                                    <Border HorizontalAlignment="Right" MaxWidth="680"
+                                <Grid Margin="0,12">
+
+                                    <!-- USER MESSAGE: Clean High-Contrast Pill -->
+                                    <Border HorizontalAlignment="Right" MaxWidth="620"
                                             Background="{DynamicResource UserBubbleBgBrush}"
                                             BorderBrush="{DynamicResource UserBubbleBorderBrush}"
-                                            BorderThickness="1" CornerRadius="14,14,4,14" Padding="14,11"
+                                            BorderThickness="1" CornerRadius="16,16,4,16" Padding="15,11"
                                             Visibility="{Binding IsUser, Converter={StaticResource BoolToVisibility}}">
                                         <StackPanel>
-                                            <Grid Margin="0,0,0,4">
-                                                <TextBlock Text="YOU" FontSize="10" FontWeight="Bold" Foreground="#DBEAFE" VerticalAlignment="Center" />
-                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                                    <TextBlock Text="{Binding FormattedTime}" FontSize="10" Foreground="#BFDBFE" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                    <Button Command="{Binding DataContext.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                            CommandParameter="{Binding Text}" Background="Transparent" BorderThickness="0" Padding="4,1" Cursor="Hand" ToolTip="Copy message">
-                                                        <TextBlock Text="Copy" FontSize="10.5" Foreground="#FFFFFF" />
-                                                    </Button>
-                                                </StackPanel>
-                                            </Grid>
                                             <TextBox Text="{Binding Text, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
-                                                     Background="Transparent" BorderThickness="0" Padding="0" Foreground="#FFFFFF" />
+                                                     Background="Transparent" BorderThickness="0" Padding="0" Foreground="#FFFFFF"
+                                                     FontSize="{DynamicResource FontSizeBody}" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                                                <TextBlock Text="{Binding FormattedTime}" FontSize="10" Foreground="#DCE7FA" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                <Button Command="{Binding DataContext.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding Text}" Background="Transparent" BorderThickness="0" Padding="2,0" Cursor="Hand" ToolTip="Copy prompt">
+                                                    <TextBlock Text="Copy" FontSize="10" Foreground="#FFFFFF" />
+                                                </Button>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Border>
 
-                                    <!-- SON Assistant Card -->
-                                    <Border HorizontalAlignment="Left" MaxWidth="780"
-                                            Style="{DynamicResource SectionCard}" Padding="16,13"
-                                            Visibility="{Binding IsAssistant, Converter={StaticResource BoolToVisibility}}">
-                                        <StackPanel>
-                                            <Grid Margin="0,0,0,8">
+                                    <!-- ASSISTANT RESPONSE: Clean Editorial Flow (No Heavy Card Borders) -->
+                                    <Grid HorizontalAlignment="Left" MaxWidth="760"
+                                          Visibility="{Binding IsAssistant, Converter={StaticResource BoolToVisibility}}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <controls:AssistantAvatar Grid.Column="0"
+                                                                  AssistantName="{Binding Sender}"
+                                                                  AvatarId="{Binding DataContext.ActiveAvatarId, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                                  AvatarSize="30"
+                                                                  VerticalAlignment="Top"
+                                                                  Margin="0,2,12,0" />
+
+                                        <StackPanel Grid.Column="1">
+                                            <!-- Identity & Discrete Metadata Strip -->
+                                            <Grid Margin="0,0,0,6">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
-                                                        <TextBlock Text="{Binding Sender}" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" />
-                                                    </Border>
-                                                    <TextBlock Text="{Binding ProviderBadge}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding CostLabel}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                                    <TextBlock Text="{Binding ActivityPhase}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding Sender}" FontSize="13" FontWeight="SemiBold" Margin="0,0,8,0" />
+                                                    <TextBlock Text="{Binding ProviderBadge}" Style="{DynamicResource MetadataTextStyle}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding CostLabel}" FontSize="11" Foreground="{DynamicResource AccentTextBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding DurationLabel}" Style="{DynamicResource MetadataTextStyle}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding FormattedTime}" Style="{DynamicResource MetadataTextStyle}" VerticalAlignment="Center" />
                                                 </StackPanel>
@@ -172,35 +199,50 @@
                                                         Visibility="{Binding IsLoading, Converter={StaticResource InverseBoolToVisibility}}" />
                                             </Grid>
 
-                                            <!-- Active Generation Progress Indicator -->
-                                            <StackPanel Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" Orientation="Horizontal" Margin="0,4">
-                                                <ProgressBar IsIndeterminate="True" Width="120" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                            <!-- Live Streaming / Generating Indicator -->
+                                            <StackPanel Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" Orientation="Horizontal" Margin="0,4,0,6">
+                                                <ProgressBar IsIndeterminate="True" Width="110" Height="4" Margin="0,0,10,0" VerticalAlignment="Center" />
                                                 <TextBlock Text="{Binding ActivityPhase}" Style="{DynamicResource SecondaryTextStyle}" />
                                             </StackPanel>
 
-                                            <!-- Segmented Prose & Code Blocks -->
-                                            <ItemsControl ItemsSource="{Binding Segments}" Visibility="{Binding IsLoading, Converter={StaticResource InverseBoolToVisibility}}">
+                                            <!-- Structured Prose, Headings, Lists, Tables & Fenced Code Blocks -->
+                                            <ItemsControl ItemsSource="{Binding Segments}">
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate DataType="{x:Type models:ChatContentSegment}">
                                                         <Grid Margin="0,2">
-                                                            <!-- Prose Block -->
-                                                            <TextBox Text="{Binding Content, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
-                                                                     Background="Transparent" BorderThickness="0" Padding="0"
-                                                                     Visibility="{Binding IsCodeBlock, Converter={StaticResource InverseBoolToVisibility}}" />
-                                                            <!-- Fenced Code Block with Language Tag & Copy Button -->
-                                                            <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,4"
+                                                            <!-- Prose / Markdown Lines -->
+                                                            <ItemsControl ItemsSource="{Binding FormattedLines}"
+                                                                          Visibility="{Binding IsCodeBlock, Converter={StaticResource InverseBoolToVisibility}}">
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate DataType="{x:Type models:ChatFormattedLine}">
+                                                                        <TextBox Text="{Binding Text, Mode=OneWay}"
+                                                                                 IsReadOnly="True" TextWrapping="Wrap"
+                                                                                 Background="Transparent" BorderThickness="0" Padding="0,1.5"
+                                                                                 FontSize="{Binding FontSize}"
+                                                                                 FontFamily="{StaticResource SonSansFont}"
+                                                                                 Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+
+                                                            <!-- Fenced Code Block Card -->
+                                                            <Border Style="{DynamicResource SectionCard}" Padding="12,10" Margin="0,6"
                                                                     Visibility="{Binding IsCodeBlock, Converter={StaticResource BoolToVisibility}}">
                                                                 <StackPanel>
-                                                                    <Grid Margin="0,0,0,6">
-                                                                        <TextBlock Text="{Binding Language}" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" VerticalAlignment="Center" />
+                                                                    <Grid Margin="0,0,0,8">
+                                                                        <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="7,2" HorizontalAlignment="Left">
+                                                                            <TextBlock Text="{Binding Language}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                                                        </Border>
                                                                         <Button Command="{Binding DataContext.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                                                 CommandParameter="{Binding Content}" Style="{StaticResource SecondaryButton}"
-                                                                                Content="Copy code" FontSize="10.5" Padding="8,2" HorizontalAlignment="Right" />
+                                                                                Content="Copy code" FontSize="11" Padding="9,3" HorizontalAlignment="Right" />
                                                                     </Grid>
-                                                                    <TextBox Text="{Binding Content, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
-                                                                             Style="{x:Null}" Background="Transparent" BorderThickness="0"
-                                                                             Foreground="{DynamicResource TextPrimaryBrush}"
-                                                                             FontFamily="{StaticResource SonMonoFont}" FontSize="12" />
+                                                                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                                                                        <TextBox Text="{Binding Content, Mode=OneWay}" IsReadOnly="True" TextWrapping="NoWrap"
+                                                                                 Style="{x:Null}" Background="Transparent" BorderThickness="0"
+                                                                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                                                                 FontFamily="{StaticResource SonMonoFont}" FontSize="{DynamicResource FontSizeCode}" />
+                                                                    </ScrollViewer>
                                                                 </StackPanel>
                                                             </Border>
                                                         </Grid>
@@ -208,99 +250,107 @@
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
 
-                                            <!-- Tool Execution Transparency Cards -->
-                                            <ItemsControl ItemsSource="{Binding ToolResults}" Margin="0,10,0,0"
+                                            <!-- Progressive-Disclosure Expandable Tool Activity Cards -->
+                                            <ItemsControl ItemsSource="{Binding ToolResults}" Margin="0,8,0,0"
                                                           Visibility="{Binding HasTools, Converter={StaticResource BoolToVisibility}}">
                                                 <ItemsControl.ItemTemplate>
                                                     <DataTemplate DataType="{x:Type models:ToolResultItem}">
-                                                        <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,4,0,0">
-                                                            <StackPanel>
+                                                        <Expander Margin="0,4,0,0" IsExpanded="False">
+                                                            <Expander.Header>
                                                                 <StackPanel Orientation="Horizontal">
-                                                                    <TextBlock Text="Tool: " Style="{DynamicResource MetadataTextStyle}" />
-                                                                    <TextBlock Text="{Binding ToolName}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" Margin="0,0,8,0" />
-                                                                    <Border Background="{Binding RiskTier, Converter={StaticResource RiskToColor}}" CornerRadius="4" Padding="6,1" Margin="0,0,8,0">
-                                                                        <TextBlock Text="{Binding RiskTier}" FontSize="9.5" FontWeight="Bold" Foreground="#FFFFFF" />
-                                                                    </Border>
-                                                                    <TextBlock Text="Succeeded" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SuccessBrush}"
-                                                                               Visibility="{Binding Success, Converter={StaticResource BoolToVisibility}}" />
-                                                                    <TextBlock Text="Failed" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ErrorBrush}"
-                                                                               Visibility="{Binding Success, Converter={StaticResource InverseBoolToVisibility}}" />
+                                                                    <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{Binding ToolName}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                                    <TextBlock Text="Completed" FontSize="11" Foreground="{DynamicResource SuccessBrush}"
+                                                                               Visibility="{Binding Success, Converter={StaticResource BoolToVisibility}}" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="Blocked / Failed" FontSize="11" Foreground="{DynamicResource ErrorBrush}"
+                                                                               Visibility="{Binding Success, Converter={StaticResource InverseBoolToVisibility}}" VerticalAlignment="Center" />
                                                                 </StackPanel>
-                                                                <TextBlock Text="{Binding Output}" Style="{DynamicResource CodeTextStyle}" TextWrapping="Wrap" Margin="0,5,0,0" />
-                                                            </StackPanel>
-                                                        </Border>
+                                                            </Expander.Header>
+                                                            <TextBlock Text="{Binding Output}" Style="{DynamicResource CodeTextStyle}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                                        </Expander>
                                                     </DataTemplate>
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
 
-                                            <!-- Cloud Privacy Confirmation Card -->
-                                            <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,8,0,0"
+                                            <!-- Cloud Confirmation Action -->
+                                            <Border Style="{DynamicResource ApprovalCardContainer}" Margin="0,10,0,0"
                                                     Visibility="{Binding RequiresCloudConfirmation, Converter={StaticResource BoolToVisibility}}">
                                                 <StackPanel>
-                                                    <TextBlock Text="Cloud Privacy Confirmation Required" FontWeight="SemiBold" Margin="0,0,0,4" />
-                                                    <TextBlock Text="{Binding CloudConfirmationSummary}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                                                    <Button Content="Confirm &amp; Send to Cloud Provider"
+                                                    <TextBlock Text="Cloud Request Confirmation" FontWeight="SemiBold" Margin="0,0,0,4" />
+                                                    <TextBlock Text="{Binding CloudConfirmationSummary}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                                    <Button Content="Confirm &amp; Send"
                                                             Command="{Binding DataContext.ConfirmCloudSendCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                             CommandParameter="{Binding}"
                                                             Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" />
                                                 </StackPanel>
                                             </Border>
 
-                                            <!-- Turn Error Banner -->
-                                            <Border Style="{DynamicResource ErrorBannerContainer}" Margin="0,8,0,0"
+                                            <!-- Turn Error Banner + Explicit Retry -->
+                                            <Border Style="{DynamicResource ErrorBannerContainer}" Margin="0,10,0,0"
                                                     Visibility="{Binding Error, Converter={StaticResource NotNullToVisibility}}">
-                                                <TextBlock Text="{Binding Error}" FontSize="12" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" />
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Error}" FontSize="12" Foreground="{DynamicResource ErrorBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                    <Button Grid.Column="1" Content="Retry"
+                                                            Command="{Binding DataContext.RetryMessageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding}"
+                                                            Style="{DynamicResource SecondaryButton}" Padding="10,4" FontSize="11" Margin="10,0,0,0" />
+                                                </Grid>
                                             </Border>
                                         </StackPanel>
-                                    </Border>
+                                    </Grid>
                                 </Grid>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                 </ScrollViewer>
 
-                <!-- Dynamic Empty-State Welcome & Interactive Starter Prompts -->
-                <Border VerticalAlignment="Bottom" HorizontalAlignment="Center" MaxWidth="620" Margin="24,0,24,20"
+                <!-- Clean Personalized Empty State -->
+                <Border VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="580" Margin="28"
                         Visibility="{Binding ShowStarterDeck, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel HorizontalAlignment="Center">
-                        <Border Width="44" Height="44" CornerRadius="12" Background="{DynamicResource AccentSubtleBrush}"
-                                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" HorizontalAlignment="Center" Margin="0,0,0,12">
-                            <Path Data="{StaticResource GeometryChat}" Width="20" Height="20" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
-                        </Border>
-                        <TextBlock Text="Workspace Ready" FontSize="19" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,0,0,4" />
-                        <TextBlock Text="Local-first AI with persistent memory, tools, workflows, and Windows automation."
-                                   Style="{DynamicResource SecondaryTextStyle}" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,18" />
+                        <controls:AssistantAvatar AssistantName="{Binding ActiveAssistantName}"
+                                                  AvatarId="{Binding ActiveAvatarId}"
+                                                  AvatarSize="54"
+                                                  HorizontalAlignment="Center"
+                                                  Margin="0,0,0,14" />
+                        <TextBlock Text="{Binding ActiveAssistantName}" Style="{DynamicResource PageTitleTextStyle}" HorizontalAlignment="Center" Margin="0,0,0,4" />
+                        <TextBlock Text="Ask anything, review a workflow, or explore your local memory."
+                                   Style="{DynamicResource SecondaryTextStyle}" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,0,0,22" />
                         <UniformGrid Columns="2">
                             <Button Command="{Binding UseStarterPromptCommand}"
-                                    CommandParameter="Summarize current system health, CPU, RAM, and GPU status."
-                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,8,8" Padding="14,11" HorizontalContentAlignment="Left">
+                                    CommandParameter="Summarize my active workflows, scheduled routines, and recent updates."
+                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,8,8" Padding="14,12" HorizontalContentAlignment="Left">
                                 <StackPanel>
-                                    <TextBlock Text="Check System Health" FontWeight="SemiBold" FontSize="12.5" />
-                                    <TextBlock Text="Inspect CPU, GPU &amp; services" Style="{DynamicResource MetadataTextStyle}" />
+                                    <TextBlock Text="Review active work" FontWeight="SemiBold" FontSize="12.5" />
+                                    <TextBlock Text="Workflows &amp; routines" Style="{DynamicResource MetadataTextStyle}" />
                                 </StackPanel>
                             </Button>
                             <Button Command="{Binding UseStarterPromptCommand}"
-                                    CommandParameter="Check what workflows or background routines are configured right now."
-                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="8,0,0,8" Padding="14,11" HorizontalContentAlignment="Left">
+                                    CommandParameter="Check local system readiness and which AI provider is active."
+                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="8,0,0,8" Padding="14,12" HorizontalContentAlignment="Left">
                                 <StackPanel>
-                                    <TextBlock Text="Review Automations" FontWeight="SemiBold" FontSize="12.5" />
-                                    <TextBlock Text="Workflows &amp; active routines" Style="{DynamicResource MetadataTextStyle}" />
+                                    <TextBlock Text="Check readiness" FontWeight="SemiBold" FontSize="12.5" />
+                                    <TextBlock Text="Models &amp; health status" Style="{DynamicResource MetadataTextStyle}" />
                                 </StackPanel>
                             </Button>
                             <Button Command="{Binding UseStarterPromptCommand}"
-                                    CommandParameter="List recent decisions or stored facts from my local memory."
-                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,8,0" Padding="14,11" HorizontalContentAlignment="Left">
+                                    CommandParameter="Recall my recent preferences and stored memory facts."
+                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="0,0,8,0" Padding="14,12" HorizontalContentAlignment="Left">
                                 <StackPanel>
-                                    <TextBlock Text="Recall Memory" FontWeight="SemiBold" FontSize="12.5" />
-                                    <TextBlock Text="Search local structured store" Style="{DynamicResource MetadataTextStyle}" />
+                                    <TextBlock Text="Search personal memory" FontWeight="SemiBold" FontSize="12.5" />
+                                    <TextBlock Text="Preferences &amp; saved notes" Style="{DynamicResource MetadataTextStyle}" />
                                 </StackPanel>
                             </Button>
                             <Button Command="{Binding UseStarterPromptCommand}"
-                                    CommandParameter="Help me plan a step-by-step durable workflow for my next engineering task."
-                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="8,0,0,0" Padding="14,11" HorizontalContentAlignment="Left">
+                                    CommandParameter="Help me break a project goal into safe, clear steps."
+                                    Style="{DynamicResource InteractiveQuickTileButton}" Margin="8,0,0,0" Padding="14,12" HorizontalContentAlignment="Left">
                                 <StackPanel>
-                                    <TextBlock Text="Plan Durable Task" FontWeight="SemiBold" FontSize="12.5" />
-                                    <TextBlock Text="Break down into safe steps" Style="{DynamicResource MetadataTextStyle}" />
+                                    <TextBlock Text="Plan a task step-by-step" FontWeight="SemiBold" FontSize="12.5" />
+                                    <TextBlock Text="Structured durable workflow" Style="{DynamicResource MetadataTextStyle}" />
                                 </StackPanel>
                             </Button>
                         </UniformGrid>
@@ -308,15 +358,15 @@
                 </Border>
             </Grid>
 
-            <!-- Global Connection Error Banner -->
+            <!-- Connection Status Error Strip -->
             <Border Grid.Row="2" Style="{DynamicResource ErrorBannerContainer}" CornerRadius="0" BorderThickness="0,1,0,0"
                     Visibility="{Binding ErrorMessage, Converter={StaticResource NotNullToVisibility}}">
                 <TextBlock Text="{Binding ErrorMessage}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ErrorBrush}" />
             </Border>
 
-            <!-- Multiline Composer -->
-            <Border Grid.Row="3" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="18,12">
-                <Border Style="{DynamicResource RecessedSurface}" Padding="8,6">
+            <!-- Comfortable Auto-Expanding Composer -->
+            <Border Grid.Row="3" Background="Transparent" Padding="24,10,24,18">
+                <Border Style="{DynamicResource ElevatedCard}" MaxWidth="820" Padding="12,8">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -327,22 +377,31 @@
                                      Text="{Binding InputText, UpdateSourceTrigger=PropertyChanged}"
                                      PreviewKeyDown="InputBox_PreviewKeyDown"
                                      AcceptsReturn="True" TextWrapping="Wrap"
-                                     MinHeight="38" MaxHeight="140"
+                                     MinHeight="38" MaxHeight="144"
                                      VerticalScrollBarVisibility="Auto"
                                      Background="Transparent" BorderThickness="0" Padding="4,6"
+                                     FontSize="{DynamicResource FontSizeBody}"
                                      AutomationProperties.Name="Chat Message Input" />
-                            <TextBlock Text="Message SON (Enter to send, Shift+Enter for new line)..."
+                            <TextBlock Text="Message your assistant (Enter to send, Shift+Enter for new line)..."
                                        Foreground="{DynamicResource TextMutedBrush}"
+                                       FontSize="{DynamicResource FontSizeBody}"
                                        Padding="8,8" IsHitTestVisible="False" VerticalAlignment="Center"
                                        Visibility="{Binding InputText, Converter={StaticResource NullToVisibility}}" />
                         </Grid>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
                             <Button Command="{Binding StopGenerationCommand}"
                                     Visibility="{Binding IsSending, Converter={StaticResource BoolToVisibility}}"
-                                    Style="{DynamicResource DangerButton}" Content="Stop" Height="36" Margin="0,0,6,0" />
+                                    Style="{DynamicResource DangerButton}" Content="Stop" Height="36" Margin="0,0,6,0"
+                                    ToolTip="Cancel streaming generation" />
                             <Button Command="{Binding SendMessageCommand}"
-                                    Style="{DynamicResource PrimaryButton}" Content="Send" Height="36" Padding="18,0"
-                                    IsEnabled="{Binding IsSending, Converter={StaticResource InverseBool}}" />
+                                    Style="{DynamicResource PrimaryButton}" Height="36" Padding="16,0"
+                                    IsEnabled="{Binding IsSending, Converter={StaticResource InverseBool}}"
+                                    AutomationProperties.Name="Send Chat Message">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Send" FontWeight="SemiBold" Foreground="{DynamicResource TextOnAccentBrush}" />
+                                    <Path Data="{StaticResource GeometrySend}" Width="12" Height="12" Fill="{DynamicResource TextOnAccentBrush}" Stretch="Uniform" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
                         </StackPanel>
                     </Grid>
                 </Border>

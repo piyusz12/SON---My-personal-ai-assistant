@@ -3,51 +3,43 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="740" d:DesignWidth="1060">
-    <Grid Margin="24,18,24,20">
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1060">
+    <Grid Margin="28,22,28,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Text="Activity, Notifications &amp; Audit" Style="{DynamicResource PageTitleTextStyle}" />
-                    <TextBlock Text="Centralized alerts across workflows, routines, recovery, and security gates. Dismissing never approves actions."
-                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+        <controls:WorkspaceHeader Grid.Row="0"
+                                  Title="Activity &amp; Audit"
+                                  Subtitle="Track assistant actions, notifications, and explicit approval decisions cleanly.">
+            <controls:WorkspaceHeader.ActionContent>
+                <StackPanel Orientation="Horizontal">
                     <Button Command="{Binding MarkAllReadCommand}" Style="{DynamicResource SecondaryButton}" Content="Mark All Read" Margin="0,0,8,0" />
-                    <Button Command="{Binding ClearNonApprovalCommand}" Style="{DynamicResource SecondaryButton}" Content="Clear Read Alerts" Margin="0,0,8,0" />
+                    <Button Command="{Binding ClearNonApprovalCommand}" Style="{DynamicResource SecondaryButton}" Content="Clear Read" Margin="0,0,8,0" />
                     <Button Command="{Binding RefreshCommand}" Style="{DynamicResource PrimaryButton}" Content="Refresh" />
                 </StackPanel>
-            </Grid>
-        </Border>
+            </controls:WorkspaceHeader.ActionContent>
+        </controls:WorkspaceHeader>
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="1.2*" />
-                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="16" />
                 <ColumnDefinition Width="0.95*" />
             </Grid.ColumnDefinitions>
 
-            <!-- LEFT: PENDING APPROVALS + NOTIFICATION STREAM -->
-            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
+            <!-- LEFT: APPROVALS & ACTIVITY TIMELINE -->
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="18">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Distinct Pending Approvals Section -->
                     <ItemsControl Grid.Row="0" ItemsSource="{Binding PendingApprovals}" Margin="0,0,0,10">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -58,12 +50,7 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel>
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="{Binding ToolName, StringFormat='Approval Gate: {0}'}" FontWeight="Bold" Foreground="{DynamicResource WarningBrush}" />
-                                                <Border Background="{Binding RiskLevel, Converter={StaticResource RiskToColor}}" CornerRadius="4" Padding="6,1" Margin="8,0,0,0">
-                                                    <TextBlock Text="{Binding RiskLevel}" FontSize="10" FontWeight="Bold" Foreground="#FFFFFF" />
-                                                </Border>
-                                            </StackPanel>
+                                            <TextBlock Text="{Binding ToolName, StringFormat='Approval Needed: {0}'}" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" />
                                             <TextBlock Text="{Binding ArgumentsSummary}" Style="{DynamicResource CodeTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                                         </StackPanel>
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
@@ -78,39 +65,41 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
 
-                    <Grid Grid.Row="1" Margin="0,0,0,8">
-                        <TextBlock Text="NOTIFICATION TIMELINE" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
+                    <Grid Grid.Row="1" Margin="0,0,0,10">
+                        <TextBlock Text="RECENT NOTIFICATIONS" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
                         <ComboBox ItemsSource="{Binding CategoryFilters}" SelectedItem="{Binding SelectedCategoryFilter}"
                                   Width="150" HorizontalAlignment="Right" />
                     </Grid>
 
-                    <StackPanel Grid.Row="3" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Visibility="{Binding FilteredNotifications.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}">
-                        <TextBlock Text="No notifications in this category" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                    </StackPanel>
+                    <controls:EmptyState Grid.Row="2"
+                                         Title="No activity in this category"
+                                         Message="Switch category or run an assistant task to populate activity."
+                                         IconData="{StaticResource GeometryActivity}"
+                                         VerticalAlignment="Center"
+                                         Visibility="{Binding FilteredNotifications.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}" />
 
-                    <ListBox Grid.Row="3" ItemsSource="{Binding FilteredNotifications}" Background="Transparent" BorderThickness="0"
+                    <ListBox Grid.Row="2" ItemsSource="{Binding FilteredNotifications}" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{DynamicResource RecessedSurface}" Padding="11,9" Margin="0,0,0,6">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,0,0,6">
                                     <StackPanel>
                                         <Grid>
                                             <StackPanel Orientation="Horizontal">
-                                                <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="4" Padding="6,1" Margin="0,0,8,0">
-                                                    <TextBlock Text="{Binding Category}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" />
+                                                <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="6,2" Margin="0,0,8,0">
+                                                    <TextBlock Text="{Binding Category}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
                                                 </Border>
                                                 <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
                                             </StackPanel>
                                             <TextBlock Text="{Binding TimestampText}" Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Right" />
                                         </Grid>
-                                        <TextBlock Text="{Binding Message}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,6" />
+                                        <TextBlock Text="{Binding Message}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,5,0,6" />
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                             <Button Command="{Binding DataContext.OpenSourceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                     CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" Content="Inspect" FontSize="11" Padding="8,3" Margin="0,0,6,0" />
                                             <Button Command="{Binding DataContext.MarkReadCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}" Style="{DynamicResource GhostButton}" Content="Mark Read" FontSize="11" Padding="8,3" Margin="0,0,6,0" />
+                                                    CommandParameter="{Binding}" Style="{DynamicResource GhostButton}" Content="Read" FontSize="11" Padding="8,3" Margin="0,0,6,0" />
                                             <Button Command="{Binding DataContext.ClearNotificationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                     CommandParameter="{Binding}" Style="{DynamicResource GhostButton}" Content="Clear" FontSize="11" Padding="8,3"
                                                     Visibility="{Binding IsApprovalRequired, Converter={StaticResource InverseBoolToVisibility}}" />
@@ -124,21 +113,23 @@
             </Border>
 
             <!-- RIGHT: SECURITY AUDIT EVENTS -->
-            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="16">
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="TAMPER-RESISTANT AUDIT TRAIL" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <TextBlock Grid.Row="0" Text="SECURITY AUDIT LOG" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
                     <ListBox Grid.Row="1" ItemsSource="{Binding RecentAuditEvents}" Background="Transparent" BorderThickness="0"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,7" Margin="0,0,0,5">
-                                    <TextBlock Text="{Binding}" Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap"
-                                               Foreground="{Binding Converter={StaticResource AuditEventColor}}" />
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,5">
+                                    <Expander Header="{Binding}" IsExpanded="False" Background="Transparent" BorderThickness="0" Padding="0">
+                                        <TextBlock Text="{Binding}" Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
+                                                   Foreground="{Binding Converter={StaticResource AuditEventColor}}" />
+                                    </Expander>
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>

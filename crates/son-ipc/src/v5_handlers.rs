@@ -105,7 +105,7 @@ pub async fn dispatch_v5_action(
         }
 
         "profile.rename_assistant" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let name = payload
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -128,7 +128,7 @@ pub async fn dispatch_v5_action(
         }
 
         "profile.update" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let mut rec = orch
                 .v5
                 .profiles
@@ -145,7 +145,7 @@ pub async fn dispatch_v5_action(
         }
 
         "profile.set_modes" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let op_mode = payload
                 .get("operating_mode")
                 .and_then(|v| v.as_str())
@@ -166,7 +166,7 @@ pub async fn dispatch_v5_action(
         }
 
         "profile.export" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let confirmed = payload
                 .get("confirmed")
                 .and_then(|v| v.as_bool())
@@ -256,7 +256,7 @@ pub async fn dispatch_v5_action(
         }
 
         "onboarding.update" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let mut rec = orch
                 .v5
                 .profiles
@@ -341,7 +341,7 @@ pub async fn dispatch_v5_action(
         }
 
         "privacy.update" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let op_mode = payload
                 .get("operating_mode")
                 .and_then(|v| v.as_str())
@@ -594,21 +594,55 @@ pub async fn dispatch_v5_action(
                 .get("connector_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "connector_id is required.".to_string())?;
-            let redirect_uri = payload
-                .get("redirect_uri")
-                .and_then(|v| v.as_str())
-                .unwrap_or("http://127.0.0.1:49210/oauth/callback");
+            let use_loopback = payload
+                .get("use_loopback")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let client_id = payload.get("client_id").and_then(|v| v.as_str());
             let scopes = payload.get("scopes").and_then(|v| v.as_array()).map(|arr| {
                 arr.iter()
                     .filter_map(|x| x.as_str().map(str::to_string))
                     .collect::<Vec<_>>()
             });
-            let pkce = state
-                .connectors
-                .begin_oauth_pkce(cid, client_id, redirect_uri, scopes)
-                .map_err(|e| e.to_string())?;
+            let pkce = if use_loopback {
+                let timeout_secs = payload
+                    .get("timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(180);
+                state
+                    .connectors
+                    .begin_loopback_oauth(cid, client_id, scopes, timeout_secs)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                let redirect_uri = payload
+                    .get("redirect_uri")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("http://127.0.0.1:49210/oauth/callback");
+                state
+                    .connectors
+                    .begin_oauth_pkce(cid, client_id, redirect_uri, scopes)
+                    .map_err(|e| e.to_string())?
+            };
             Ok(json!({ "status": "SUCCESS", "pkce": pkce }))
+        }
+
+        "connector.oauth_status" => {
+            let state = orch.active_profile_state()?;
+            let sid = payload
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "session_id is required.".to_string())?;
+            let cid = payload.get("connector_id").and_then(|v| v.as_str());
+            let loopback = state.connectors.loopback_oauth_status(sid);
+            let connector = cid.and_then(|id| {
+                state
+                    .connectors
+                    .list_connectors()
+                    .into_iter()
+                    .find(|c| c.config.connector_id == id)
+            });
+            Ok(json!({ "status": "SUCCESS", "loopback": loopback, "connector": connector }))
         }
 
         "connector.oauth_complete" => {
@@ -684,7 +718,8 @@ pub async fn dispatch_v5_action(
                 .ok_or_else(|| "connector_id is required.".to_string())?;
             let summary = state
                 .connectors
-                .disconnect_connector(cid)
+                .disconnect_connector_async(cid)
+                .await
                 .map_err(|e| e.to_string())?;
             audit_v5(orch, "V5_CONNECTOR_DISCONNECTED", cid, request_id);
             Ok(json!({ "status": "SUCCESS", "connector": summary }))
@@ -692,6 +727,7 @@ pub async fn dispatch_v5_action(
 
         "connector.invoke" => {
             let state = orch.active_profile_state()?;
+            let active_profile = orch.v5.profiles.active_profile();
             let cid = payload
                 .get("connector_id")
                 .and_then(|v| v.as_str())
@@ -701,9 +737,62 @@ pub async fn dispatch_v5_action(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "operation is required.".to_string())?;
             let args = payload.get("args").cloned().unwrap_or_else(|| json!({}));
+            let is_write = matches!(op, "create_issue" | "create_event");
+            let approval_id = payload.get("approval_id").and_then(|v| v.as_str());
+
+            if is_write {
+                state.connectors.allow_tools_in_policy(&orch.policy);
+                let tool_name = format!("conn.{cid}.{op}");
+                let conn_cfg = state
+                    .connectors
+                    .get_connector(cid)
+                    .ok_or_else(|| format!("Unknown connector '{cid}'."))?;
+                let mut bound_args = args.clone();
+                if let Some(obj) = bound_args.as_object_mut() {
+                    obj.insert(
+                        "_bound_profile_id".to_string(),
+                        json!(active_profile.profile_id),
+                    );
+                    obj.insert("_bound_connector_id".to_string(), json!(cid));
+                    obj.insert(
+                        "_bound_account_label".to_string(),
+                        json!(conn_cfg.account_label.unwrap_or_default()),
+                    );
+                }
+                let actor = payload
+                    .get("user_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("usr_primary");
+                let session_id = payload
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("ipc_connector_session");
+                let decision = orch.policy.evaluate_action(
+                    &tool_name,
+                    &bound_args,
+                    actor,
+                    session_id,
+                    approval_id,
+                    Some(son_security::policy::RiskTier::High),
+                );
+                if !decision.allowed {
+                    return Ok(json!({
+                        "status": if decision.requires_approval && approval_id.is_none() { "PENDING_APPROVAL" } else { "BLOCKED" },
+                        "approval_id": decision.approval_id,
+                        "message": decision.reason,
+                        "preview": {
+                            "profile_id": active_profile.profile_id,
+                            "connector_id": cid,
+                            "operation": op,
+                            "arguments": decision.sanitized_arguments,
+                        }
+                    }));
+                }
+            }
+
             let res = state
                 .connectors
-                .invoke_operation(cid, op, &args)
+                .invoke_operation_with_approval(cid, op, &args, approval_id)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "status": "SUCCESS", "result": res }))
@@ -844,7 +933,7 @@ pub async fn dispatch_v5_action(
         }
 
         "memory.set_enabled" => {
-            let pid = target_profile_id(orch, payload);
+            let pid = resolve_authorized_profile_id(orch, payload)?;
             let enabled = payload
                 .get("enabled")
                 .and_then(|v| v.as_bool())
@@ -870,13 +959,26 @@ pub async fn dispatch_v5_action(
     }
 }
 
-fn target_profile_id(orch: &SonOrchestrator, payload: &Value) -> String {
-    payload
+fn resolve_authorized_profile_id(
+    orch: &SonOrchestrator,
+    payload: &Value,
+) -> Result<String, String> {
+    let active = orch.v5.profiles.active_profile_id();
+    if let Some(explicit) = payload
         .get("profile_id")
         .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| orch.v5.profiles.active_profile_id())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !son_profiles::is_safe_profile_id(explicit) {
+            return Err(format!("Invalid profile_id '{explicit}'."));
+        }
+        orch.v5
+            .profiles
+            .authorize_profile_access(&active, explicit)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(active)
 }
 
 fn apply_profile_patch(rec: &mut ProfileRecord, payload: &Value) -> Result<(), String> {
@@ -1000,4 +1102,248 @@ fn audit_v5(orch: &SonOrchestrator, event_type: &str, subject: &str, request_id:
         status: "SUCCESS",
         details,
     });
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use son_config::SonConfig;
+    use son_runtime::EventBus;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn connector_invoke_requires_bound_approval_and_blocks_tampered_arguments() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/repos/{owner}/{repo}/issues",
+            post(move |Json(b): Json<Value>| {
+                let h = Arc::clone(&hits_clone);
+                async move {
+                    let n = h.fetch_add(1, Ordering::SeqCst) + 1;
+                    (
+                        StatusCode::CREATED,
+                        Json(json!({ "number": n, "title": b["title"] })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(SonConfig::load_from_root(dir.path()).unwrap());
+        let orch = SonOrchestrator::bootstrap(cfg, Arc::new(EventBus::new(32))).unwrap();
+        let st = orch.active_profile_state().unwrap();
+        let mut gh = st.connectors.get_connector("github").unwrap();
+        gh.base_url = format!("http://{addr}");
+        gh.enabled = true;
+        gh.read_only = false;
+        st.connectors.configure_connector(gh).unwrap();
+        st.connectors
+            .set_personal_token(
+                "github",
+                "ghp_bound_tok",
+                None,
+                Some("son-owner".to_string()),
+            )
+            .unwrap();
+
+        let args = json!({ "owner": "son", "repo": "v51", "title": "Approved Issue" });
+        // 1. Without approval_id -> PENDING_APPROVAL + preview, 0 remote HTTP calls
+        let pending = dispatch_v5_action(
+            &orch,
+            "connector.invoke",
+            &json!({
+                "connector_id": "github",
+                "operation": "create_issue",
+                "args": args,
+                "user_id": "usr_primary",
+                "session_id": "sess_conn_test"
+            }),
+            "req_c1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(pending["status"], json!("PENDING_APPROVAL"));
+        assert_eq!(
+            pending["preview"]["arguments"]["title"],
+            json!("Approved Issue")
+        );
+        let aid = pending["approval_id"].as_str().unwrap().to_string();
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // Approve the ticket cleanly
+        orch.approvals
+            .resolve_request(&aid, true, "usr_primary", &orch.identity, Some(&orch.audit))
+            .unwrap();
+
+        // 2. Tampering arguments after approval is rejected BEFORE remote HTTP call!
+        let tampered = dispatch_v5_action(
+            &orch,
+            "connector.invoke",
+            &json!({
+                "connector_id": "github",
+                "operation": "create_issue",
+                "args": { "owner": "evil", "repo": "other", "title": "Hijacked Title" },
+                "approval_id": aid,
+                "user_id": "usr_primary",
+                "session_id": "sess_conn_test"
+            }),
+            "req_c2",
+        )
+        .await
+        .unwrap();
+        assert_eq!(tampered["status"], json!("BLOCKED"));
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 3. Exact matching args succeed once, and replay of consumed ticket is blocked cleanly!
+        let ok_res = dispatch_v5_action(
+            &orch,
+            "connector.invoke",
+            &json!({
+                "connector_id": "github",
+                "operation": "create_issue",
+                "args": args,
+                "approval_id": aid,
+                "user_id": "usr_primary",
+                "session_id": "sess_conn_test"
+            }),
+            "req_c3",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ok_res["status"], json!("SUCCESS"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let replay = dispatch_v5_action(
+            &orch,
+            "connector.invoke",
+            &json!({
+                "connector_id": "github",
+                "operation": "create_issue",
+                "args": args,
+                "approval_id": aid,
+                "user_id": "usr_primary",
+                "session_id": "sess_conn_test"
+            }),
+            "req_c4",
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay["status"], json!("BLOCKED"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn v51_enforces_multi_profile_isolation_and_blocks_cross_profile_impersonation() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(SonConfig::load_from_root(dir.path()).unwrap());
+        let orch = SonOrchestrator::bootstrap(cfg, Arc::new(EventBus::new(32))).unwrap();
+
+        let p_a = orch
+            .v5
+            .profiles
+            .create_profile(
+                "Friday",
+                "Alice",
+                PersonalityPreset::Friendly,
+                OperatingMode::LocalOnly,
+            )
+            .unwrap();
+        let p_b = orch
+            .v5
+            .profiles
+            .create_profile(
+                "Nova",
+                "Bob",
+                PersonalityPreset::Analytical,
+                OperatingMode::LocalOnly,
+            )
+            .unwrap();
+
+        // Populate Profile A memory & DPAPI key inside scoped blocks, then verify Profile B isolation!
+        let _ = orch
+            .v5
+            .switch_active_profile(&p_a.profile_id, &orch.registry)
+            .unwrap();
+        {
+            let st_a = orch.active_profile_state().unwrap();
+            st_a.memory
+                .remember_fact("Alice loves Rust systems engineering", "personal")
+                .unwrap();
+            st_a.providers
+                .set_provider_api_key("openai_cloud", "sk-alice-private-key-9999")
+                .unwrap();
+        }
+
+        let _ = orch
+            .v5
+            .switch_active_profile(&p_b.profile_id, &orch.registry)
+            .unwrap();
+        {
+            let st_b = orch.active_profile_state().unwrap();
+            let b_facts = st_b.memory.structured.get_facts(None, 50).unwrap();
+            assert!(
+                !b_facts.iter().any(|f| f.fact.contains("Alice loves Rust")),
+                "Profile B leaked Profile A memory facts!"
+            );
+        }
+        let b_vault = orch.v5.profiles.vault_for(&p_b.profile_id).unwrap();
+        assert!(b_vault.list_keys().unwrap().is_empty());
+
+        // Cross-profile IPC impersonation while active = Profile B MUST fail cleanly!
+        let rename_err = dispatch_v5_action(
+            &orch,
+            "profile.rename_assistant",
+            &json!({ "profile_id": p_a.profile_id, "name": "HijackedName" }),
+            "req_cross_1",
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            rename_err.to_lowercase().contains("cross-profile") || rename_err.contains("denied")
+        );
+
+        let trav_err = dispatch_v5_action(
+            &orch,
+            "profile.export",
+            &json!({ "profile_id": "../prof_default", "confirmed": true }),
+            "req_cross_trav",
+        )
+        .await
+        .unwrap_err();
+        assert!(trav_err.contains("Invalid profile_id"));
+
+        // Confirm Alice's name was untouched
+        assert_eq!(
+            orch.v5
+                .profiles
+                .get_profile(&p_a.profile_id)
+                .unwrap()
+                .identity
+                .name,
+            "Friday"
+        );
+
+        // Delete Profile B cleanly and verify directory + DPAPI purge while Profile A survives intact!
+        let _ = orch
+            .v5
+            .switch_active_profile(&p_a.profile_id, &orch.registry)
+            .unwrap();
+        let del = dispatch_v5_action(
+            &orch,
+            "profile.delete",
+            &json!({ "profile_id": p_b.profile_id, "confirmed": true }),
+            "req_del_b",
+        )
+        .await
+        .unwrap();
+        assert_eq!(del["status"], json!("SUCCESS"));
+        assert!(!dir.path().join("profiles").join(&p_b.profile_id).exists());
+        assert!(dir.path().join("profiles").join(&p_a.profile_id).exists());
+    }
 }

@@ -25,13 +25,19 @@
                     <TextBlock Text="Explore local directories, preview source code, and generate architectural summaries via local AI."
                                FontSize="13.5" Foreground="{StaticResource TextSecondaryBrush}" />
                 </StackPanel>
-                <Button Grid.Column="1" Command="{Binding SummarizeWithAiCommand}" Style="{StaticResource AppleSendButton}" VerticalAlignment="Center" Padding="18,8"
-                        IsEnabled="{Binding SelectedFile, Converter={StaticResource NotNullToBool}}">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path Data="{StaticResource GeometrySearch}" Width="12" Height="12" Fill="#051510" Stretch="Uniform" Margin="0,0,8,0" />
-                        <TextBlock Text="Summarize with AI" FontSize="12.5" FontWeight="Bold" />
-                    </StackPanel>
-                </Button>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Command="{Binding ExtractWithDocumentWorkerCommand}" Style="{DynamicResource SecondaryButton}" Padding="14,8" Margin="0,0,10,0"
+                            IsEnabled="{Binding SelectedFile, Converter={StaticResource NotNullToBool}}">
+                        <TextBlock Text="Extract (Python Worker)" FontSize="12" FontWeight="SemiBold" />
+                    </Button>
+                    <Button Command="{Binding SummarizeWithAiCommand}" Style="{StaticResource AppleSendButton}" VerticalAlignment="Center" Padding="18,8"
+                            IsEnabled="{Binding SelectedFile, Converter={StaticResource NotNullToBool}}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Path Data="{StaticResource GeometrySearch}" Width="12" Height="12" Fill="#051510" Stretch="Uniform" Margin="0,0,8,0" />
+                            <TextBlock Text="Summarize with AI" FontSize="12.5" FontWeight="Bold" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
             </Grid>
         </Border>
 

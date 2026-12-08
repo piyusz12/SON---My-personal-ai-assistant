@@ -3,7 +3,12 @@
 
 use crate::github::GitHubClient;
 use crate::google_calendar::GoogleCalendarClient;
-use crate::oauth::{ConnectorError, OAuthFlowManager, OAuthPkceRequest};
+use crate::ledger::{
+    ConnectorExecutionLedger, ExecutionLedgerEntry, LedgerPreflight, LedgerStatus,
+};
+use crate::oauth::{
+    is_token_expired, ConnectorError, LoopbackOAuthStatus, OAuthFlowManager, OAuthPkceRequest,
+};
 use chrono::Utc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -67,6 +72,13 @@ impl ConnectorKind {
             ],
         }
     }
+
+    pub fn default_revocation_endpoint(self) -> Option<&'static str> {
+        match self {
+            Self::GoogleCalendar => Some("https://oauth2.googleapis.com/revoke"),
+            Self::GitHub => None,
+        }
+    }
 }
 
 /// Non-secret persisted connector settings belonging strictly to one user profile.
@@ -79,6 +91,7 @@ pub struct ConnectorConfig {
     pub base_url: String,
     pub auth_endpoint: String,
     pub token_endpoint: String,
+    pub revocation_endpoint: Option<String>,
     pub client_id: String,
     pub scopes: Vec<String>,
     pub enabled: bool,
@@ -97,6 +110,9 @@ impl Default for ConnectorConfig {
             base_url: ConnectorKind::GitHub.default_base_url().to_string(),
             auth_endpoint: ConnectorKind::GitHub.default_auth_endpoint().to_string(),
             token_endpoint: ConnectorKind::GitHub.default_token_endpoint().to_string(),
+            revocation_endpoint: ConnectorKind::GitHub
+                .default_revocation_endpoint()
+                .map(str::to_string),
             client_id: String::new(),
             scopes: ConnectorKind::GitHub.default_scopes(),
             enabled: false,
@@ -116,22 +132,45 @@ pub struct ConnectorSummary {
     pub connected: bool,
     pub granted_scopes: Vec<String>,
     pub expires_at_utc: Option<String>,
+    #[serde(default)]
+    pub has_refresh_token: bool,
+    #[serde(default)]
+    pub reauth_required: bool,
 }
 
 /// Profile-scoped external service connector manager.
 #[derive(Debug)]
 pub struct ConnectorManager {
+    profile_id: String,
     config_path: PathBuf,
     vault: Arc<DpapiSecretVault>,
     oauth: OAuthFlowManager,
+    ledger: Arc<ConnectorExecutionLedger>,
     connectors: Mutex<Vec<ConnectorConfig>>,
 }
 
 impl ConnectorManager {
     pub fn open(profile_root: &Path, vault: Arc<DpapiSecretVault>) -> Self {
+        let profile_id = profile_root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("prof_default")
+            .to_string();
+        Self::open_for_profile(profile_id, profile_root, vault)
+    }
+
+    pub fn open_for_profile(
+        profile_id: impl Into<String>,
+        profile_root: &Path,
+        vault: Arc<DpapiSecretVault>,
+    ) -> Self {
         let dir = profile_root.join("connectors");
         let _ = fs::create_dir_all(&dir);
         let config_path = dir.join("connectors.json");
+        let ledger = Arc::new(ConnectorExecutionLedger::open(
+            dir.join("execution_ledger.json"),
+        ));
 
         let mut list = if config_path.is_file() {
             fs::read_to_string(&config_path)
@@ -144,14 +183,29 @@ impl ConnectorManager {
         if list.is_empty() {
             list = default_connectors();
         }
+        for c in &mut list {
+            if c.revocation_endpoint.is_none() {
+                c.revocation_endpoint = c.kind.default_revocation_endpoint().map(str::to_string);
+            }
+        }
         persist_connectors(&config_path, &list);
 
         Self {
+            profile_id: profile_id.into(),
             config_path,
             vault,
             oauth: OAuthFlowManager::new(),
+            ledger,
             connectors: Mutex::new(list),
         }
+    }
+
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+
+    pub fn execution_ledger(&self, limit: usize) -> Vec<ExecutionLedgerEntry> {
+        self.ledger.list_recent(limit)
     }
 
     pub fn list_connectors(&self) -> Vec<ConnectorSummary> {
@@ -210,6 +264,83 @@ impl ConnectorManager {
             .begin_pkce(connector_id, &cfg.auth_endpoint, cid, redirect_uri, &scopes)
     }
 
+    pub async fn begin_loopback_oauth(
+        self: &Arc<Self>,
+        connector_id: &str,
+        client_id_override: Option<&str>,
+        scopes_override: Option<Vec<String>>,
+        timeout_secs: u64,
+    ) -> Result<OAuthPkceRequest, ConnectorError> {
+        let cfg = self
+            .get_connector(connector_id)
+            .ok_or_else(|| ConnectorError::Unavailable(connector_id.to_string()))?;
+        let cid = client_id_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&cfg.client_id)
+            .to_string();
+        if cid.trim().is_empty() {
+            return Err(ConnectorError::OAuthError(
+                connector_id.to_string(),
+                "OAuth Client ID is required before initiating PKCE flow.".to_string(),
+            ));
+        }
+        let scopes = scopes_override.unwrap_or_else(|| cfg.scopes.clone());
+        let mgr = Arc::clone(self);
+        let conn_key = connector_id.to_string();
+        self.oauth
+            .begin_loopback_pkce(
+                connector_id,
+                &cfg.auth_endpoint,
+                &cfg.token_endpoint,
+                &cid,
+                &scopes,
+                timeout_secs,
+                Arc::clone(&self.vault),
+                move |res| match res {
+                    Ok(ts) => {
+                        let _ = mgr.mark_connected_state(
+                            &conn_key,
+                            "oauth_connected",
+                            ts.account_label,
+                        );
+                    }
+                    Err(err) => {
+                        let mut g = mgr.connectors.lock();
+                        if let Some(entry) = g.iter_mut().find(|c| c.connector_id == conn_key) {
+                            entry.last_status = format!("oauth_error: {err}");
+                            entry.last_checked_utc = Some(Utc::now().to_rfc3339());
+                            persist_connectors(&mgr.config_path, &g);
+                        }
+                    }
+                },
+            )
+            .await
+    }
+
+    pub fn loopback_oauth_status(&self, session_id: &str) -> LoopbackOAuthStatus {
+        self.oauth.loopback_status(session_id)
+    }
+
+    /// Directly invokes OAuth token refresh for testing or explicit user refresh.
+    pub async fn refresh_connector_token(
+        &self,
+        connector_id: &str,
+    ) -> Result<ConnectorSummary, ConnectorError> {
+        let cfg = self
+            .get_connector(connector_id)
+            .ok_or_else(|| ConnectorError::Unavailable(connector_id.to_string()))?;
+        let _ = self
+            .oauth
+            .refresh_access_token(
+                connector_id,
+                &cfg.token_endpoint,
+                &cfg.client_id,
+                &self.vault,
+            )
+            .await?;
+        self.mark_connected_state(connector_id, "token_refreshed", None)
+    }
+
     pub async fn complete_oauth_exchange(
         &self,
         connector_id: &str,
@@ -264,6 +395,40 @@ impl ConnectorManager {
         connector_id: &str,
     ) -> Result<ConnectorSummary, ConnectorError> {
         let _ = self.oauth.revoke_local_token(connector_id, &self.vault)?;
+        self.clear_connector_state(connector_id)
+    }
+
+    pub async fn disconnect_connector_async(
+        &self,
+        connector_id: &str,
+    ) -> Result<ConnectorSummary, ConnectorError> {
+        let rev_ep = self
+            .get_connector(connector_id)
+            .and_then(|c| c.revocation_endpoint);
+        let _ = self
+            .oauth
+            .revoke_remote_and_local(connector_id, rev_ep.as_deref(), &self.vault)
+            .await?;
+        self.clear_connector_state(connector_id)
+    }
+
+    pub fn allow_tools_in_policy(&self, policy: &son_security::SecurityPolicyEngine) {
+        for name in [
+            "conn.github.list_repos",
+            "conn.github.list_issues",
+            "conn.github.create_issue",
+            "conn.google_calendar.list_calendars",
+            "conn.google_calendar.list_events",
+            "conn.google_calendar.create_event",
+        ] {
+            policy.allow_tool(name);
+        }
+    }
+
+    fn clear_connector_state(
+        &self,
+        connector_id: &str,
+    ) -> Result<ConnectorSummary, ConnectorError> {
         let mut guard = self.connectors.lock();
         let entry = guard
             .iter_mut()
@@ -282,7 +447,15 @@ impl ConnectorManager {
         let cfg = self
             .get_connector(connector_id)
             .ok_or_else(|| ConnectorError::Unavailable(connector_id.to_string()))?;
-        let token = self.oauth.load_token(connector_id, &self.vault)?;
+        let token = self
+            .oauth
+            .load_valid_token(
+                connector_id,
+                &cfg.token_endpoint,
+                &cfg.client_id,
+                &self.vault,
+            )
+            .await?;
         let res = match cfg.kind {
             ConnectorKind::GitHub => {
                 let gh = GitHubClient::new(connector_id, &cfg.base_url);
@@ -307,6 +480,17 @@ impl ConnectorManager {
         operation: &str,
         args: &Value,
     ) -> Result<Value, ConnectorError> {
+        self.invoke_operation_with_approval(connector_id, operation, args, None)
+            .await
+    }
+
+    pub async fn invoke_operation_with_approval(
+        &self,
+        connector_id: &str,
+        operation: &str,
+        args: &Value,
+        approval_id: Option<&str>,
+    ) -> Result<Value, ConnectorError> {
         let cfg = self
             .get_connector(connector_id)
             .ok_or_else(|| ConnectorError::Unavailable(connector_id.to_string()))?;
@@ -317,14 +501,117 @@ impl ConnectorManager {
         if is_write && cfg.read_only {
             return Err(ConnectorError::ReadOnlyViolation(connector_id.to_string()));
         }
-        let token = self.oauth.load_token(connector_id, &self.vault)?;
+        let token = self
+            .oauth
+            .load_valid_token(
+                connector_id,
+                &cfg.token_endpoint,
+                &cfg.client_id,
+                &self.vault,
+            )
+            .await?;
 
-        let raw = match (cfg.kind, operation) {
+        let account_lbl = cfg
+            .account_label
+            .clone()
+            .or_else(|| token.account_label.clone())
+            .unwrap_or_else(|| "default_account".to_string());
+
+        let mut ledger_key: Option<String> = None;
+        if is_write {
+            let target = match operation {
+                "create_issue" => {
+                    let owner = args
+                        .get("owner")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let repo = args
+                        .get("repo")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let title = args
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if owner.is_empty() || repo.is_empty() || title.is_empty() {
+                        return Err(ConnectorError::OAuthError(
+                            connector_id.to_string(),
+                            "GitHub create_issue requires non-empty owner, repo, and title."
+                                .to_string(),
+                        ));
+                    }
+                    format!("{owner}/{repo}")
+                }
+                "create_event" => {
+                    let cal = args
+                        .get("calendar_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("primary")
+                        .trim();
+                    let summary = args
+                        .get("summary")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let start = args
+                        .get("start")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let end = args
+                        .get("end")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if summary.is_empty() || start.is_empty() || end.is_empty() {
+                        return Err(ConnectorError::OAuthError(
+                            connector_id.to_string(),
+                            "Google Calendar create_event requires non-empty summary, start, and end."
+                                .to_string(),
+                        ));
+                    }
+                    cal.to_string()
+                }
+                _ => String::new(),
+            };
+
+            let effective_aid =
+                approval_id.or_else(|| args.get("_approval_id").and_then(|v| v.as_str()));
+            match self.ledger.preflight_mutation(
+                &self.profile_id,
+                connector_id,
+                &account_lbl,
+                operation,
+                &target,
+                args,
+                effective_aid,
+            )? {
+                LedgerPreflight::DuplicateSucceeded { entry } => {
+                    let cached = entry.result_data.unwrap_or_else(|| json!({}));
+                    return Ok(json!({
+                        "connector_id": connector_id,
+                        "operation": operation,
+                        "deduplicated": true,
+                        "idempotency_key": entry.idempotency_key,
+                        "data": cached,
+                    }));
+                }
+                LedgerPreflight::Proceed { idempotency_key } => {
+                    ledger_key = Some(idempotency_key);
+                }
+            }
+        }
+
+        let exec_res = match (cfg.kind, operation) {
             (ConnectorKind::GitHub, "list_repos") => {
                 let per_page = args.get("per_page").and_then(|v| v.as_u64()).unwrap_or(15) as u32;
+                let page = args.get("page").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
                 GitHubClient::new(connector_id, &cfg.base_url)
-                    .list_repos(&token.access_token, per_page)
-                    .await?
+                    .list_repos_paged(&token.access_token, per_page, page)
+                    .await
             }
             (ConnectorKind::GitHub, "list_issues") => {
                 let owner = args
@@ -336,9 +623,11 @@ impl ConnectorManager {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default();
                 let state = args.get("state").and_then(|v| v.as_str()).unwrap_or("open");
+                let page = args.get("page").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                let per_page = args.get("per_page").and_then(|v| v.as_u64()).unwrap_or(20) as u32;
                 GitHubClient::new(connector_id, &cfg.base_url)
-                    .list_issues(&token.access_token, owner, repo, state)
-                    .await?
+                    .list_issues_paged(&token.access_token, owner, repo, state, page, per_page)
+                    .await
             }
             (ConnectorKind::GitHub, "create_issue") => {
                 let owner = args
@@ -356,12 +645,12 @@ impl ConnectorManager {
                 let body = args.get("body").and_then(|v| v.as_str());
                 GitHubClient::new(connector_id, &cfg.base_url)
                     .create_issue(&token.access_token, owner, repo, title, body)
-                    .await?
+                    .await
             }
             (ConnectorKind::GoogleCalendar, "list_calendars") => {
                 GoogleCalendarClient::new(connector_id, &cfg.base_url)
                     .list_calendars(&token.access_token)
-                    .await?
+                    .await
             }
             (ConnectorKind::GoogleCalendar, "list_events") => {
                 let cal_id = args
@@ -372,9 +661,10 @@ impl ConnectorManager {
                     .get("max_results")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(15) as u32;
+                let page_tok = args.get("page_token").and_then(|v| v.as_str());
                 GoogleCalendarClient::new(connector_id, &cfg.base_url)
-                    .list_events(&token.access_token, cal_id, max_res)
-                    .await?
+                    .list_events_paged(&token.access_token, cal_id, max_res, page_tok)
+                    .await
             }
             (ConnectorKind::GoogleCalendar, "create_event") => {
                 let cal_id = args
@@ -393,12 +683,34 @@ impl ConnectorManager {
                 let desc = args.get("description").and_then(|v| v.as_str());
                 GoogleCalendarClient::new(connector_id, &cfg.base_url)
                     .create_event(&token.access_token, cal_id, summary, start, end, desc)
-                    .await?
+                    .await
             }
-            _ => {
-                return Err(ConnectorError::Unavailable(format!(
-                    "{connector_id}.{operation}"
-                )));
+            _ => Err(ConnectorError::Unavailable(format!(
+                "{connector_id}.{operation}"
+            ))),
+        };
+
+        let raw = match exec_res {
+            Ok(v) => {
+                if let Some(lk) = &ledger_key {
+                    self.ledger
+                        .mark_outcome(lk, LedgerStatus::Succeeded, Some(v.clone()), None);
+                }
+                v
+            }
+            Err(err) => {
+                if let Some(lk) = &ledger_key {
+                    let st = match &err {
+                        ConnectorError::Network { .. } => LedgerStatus::Uncertain,
+                        ConnectorError::ApiError { status, .. } if *status >= 500 => {
+                            LedgerStatus::Uncertain
+                        }
+                        _ => LedgerStatus::Failed,
+                    };
+                    self.ledger
+                        .mark_outcome(lk, st, None, Some(err.to_string()));
+                }
+                return Err(err);
             }
         };
 
@@ -415,6 +727,7 @@ impl ConnectorManager {
             "operation": operation,
             "data": raw,
             "sanitized_summary": wrapped,
+            "idempotency_key": ledger_key,
         }))
     }
 
@@ -451,7 +764,7 @@ impl ConnectorManager {
             (
                 "conn.github.create_issue",
                 "Create a new GitHub issue (requires approval and write-enabled connector).",
-                RiskTier::Medium,
+                RiskTier::High,
                 true,
                 HashMap::from([
                     ("owner".to_string(), param("string", "Repository owner")),
@@ -495,7 +808,7 @@ impl ConnectorManager {
             (
                 "conn.google_calendar.create_event",
                 "Create a calendar event (requires approval and write-enabled connector).",
-                RiskTier::Medium,
+                RiskTier::High,
                 true,
                 HashMap::from([
                     (
@@ -594,17 +907,29 @@ impl ConnectorManager {
     }
 
     fn to_summary(&self, cfg: ConnectorConfig) -> ConnectorSummary {
-        match self.oauth.load_token(&cfg.connector_id, &self.vault) {
-            Ok(ts) => ConnectorSummary {
-                connected: true,
-                granted_scopes: ts.scopes,
-                expires_at_utc: ts.expires_at_utc,
-                config: cfg,
-            },
+        match self.oauth.load_token_raw(&cfg.connector_id, &self.vault) {
+            Ok(ts) => {
+                let expired = is_token_expired(&ts, 0);
+                let has_refresh = ts
+                    .refresh_token
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty());
+                let reauth_required = expired && !has_refresh;
+                ConnectorSummary {
+                    connected: !reauth_required,
+                    granted_scopes: ts.scopes,
+                    expires_at_utc: ts.expires_at_utc,
+                    has_refresh_token: has_refresh,
+                    reauth_required,
+                    config: cfg,
+                }
+            }
             Err(_) => ConnectorSummary {
                 connected: false,
                 granted_scopes: Vec::new(),
                 expires_at_utc: None,
+                has_refresh_token: false,
+                reauth_required: false,
                 config: cfg,
             },
         }
@@ -630,6 +955,9 @@ fn default_connectors() -> Vec<ConnectorConfig> {
             base_url: ConnectorKind::GitHub.default_base_url().to_string(),
             auth_endpoint: ConnectorKind::GitHub.default_auth_endpoint().to_string(),
             token_endpoint: ConnectorKind::GitHub.default_token_endpoint().to_string(),
+            revocation_endpoint: ConnectorKind::GitHub
+                .default_revocation_endpoint()
+                .map(str::to_string),
             client_id: String::new(),
             scopes: ConnectorKind::GitHub.default_scopes(),
             enabled: false,
@@ -649,6 +977,9 @@ fn default_connectors() -> Vec<ConnectorConfig> {
             token_endpoint: ConnectorKind::GoogleCalendar
                 .default_token_endpoint()
                 .to_string(),
+            revocation_endpoint: ConnectorKind::GoogleCalendar
+                .default_revocation_endpoint()
+                .map(str::to_string),
             client_id: String::new(),
             scopes: ConnectorKind::GoogleCalendar.default_scopes(),
             enabled: false,

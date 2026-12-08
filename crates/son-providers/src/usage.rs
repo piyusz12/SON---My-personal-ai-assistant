@@ -4,7 +4,7 @@
 //! unknown pricing, fields remain `usage_available = false` / `estimated_cost_usd = None`.
 
 use crate::provider::ProviderError;
-use crate::types::{ProviderConfig, ProviderKind, TokenUsage};
+use crate::types::{ProviderConfig, ProviderKind, TokenUsage, UnifiedChatRequest};
 use chrono::Utc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -104,6 +104,8 @@ pub struct ProviderUsageStats {
     pub daily_cost_usd: f64,
     pub monthly_ym: String,
     pub monthly_cost_usd: f64,
+    #[serde(skip)]
+    pub session_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -177,6 +179,45 @@ impl UsageTracker {
                 });
             }
         }
+        if let Some(sess_usd) = cfg.session_budget_usd {
+            if entry.session_cost_usd >= sess_usd {
+                return Err(ProviderError::BudgetExceeded {
+                    provider: cfg.provider_id.clone(),
+                    reason: format!("Session USD budget (${sess_usd:.4}) reached"),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Validates both cumulative (session/daily/monthly) and per-request limits before calling APIs.
+    pub fn check_request_budget(
+        &self,
+        cfg: &ProviderConfig,
+        req: &UnifiedChatRequest,
+    ) -> Result<(), ProviderError> {
+        self.check_budget(cfg)?;
+        if let Some(cap) = cfg.per_request_max_tokens {
+            if let Some(req_max) = req.max_tokens {
+                if req_max > cap {
+                    return Err(ProviderError::BudgetExceeded {
+                        provider: cfg.provider_id.clone(),
+                        reason: format!(
+                            "Requested max_tokens ({req_max}) exceeds per_request_max_tokens ({cap})"
+                        ),
+                    });
+                }
+            }
+            let approx_in: usize = req.messages.iter().map(|m| m.content.len() / 4 + 1).sum();
+            if approx_in > cap as usize {
+                return Err(ProviderError::BudgetExceeded {
+                    provider: cfg.provider_id.clone(),
+                    reason: format!(
+                        "Estimated prompt tokens (~{approx_in}) exceed per_request_max_tokens ({cap})"
+                    ),
+                });
+            }
+        }
         Ok(())
     }
 
@@ -214,6 +255,7 @@ impl UsageTracker {
             entry.estimated_cost_usd += c;
             entry.daily_cost_usd += c;
             entry.monthly_cost_usd += c;
+            entry.session_cost_usd += c;
         }
         persist_ledger(&self.ledger_path, &guard);
     }

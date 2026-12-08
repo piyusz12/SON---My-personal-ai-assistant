@@ -13,8 +13,12 @@ namespace SON.Desktop.ViewModels
     public partial class ProvidersViewModel : ViewModelBase
     {
         private readonly IIpcClient _ipcClient;
+        private readonly INavigationService? _navigationService;
 
         [ObservableProperty] private string activeProviderId = "ollama_local";
+        [ObservableProperty] private string selectedExecutionMode = "local_only";
+        [ObservableProperty] private string executionModeDescription = "Use local AI providers for inference. External connectors remain independently controlled.";
+        [ObservableProperty] private int activeConnectorCount = 0;
         [ObservableProperty] private string pricingCatalogUpdatedAt = string.Empty;
         [ObservableProperty] private ProviderConfigDto? selectedProvider;
 
@@ -47,9 +51,10 @@ namespace SON.Desktop.ViewModels
             "default_chat", "coding", "planning", "vision", "embedding", "summarization", "fast_response"
         };
 
-        public ProvidersViewModel(IIpcClient ipcClient)
+        public ProvidersViewModel(IIpcClient ipcClient, INavigationService? navigationService = null)
         {
             _ipcClient = ipcClient;
+            _navigationService = navigationService;
         }
 
         public override void OnNavigatedTo()
@@ -78,6 +83,8 @@ namespace SON.Desktop.ViewModels
             if (!_ipcClient.IsConnected) return;
             var list = await _ipcClient.ListProvidersAsync();
             var usage = await _ipcClient.GetUsageSnapshotAsync();
+            var profile = await _ipcClient.GetActiveProfileAsync();
+            var conns = await _ipcClient.ListConnectorsAsync();
             UiThread.Run(() =>
             {
                 if (list != null)
@@ -88,10 +95,43 @@ namespace SON.Desktop.ViewModels
                     PricingCatalogUpdatedAt = list.PricingCatalogUpdatedAt;
                     SelectedProvider ??= Providers.FirstOrDefault(p => p.ProviderId == ActiveProviderId) ?? Providers.FirstOrDefault();
                 }
+                if (profile != null)
+                {
+                    ApplyExecutionModeLabels(profile.OperatingMode);
+                }
+                ActiveConnectorCount = conns.Count(c => c.Connected);
                 UsageStats.Clear();
                 foreach (var u in usage) UsageStats.Add(u);
             });
         }
+
+        private void ApplyExecutionModeLabels(string? rawMode)
+        {
+            SelectedExecutionMode = string.IsNullOrWhiteSpace(rawMode) ? "local_only" : rawMode;
+            ExecutionModeDescription = SelectedExecutionMode switch
+            {
+                "hybrid" => "Use local AI when possible and approved cloud providers when configured.",
+                "cloud_powered" => "Use configured cloud AI providers.",
+                _ => "Use local AI providers for inference. External connectors maintain their own permissions."
+            };
+        }
+
+        [RelayCommand]
+        public async Task SelectExecutionModeAsync(string? mode)
+        {
+            if (string.IsNullOrWhiteSpace(mode)) return;
+            var active = await _ipcClient.GetActiveProfileAsync();
+            await _ipcClient.UpdatePrivacyAsync(new
+            {
+                profile_id = active?.ProfileId,
+                operating_mode = mode,
+            });
+            ApplyExecutionModeLabels(mode);
+            StatusMessage = $"AI inference execution mode updated to '{mode}'.";
+        }
+
+        [RelayCommand]
+        public void OpenLocalModelsCatalog() => _navigationService?.NavigateTo(NavigationPage.Models);
 
         [RelayCommand]
         public async Task SaveProviderAsync()

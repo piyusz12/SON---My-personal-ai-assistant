@@ -3,13 +3,14 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:controls="clr-namespace:SON.Desktop.Controls"
         xmlns:converters="clr-namespace:SON.Desktop.Converters"
         xmlns:services="clr-namespace:SON.Desktop.Services"
         mc:Ignorable="d"
         Title="{Binding WindowTitle}"
         Icon="pack://application:,,,/SON.Desktop;component/Resources/son_icon.ico"
-        Width="1366" Height="820"
-        MinWidth="650" MinHeight="480"
+        Width="1366" Height="840"
+        MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource AppBackgroundBrush}"
         Foreground="{DynamicResource TextPrimaryBrush}"
@@ -23,7 +24,7 @@
         SizeChanged="Window_SizeChanged">
 
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="52"
+        <WindowChrome CaptionHeight="54"
                       CornerRadius="0"
                       GlassFrameThickness="0"
                       NonClientFrameEdges="None"
@@ -32,46 +33,46 @@
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
-        <!-- Unified Reusable Sidebar Navigation Button Style -->
+        <!-- Unified Sidebar Navigation Item -->
         <Style x:Key="SidebarNavButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="Margin" Value="0,1" />
+            <Setter Property="Margin" Value="0,1.5" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource SonFocusVisualStyle}" />
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="navBorder"
-                                Background="{Binding DataContext.ActivePage, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource PageToNavBg}}"
+                                Background="Transparent"
                                 CornerRadius="8"
-                                Padding="10,8"
+                                Padding="8,6.5"
                                 BorderThickness="1"
                                 BorderBrush="Transparent">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="3" />
-                                    <ColumnDefinition Width="8" />
-                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
-                                <Border x:Name="indicator"
-                                        Grid.Column="0"
-                                        Background="{DynamicResource AccentBrush}"
-                                        CornerRadius="1.5"
-                                        Height="16"
-                                        VerticalAlignment="Center"
-                                        Visibility="Collapsed" />
-                                <Path x:Name="navIcon"
-                                      Grid.Column="2"
-                                      Data="{Binding (converters:SonProps.Icon), RelativeSource={RelativeSource TemplatedParent}}"
-                                      Width="15" Height="15"
-                                      Stretch="Uniform"
-                                      HorizontalAlignment="Center"
-                                      VerticalAlignment="Center"
-                                      Fill="{DynamicResource TextSecondaryBrush}" />
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <Border x:Name="indicator"
+                                            Background="{DynamicResource AccentBrush}"
+                                            CornerRadius="1.5"
+                                            Width="3"
+                                            Height="16"
+                                            Margin="0,0,7,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed" />
+                                    <Path x:Name="navIcon"
+                                          Data="{Binding (converters:SonProps.Icon), RelativeSource={RelativeSource TemplatedParent}}"
+                                          Width="15" Height="15"
+                                          Stretch="Uniform"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          Fill="{DynamicResource TextSecondaryBrush}" />
+                                </StackPanel>
                                 <TextBlock x:Name="navText"
-                                           Grid.Column="3"
+                                           Grid.Column="1"
                                            Text="{TemplateBinding Content}"
                                            FontSize="{DynamicResource FontSizeSecondary}"
                                            FontWeight="Medium"
@@ -94,11 +95,6 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="navBorder" Property="Background" Value="{DynamicResource HoverBrush}" />
                                 <Setter TargetName="navText" Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-                                <Setter TargetName="navIcon" Property="RenderTransform">
-                                    <Setter.Value>
-                                        <TranslateTransform X="1.5" />
-                                    </Setter.Value>
-                                </Setter>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -108,9 +104,9 @@
 
         <Style x:Key="SidebarGroupCaptionStyle" TargetType="TextBlock">
             <Setter Property="FontSize" Value="10.5" />
-            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
-            <Setter Property="Margin" Value="12,12,8,4" />
+            <Setter Property="Margin" Value="12,10,8,3" />
             <Setter Property="Visibility" Value="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBoolToVisibility}}" />
         </Style>
     </Window.Resources>
@@ -123,7 +119,7 @@
         </Grid.ColumnDefinitions>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- A. LEFT NAVIGATION SIDEBAR (COLLAPSIBLE, GROUPED, KEYBOARD-READY) -->
+        <!-- A. LEFT NAVIGATION RAIL (CLEAN, COLLAPSIBLE, PROFILE-AWARE)      -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Border Grid.Column="0"
                 x:Name="SidebarRail"
@@ -134,12 +130,13 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!-- Brand Header + Collapse Toggle (No macOS dots — native Windows shell) -->
-                <Border Grid.Row="0" Height="52" Padding="12,0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
+                <!-- 1. SON Brand Header + Sidebar Toggle -->
+                <Border Grid.Row="0" Height="54" Padding="12,0"
                         MouseLeftButtonDown="Header_MouseLeftButtonDown">
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -151,10 +148,15 @@
                         <Border Grid.Column="0"
                                 Width="30" Height="30"
                                 CornerRadius="8"
-                                BorderBrush="{DynamicResource BorderStrongBrush}"
-                                BorderThickness="1"
+                                BorderThickness="1.2"
                                 Margin="0,0,10,0"
                                 VerticalAlignment="Center">
+                            <Border.BorderBrush>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                    <GradientStop Color="{DynamicResource AccentColor}" Offset="0" />
+                                    <GradientStop Color="{DynamicResource SecondaryAccentColor}" Offset="1" />
+                                </LinearGradientBrush>
+                            </Border.BorderBrush>
                             <Border.Background>
                                 <ImageBrush ImageSource="pack://application:,,,/SON.Desktop;component/Resources/son_icon.jpg" Stretch="UniformToFill" />
                             </Border.Background>
@@ -162,14 +164,14 @@
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center"
                                     Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
-                            <TextBlock Text="{Binding ActiveAssistantName}" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding ActiveOperatingModeBadge}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" />
+                            <TextBlock Text="SON" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="{Binding ActiveAssistantName}" FontSize="11" Foreground="{DynamicResource AccentTextBrush}" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
 
                         <Button Grid.Column="2"
                                 Command="{Binding ToggleSidebarCommand}"
                                 Style="{StaticResource IconButton}"
-                                ToolTip="Collapse or expand navigation sidebar (Ctrl+B)"
+                                ToolTip="Collapse or expand navigation (Ctrl+B)"
                                 AutomationProperties.Name="Toggle Navigation Sidebar"
                                 WindowChrome.IsHitTestVisibleInChrome="True">
                             <Path Data="{StaticResource GeometrySidebar}" Width="14" Height="14" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
@@ -177,203 +179,178 @@
                     </Grid>
                 </Border>
 
-                <!-- Grouped Workspaces Navigation -->
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="8,6">
+                <!-- 2. Profile Selector + New Conversation CTA -->
+                <StackPanel Grid.Row="1" Margin="10,4,10,8">
+                    <ComboBox ItemsSource="{Binding AvailableProfiles}"
+                              SelectedItem="{Binding SelectedProfile, Mode=TwoWay}"
+                              DisplayMemberPath="DisplayLabel"
+                              Margin="0,0,0,8"
+                              ToolTip="Switch personal assistant profile"
+                              AutomationProperties.Name="Assistant Profile Selector"
+                              Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}" />
+
+                    <Button Command="{Binding StartNewConversationCommand}"
+                            Style="{StaticResource PrimaryButton}"
+                            Padding="10,8"
+                            ToolTip="Start a new conversation (Ctrl+N)"
+                            AutomationProperties.Name="New Conversation">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Path Data="{StaticResource GeometryPlus}" Width="13" Height="13" Fill="{DynamicResource TextOnAccentBrush}" Stretch="Uniform" VerticalAlignment="Center" />
+                            <TextBlock Text="New conversation" Margin="7,0,0,0" FontSize="12.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextOnAccentBrush}"
+                                       Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+
+                <!-- 3. Scrollable Categorized Navigation (Zero scrollbar pinching when collapsed) -->
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Padding="6,2,6,6">
                     <StackPanel>
-                        <!-- PRIMARY -->
-                        <TextBlock Text="PRIMARY" Style="{StaticResource SidebarGroupCaptionStyle}" Margin="12,4,8,4" />
+                        <!-- MAIN -->
+                        <TextBlock Text="MAIN" Style="{StaticResource SidebarGroupCaptionStyle}" Margin="12,4,8,4" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Home"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Home}"
                                 converters:SonProps.Icon="{StaticResource GeometryHome}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Home}"
-                                ToolTip="Home — Assistant overview &amp; resources (Ctrl+1)"
-                                AutomationProperties.Name="Home" />
+                                ToolTip="Home (Ctrl+1)" AutomationProperties.Name="Home" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Chat"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Chat}"
                                 converters:SonProps.Icon="{StaticResource GeometryChat}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Chat}"
-                                ToolTip="Chat — Conversation, history &amp; tools (Ctrl+2)"
-                                AutomationProperties.Name="Chat" />
+                                ToolTip="Chat (Ctrl+2)" AutomationProperties.Name="Chat" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Voice"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Voice}"
                                 converters:SonProps.Icon="{StaticResource GeometryVoice}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Voice}"
-                                ToolTip="Voice — Local speech interaction &amp; audio (Ctrl+3)"
-                                AutomationProperties.Name="Voice" />
+                                ToolTip="Voice Assistant (Ctrl+3)" AutomationProperties.Name="Voice" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Memory"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Memory}"
                                 converters:SonProps.Icon="{StaticResource GeometryMemory}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Memory}"
-                                ToolTip="Memory — Persistent facts &amp; knowledge (Ctrl+4)"
-                                AutomationProperties.Name="Memory" />
+                                ToolTip="Memory (Ctrl+4)" AutomationProperties.Name="Memory" />
 
-                        <!-- PERSONALIZATION -->
-                        <TextBlock Text="PERSONALIZATION" Style="{StaticResource SidebarGroupCaptionStyle}" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Assistant &amp; Profiles"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.AssistantIdentity}"
-                                converters:SonProps.Icon="{StaticResource GeometryHome}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=AssistantIdentity}"
-                                ToolTip="Profiles, assistant naming, personality &amp; style"
-                                AutomationProperties.Name="Assistant and Profiles" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="AI Providers"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Providers}"
-                                converters:SonProps.Icon="{StaticResource GeometryModels}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Providers}"
-                                ToolTip="Local models, cloud APIs, DPAPI keys &amp; usage"
-                                AutomationProperties.Name="AI Providers" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Connectors"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Connectors}"
-                                converters:SonProps.Icon="{StaticResource GeometryBrowser}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Connectors}"
-                                ToolTip="GitHub, Google Calendar &amp; OAuth permissions"
-                                AutomationProperties.Name="Connectors" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Skills"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Skills}"
-                                converters:SonProps.Icon="{StaticResource GeometryTasks}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Skills}"
-                                ToolTip="Declarative &amp; Python workflow skills"
-                                AutomationProperties.Name="Skills" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Privacy &amp; Data"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.PrivacyPermissions}"
-                                converters:SonProps.Icon="{StaticResource GeometrySecurity}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=PrivacyPermissions}"
-                                ToolTip="Local/Cloud mode, redaction, consent &amp; export"
-                                AutomationProperties.Name="Privacy and Data" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Setup Wizard"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Onboarding}"
-                                converters:SonProps.Icon="{StaticResource GeometrySettings}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Onboarding}"
-                                ToolTip="Run personal assistant onboarding wizard"
-                                AutomationProperties.Name="Setup Wizard" />
-
-                        <!-- AUTOMATION -->
-                        <TextBlock Text="AUTOMATION" Style="{StaticResource SidebarGroupCaptionStyle}" />
+                        <!-- PRODUCTIVITY -->
+                        <TextBlock Text="PRODUCTIVITY" Style="{StaticResource SidebarGroupCaptionStyle}" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Workflows"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Workflows}"
                                 converters:SonProps.Icon="{StaticResource GeometryWorkflows}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Workflows}"
-                                ToolTip="Workflows — Durable plans, approvals &amp; steps (Ctrl+5)"
-                                AutomationProperties.Name="Workflows" />
+                                ToolTip="Workflows (Ctrl+5)" AutomationProperties.Name="Workflows" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Automation"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Automation}"
+                                converters:SonProps.Icon="{StaticResource GeometryAutomation}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Automation}"
+                                ToolTip="Automation (Ctrl+8)" AutomationProperties.Name="Automation" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Browser"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.BrowserSessions}"
+                                converters:SonProps.Icon="{StaticResource GeometryBrowser}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=BrowserSessions}"
+                                ToolTip="Browser Sessions (Ctrl+7)" AutomationProperties.Name="Browser" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Computer Use"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.ComputerUse}"
                                 converters:SonProps.Icon="{StaticResource GeometryComputerUse}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=ComputerUse}"
-                                ToolTip="Computer Use — Windows apps, UIA &amp; capture (Ctrl+6)"
-                                AutomationProperties.Name="Computer Use" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Browser Sessions"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.BrowserSessions}"
-                                converters:SonProps.Icon="{StaticResource GeometryBrowser}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=BrowserSessions}"
-                                ToolTip="Browser Sessions — Isolated Chromium CDP control (Ctrl+7)"
-                                AutomationProperties.Name="Browser Sessions" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Automation Center"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Automation}"
-                                converters:SonProps.Icon="{StaticResource GeometryAutomation}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Automation}"
-                                ToolTip="Automation Center — Scheduled routines &amp; triggers (Ctrl+8)"
-                                AutomationProperties.Name="Automation Center" />
+                                ToolTip="Computer Use (Ctrl+6)" AutomationProperties.Name="Computer Use" />
 
                         <!-- SYSTEM -->
                         <TextBlock Text="SYSTEM" Style="{StaticResource SidebarGroupCaptionStyle}" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Vision"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Vision}"
-                                converters:SonProps.Icon="{StaticResource GeometryVision}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Vision}"
-                                ToolTip="Vision — Screen capture, OCR &amp; camera privacy (Ctrl+9)"
-                                AutomationProperties.Name="Vision" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="System Health"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.SystemHealth}"
-                                converters:SonProps.Icon="{StaticResource GeometryCpu}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=SystemHealth}"
-                                ToolTip="System Health — Subsystems, circuit breakers &amp; bundles"
-                                AutomationProperties.Name="System Health" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Models &amp; Providers"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Providers}"
+                                converters:SonProps.Icon="{StaticResource GeometryModels}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Providers}"
+                                ToolTip="AI Providers &amp; Local Models" AutomationProperties.Name="Models and Providers" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Connectors"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Connectors}"
+                                converters:SonProps.Icon="{StaticResource GeometryPlug}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Connectors}"
+                                ToolTip="Connected Services &amp; Permissions" AutomationProperties.Name="Connectors" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Skills"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Skills}"
+                                converters:SonProps.Icon="{StaticResource GeometryTasks}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Skills}"
+                                ToolTip="Installed Assistant Skills" AutomationProperties.Name="Skills" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Activity &amp; Audit"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.ActivityAndAudit}"
                                 converters:SonProps.Icon="{StaticResource GeometryActivity}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=ActivityAndAudit}"
-                                ToolTip="Activity &amp; Audit — Notifications, approvals &amp; events"
-                                AutomationProperties.Name="Activity and Audit" />
-
-                        <!-- PREFERENCES -->
-                        <TextBlock Text="PREFERENCES" Style="{StaticResource SidebarGroupCaptionStyle}" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Settings"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Settings}"
-                                converters:SonProps.Icon="{StaticResource GeometrySettings}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Settings}"
-                                ToolTip="Settings — Appearance, runtime, storage &amp; startup (Ctrl+,)"
-                                AutomationProperties.Name="Settings" />
-                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Models"
-                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Models}"
-                                converters:SonProps.Icon="{StaticResource GeometryModels}"
-                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Models}"
-                                ToolTip="Models — Installed Ollama catalog &amp; VRAM residency"
-                                AutomationProperties.Name="Models" />
+                                ToolTip="Activity Log &amp; Notifications" AutomationProperties.Name="Activity and Audit" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="System Health"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.SystemHealth}"
+                                converters:SonProps.Icon="{StaticResource GeometryCpu}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=SystemHealth}"
+                                ToolTip="System Health &amp; Hardware" AutomationProperties.Name="System Health" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Security"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Security}"
                                 converters:SonProps.Icon="{StaticResource GeometrySecurity}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Security}"
-                                ToolTip="Security — Zero-Trust PolicyEngine &amp; approval gateway (Ctrl+0)"
-                                AutomationProperties.Name="Security" />
+                                ToolTip="Security &amp; Approvals (Ctrl+0)" AutomationProperties.Name="Security" />
                     </StackPanel>
                 </ScrollViewer>
 
-                <!-- Bottom Compact Account & Quick Theme Switch -->
-                <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="10,10">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <Border Grid.Column="0" Width="28" Height="28" CornerRadius="14"
-                                Background="{DynamicResource AccentSubtleBrush}"
-                                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
-                            <Path Data="{StaticResource GeometrySecurity}" Width="12" Height="12" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                <!-- 4. Bottom Section: Settings, Help/About, Assistant/User Profile -->
+                <Border Grid.Row="3" Padding="8,6,8,10">
+                    <StackPanel>
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Settings"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Settings}"
+                                converters:SonProps.Icon="{StaticResource GeometrySettings}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Settings}"
+                                ToolTip="Settings &amp; Personalization (Ctrl+,)" AutomationProperties.Name="Settings" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Help &amp; About"
+                                Command="{Binding ToggleHelpAboutCommand}"
+                                converters:SonProps.Icon="{StaticResource GeometryHelp}"
+                                ToolTip="Shortcuts &amp; SON Desktop information" AutomationProperties.Name="Help and About" />
+
+                        <Border Style="{DynamicResource RecessedSurface}" Padding="6,6" Margin="0,6,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0"
+                                        Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.AssistantIdentity}"
+                                        Style="{StaticResource GhostButton}" Padding="2" HorizontalContentAlignment="Center"
+                                        ToolTip="Customize assistant identity and profile">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <controls:AssistantAvatar AssistantName="{Binding ActiveAssistantName}"
+                                                                  AvatarId="{Binding ActiveAvatarId}"
+                                                                  AvatarSize="28" />
+                                        <StackPanel Margin="9,0,4,0" VerticalAlignment="Center"
+                                                    Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
+                                            <TextBlock Text="{Binding ActiveUser}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="112" />
+                                            <TextBlock Text="{Binding ActiveOperatingModeBadge}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Button>
+                                <Button Grid.Column="1"
+                                        Command="{Binding ToggleThemeCommand}"
+                                        Style="{StaticResource IconButton}" Width="26" Height="26"
+                                        ToolTip="Toggle Obsidian Dark / Porcelain Light theme"
+                                        AutomationProperties.Name="Toggle Theme"
+                                        Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
+                                    <Path Data="{StaticResource GeometrySparkle}" Width="12" Height="12" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
+                                </Button>
+                            </Grid>
                         </Border>
-                        <StackPanel Grid.Column="1" Margin="10,0,4,0" VerticalAlignment="Center"
-                                    Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
-                            <TextBlock Text="{Binding ActiveUser}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding ActiveOperatingModeBadge}" FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
-                        </StackPanel>
-                        <Button Grid.Column="2"
-                                Command="{Binding ToggleThemeCommand}"
-                                Style="{StaticResource IconButton}"
-                                ToolTip="Switch Dark / Light theme"
-                                AutomationProperties.Name="Switch Theme"
-                                Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
-                            <Path Data="{StaticResource GeometryVision}" Width="13" Height="13" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
-                        </Button>
-                    </Grid>
+                    </StackPanel>
                 </Border>
             </Grid>
         </Border>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- B. MAIN WORKSPACE CONTENT STAGE (TITLEBAR + VIEW + STATUS BAR)   -->
+        <!-- B. MAIN WORKSPACE CONTENT STAGE (COMPACT TOP BAR + CONTENT)      -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Grid Grid.Column="1">
             <Grid.RowDefinitions>
-                <RowDefinition Height="52" />
+                <RowDefinition Height="54" />
                 <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Subtle Ambient Accent Wash (Zero contrast impact, gives Fluent 2 layered depth) -->
-            <Border Grid.RowSpan="2" IsHitTestVisible="False" Opacity="0.06">
-                <Border.Background>
-                    <LinearGradientBrush StartPoint="0,0" EndPoint="0.4,0.35">
-                        <GradientStop Color="{DynamicResource AccentColor}" Offset="0" />
-                        <GradientStop Color="Transparent" Offset="1" />
-                    </LinearGradientBrush>
-                </Border.Background>
-            </Border>
-
-            <!-- Unified Native Windows Caption Bar -->
+            <!-- Compact Top Application Bar -->
             <Border Grid.Row="0"
                     Background="{DynamicResource SurfaceBrush}"
                     BorderBrush="{DynamicResource BorderBrush}"
                     BorderThickness="0,0,0,1"
-                    Padding="16,0"
+                    Padding="18,0"
                     MouseLeftButtonDown="Header_MouseLeftButtonDown">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -382,25 +359,30 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- Current Workspace Breadcrumb -->
+                    <!-- Left: Workspace Title & Clean Assistant Identity / Privacy Pill -->
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                        <TextBlock Text="{Binding ActivePageTitle}" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <Border Background="{DynamicResource SubtleSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                CornerRadius="6" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding RuntimeModeLabel}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
-                        </Border>
+                        <TextBlock Text="{Binding ActivePageTitle}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Button Command="{Binding TogglePrivacyPopupCommand}"
+                                Style="{StaticResource SecondaryButton}"
+                                Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Local execution &amp; connection status">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="6" Height="6" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
+                                <TextBlock Text="{Binding ActiveAssistantName}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
 
-                    <!-- Global Command Palette Search Bar -->
+                    <!-- Center: Global Command Search (Ctrl+K) -->
                     <Button Grid.Column="1"
                             Command="{Binding ToggleCommandPaletteCommand}"
                             HorizontalAlignment="Center"
-                            MinWidth="160" MaxWidth="360"
-                            Width="280"
+                            MinWidth="150" MaxWidth="340"
+                            Width="270"
                             Height="32"
                             Cursor="Hand"
-                            ToolTip="Search workspaces &amp; commands (Ctrl+K)"
-                            AutomationProperties.Name="Open Command Palette"
+                            ToolTip="Search workspaces, settings &amp; commands (Ctrl+K)"
+                            AutomationProperties.Name="Global Search"
                             WindowChrome.IsHitTestVisibleInChrome="True">
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
@@ -425,67 +407,30 @@
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="searchPill" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+                                        <Setter TargetName="searchPill" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
                             </ControlTemplate>
                         </Button.Template>
                     </Button>
 
-                    <!-- Right Toolbar Actions + Windows Caption Controls -->
+                    <!-- Right: Contextual Model Status, Notifications, Context Toggle, Native Caption Controls -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
-                        <!-- Connection Pill (Icon + Status Text + Live Pulse Halo When Online) -->
-                        <Button Command="{Binding TogglePrivacyPopupCommand}"
-                                Style="{StaticResource SecondaryButton}"
-                                Padding="9,4" Margin="0,0,6,0"
-                                ToolTip="Local Privacy &amp; Connection Status"
-                                AutomationProperties.Name="Connection and Privacy Status">
+                        <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Providers}"
+                                Style="{StaticResource SecondaryButton}" Padding="9,4" Margin="0,0,6,0"
+                                Visibility="{Binding ShowProviderPill, Converter={StaticResource BoolToVisibility}}"
+                                ToolTip="Active AI model &amp; provider">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Grid Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center">
-                                    <Ellipse x:Name="StatusPulseRing" Width="11" Height="11"
-                                             Stroke="{DynamicResource SuccessBrush}" StrokeThickness="1.2"
-                                             RenderTransformOrigin="0.5,0.5"
-                                             Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}">
-                                        <Ellipse.RenderTransform>
-                                            <ScaleTransform ScaleX="1" ScaleY="1" />
-                                        </Ellipse.RenderTransform>
-                                        <Ellipse.Style>
-                                            <Style TargetType="Ellipse">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsConnected}" Value="True">
-                                                        <DataTrigger.EnterActions>
-                                                            <BeginStoryboard x:Name="PulseStoryboard">
-                                                                <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="30">
-                                                                    <DoubleAnimation Storyboard.TargetProperty="Opacity"
-                                                                                     From="0.65" To="0" Duration="0:0:1.6" />
-                                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
-                                                                                     From="0.7" To="1.5" Duration="0:0:1.6" />
-                                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
-                                                                                     From="0.7" To="1.5" Duration="0:0:1.6" />
-                                                                </Storyboard>
-                                                            </BeginStoryboard>
-                                                        </DataTrigger.EnterActions>
-                                                        <DataTrigger.ExitActions>
-                                                            <StopStoryboard BeginStoryboardName="PulseStoryboard" />
-                                                        </DataTrigger.ExitActions>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </Ellipse.Style>
-                                    </Ellipse>
-                                    <Ellipse Width="7" Height="7" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}"
-                                             HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                </Grid>
-                                <TextBlock Text="{Binding ConnectionStatus}" FontSize="11.5" FontWeight="SemiBold" />
+                                <Ellipse Width="6" Height="6" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
+                                <TextBlock Text="{Binding ActiveModel}" FontSize="11.5" FontWeight="SemiBold" MaxWidth="135" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
                         </Button>
 
-                        <!-- Notification Center Bell with Unread Badge -->
                         <Button Command="{Binding ToggleNotificationDrawerCommand}"
                                 Style="{StaticResource SecondaryButton}"
-                                Padding="9,4" Margin="0,0,6,0"
+                                Padding="8,4" Margin="0,0,6,0"
                                 ToolTip="Notifications &amp; Approvals"
-                                AutomationProperties.Name="Notifications and Approvals">
+                                AutomationProperties.Name="Notifications">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Path Data="{StaticResource GeometryBell}" Width="13" Height="13" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" VerticalAlignment="Center" />
                                 <Border Background="{DynamicResource AccentBrush}" CornerRadius="8" Padding="5,0" Margin="5,0,0,0"
@@ -495,22 +440,20 @@
                             </StackPanel>
                         </Button>
 
-                        <!-- Optional Right Context Panel Toggle -->
                         <Button Command="{Binding ToggleContextPanelCommand}"
                                 Style="{StaticResource IconButton}"
                                 Margin="0,0,8,0"
-                                ToolTip="Toggle contextual details panel (Ctrl+J)"
+                                ToolTip="Toggle contextual panel (Ctrl+J)"
                                 AutomationProperties.Name="Toggle Right Context Panel">
                             <Path Data="{StaticResource GeometryPanelRight}" Width="14" Height="14" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                         </Button>
 
-                        <!-- Windows Standard Window Controls -->
                         <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="6,0,0,0">
                             <StackPanel Orientation="Horizontal">
                                 <Button Click="PinButton_Click" Style="{StaticResource IconButton}" ToolTip="Pin window on top" AutomationProperties.Name="Always on Top">
                                     <Path Data="{StaticResource GeometryPin}" Width="12" Height="12" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
-                                <Button x:Name="TitlebarCompanionButton" Click="CompanionButton_Click" Style="{StaticResource IconButton}" ToolTip="Open Mini Companion (Ctrl+M)" AutomationProperties.Name="Mini Companion Mode">
+                                <Button x:Name="TitlebarCompanionButton" Click="CompanionButton_Click" Style="{StaticResource IconButton}" ToolTip="Mini Companion (Ctrl+M)" AutomationProperties.Name="Mini Companion">
                                     <Path Data="{StaticResource GeometryRestore}" Width="12" Height="12" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
                                 <Button x:Name="TitlebarMinimizeButton" Click="MinimizeButton_Click" Style="{StaticResource IconButton}" ToolTip="Minimize" AutomationProperties.Name="Minimize Window">
@@ -519,7 +462,7 @@
                                 <Button x:Name="TitlebarMaximizeButton" Click="MaximizeButton_Click" Style="{StaticResource IconButton}" ToolTip="Maximize or Restore" AutomationProperties.Name="Maximize Window">
                                     <Path Data="{StaticResource GeometryMaximize}" Width="11" Height="11" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
-                                <Button Click="CloseButton_Click" Style="{StaticResource IconButton}" ToolTip="Close to System Tray" AutomationProperties.Name="Close Window">
+                                <Button Click="CloseButton_Click" Style="{StaticResource IconButton}" ToolTip="Close" AutomationProperties.Name="Close Window">
                                     <Path Data="{StaticResource GeometryClose}" Width="11" Height="11" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
                             </StackPanel>
@@ -528,55 +471,31 @@
                 </Grid>
             </Border>
 
-            <!-- Active Workspace View (GPU Slide+Fade Transition Host) -->
+            <!-- Active Workspace View Host -->
             <ContentControl Grid.Row="1" x:Name="WorkspaceContentHost" Content="{Binding CurrentView}">
                 <ContentControl.RenderTransform>
                     <TranslateTransform x:Name="WorkspaceSlideTransform" Y="0" />
                 </ContentControl.RenderTransform>
             </ContentControl>
-
-            <!-- Bottom Status Bar -->
-            <Border Grid.Row="2"
-                    Background="{DynamicResource SurfaceBrush}"
-                    BorderBrush="{DynamicResource BorderBrush}"
-                    BorderThickness="0,1,0,0"
-                    Padding="16,6">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="{Binding StatusMessage}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="Model: " FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding ActiveModel}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
-                        <TextBlock Text="Health: " FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding SystemHealthLabel}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
-                        <Button Command="{Binding ReconnectBackendCommand}" Style="{StaticResource GhostButton}" Padding="6,2" FontSize="11" Content="Reconnect" ToolTip="Reconnect IPC (F5)" />
-                    </StackPanel>
-                </Grid>
-            </Border>
         </Grid>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- C. OPTIONAL COLLAPSIBLE RIGHT CONTEXTUAL PANEL                   -->
+        <!-- C. OPTIONAL COLLAPSIBLE CONTEXT PANEL                            -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Border Grid.Column="2"
-                Width="292"
+                Width="296"
                 Background="{DynamicResource SidebarBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1,0,0,0"
                 Visibility="{Binding IsContextPanelOpen, Converter={StaticResource BoolToVisibility}}">
             <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="52" />
+                    <RowDefinition Height="54" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Border Grid.Row="0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="14,0">
                     <Grid>
-                        <TextBlock Text="Context &amp; Status" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="Context" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <Button Command="{Binding ToggleContextPanelCommand}" Style="{StaticResource IconButton}" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="Hide context panel (Ctrl+J)">
                             <Path Data="{StaticResource GeometryClose}" Width="11" Height="11" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" />
                         </Button>
@@ -584,70 +503,66 @@
                 </Border>
                 <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="14">
                     <StackPanel>
-                        <TextBlock Text="CURRENT WORKSPACE" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
-                        <Border Style="{StaticResource SectionCard}" Padding="12" Margin="0,0,0,14">
+                        <TextBlock Text="ACTIVE ASSISTANT" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                        <Border Style="{DynamicResource SectionCard}" Padding="12" Margin="0,0,0,14">
+                            <StackPanel Orientation="Horizontal">
+                                <controls:AssistantAvatar AssistantName="{Binding ActiveAssistantName}" AvatarId="{Binding ActiveAvatarId}" AvatarSize="38" />
+                                <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding ActiveAssistantName}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding ActiveOperatingModeBadge}" Style="{DynamicResource MetadataTextStyle}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="WORKSPACE" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                        <Border Style="{DynamicResource SectionCard}" Padding="12" Margin="0,0,0,14">
                             <StackPanel>
-                                <TextBlock Text="{Binding ActivePageTitle}" FontSize="14" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding ActivePageSubtitle}" Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                <TextBlock Text="{Binding ActivePageTitle}" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding ActivePageSubtitle}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                             </StackPanel>
                         </Border>
 
                         <TextBlock Text="APPROVALS &amp; ALERTS" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
-                        <Border Style="{StaticResource SectionCard}" Padding="12" Margin="0,0,0,14">
+                        <Border Style="{DynamicResource SectionCard}" Padding="12" Margin="0,0,0,14">
                             <StackPanel>
-                                <Grid Margin="0,0,0,8">
-                                    <TextBlock Text="Pending Approvals" Style="{StaticResource SecondaryTextStyle}" />
+                                <Grid Margin="0,0,0,6">
+                                    <TextBlock Text="Pending Approvals" Style="{DynamicResource SecondaryTextStyle}" />
                                     <TextBlock Text="{Binding PendingApprovalBadgeCount}" FontWeight="Bold" Foreground="{DynamicResource WarningBrush}" HorizontalAlignment="Right" />
                                 </Grid>
                                 <Grid Margin="0,0,0,10">
-                                    <TextBlock Text="Unread Alerts" Style="{StaticResource SecondaryTextStyle}" />
+                                    <TextBlock Text="Unread Alerts" Style="{DynamicResource SecondaryTextStyle}" />
                                     <TextBlock Text="{Binding UnreadNotificationCount}" FontWeight="Bold" Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Right" />
                                 </Grid>
-                                <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.ActivityAndAudit}"
-                                        Style="{StaticResource SecondaryButton}" Content="Open Activity &amp; Approvals" Padding="10,6" />
+                                <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Security}"
+                                        Style="{DynamicResource SecondaryButton}" Content="Review Approvals" Padding="10,6" />
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Text="RESOURCE SNAPSHOT" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
-                        <Border Style="{StaticResource SectionCard}" Padding="12" Margin="0,0,0,14">
+                        <TextBlock Text="RUNTIME SNAPSHOT" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                        <Border Style="{DynamicResource SectionCard}" Padding="12">
                             <StackPanel>
                                 <Grid Margin="0,2">
-                                    <TextBlock Text="Model" Style="{StaticResource MetadataTextStyle}" />
+                                    <TextBlock Text="Status" Style="{DynamicResource MetadataTextStyle}" />
+                                    <TextBlock Text="{Binding ConnectionStatus}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                </Grid>
+                                <Grid Margin="0,4">
+                                    <TextBlock Text="Model" Style="{DynamicResource MetadataTextStyle}" />
                                     <TextBlock Text="{Binding ActiveModel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" MaxWidth="150" />
                                 </Grid>
                                 <Grid Margin="0,4">
-                                    <TextBlock Text="Runtime Mode" Style="{StaticResource MetadataTextStyle}" />
-                                    <TextBlock Text="{Binding RuntimeModeLabel}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                </Grid>
-                                <Grid Margin="0,4">
-                                    <TextBlock Text="CPU" Style="{StaticResource MetadataTextStyle}" />
+                                    <TextBlock Text="CPU / RAM" Style="{DynamicResource MetadataTextStyle}" />
                                     <TextBlock Text="{Binding ContextCpuText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
                                 </Grid>
-                                <Grid Margin="0,4">
-                                    <TextBlock Text="RAM" Style="{StaticResource MetadataTextStyle}" />
-                                    <TextBlock Text="{Binding ContextRamText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                </Grid>
-                                <Grid Margin="0,4">
-                                    <TextBlock Text="GPU VRAM" Style="{StaticResource MetadataTextStyle}" />
-                                    <TextBlock Text="{Binding ContextVramText}" FontSize="11.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                </Grid>
+                                <Button Command="{Binding ReconnectBackendCommand}" Style="{DynamicResource GhostButton}" Content="Reconnect Backend (F5)" FontSize="11" HorizontalAlignment="Left" Margin="0,6,0,0" />
                             </StackPanel>
                         </Border>
-
-                        <TextBlock Text="QUICK JUMPS" Style="{StaticResource SectionCaptionStyle}" Margin="0,0,0,6" />
-                        <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Workflows}"
-                                Style="{StaticResource SecondaryButton}" Content="Inspect Workflows" Margin="0,0,0,6" />
-                        <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.BrowserSessions}"
-                                Style="{StaticResource SecondaryButton}" Content="Browser Sessions" Margin="0,0,0,6" />
-                        <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.SystemHealth}"
-                                Style="{StaticResource SecondaryButton}" Content="System Health" />
                     </StackPanel>
                 </ScrollViewer>
             </Grid>
         </Border>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- CENTRALIZED NOTIFICATION & APPROVAL DRAWER OVERLAY               -->
+        <!-- NOTIFICATION DRAWER OVERLAY                                      -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Grid Grid.ColumnSpan="3" Visibility="{Binding IsNotificationDrawerOpen, Converter={StaticResource BoolToVisibility}}" Panel.ZIndex="950">
             <Border Background="{DynamicResource OverlayBackdropBrush}">
@@ -655,7 +570,7 @@
                     <MouseBinding MouseAction="LeftClick" Command="{Binding ToggleNotificationDrawerCommand}" />
                 </Border.InputBindings>
             </Border>
-            <Border Width="410" HorizontalAlignment="Right" Margin="0,56,16,16"
+            <Border Width="400" HorizontalAlignment="Right" Margin="0,60,16,16"
                     Style="{StaticResource ElevatedCard}" Padding="16">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -666,7 +581,7 @@
                     <Grid Grid.Row="0" Margin="0,0,0,12">
                         <StackPanel>
                             <TextBlock Text="Notifications &amp; Approvals" Style="{StaticResource SectionTitleTextStyle}" />
-                            <TextBlock Text="Dismissing alerts never auto-approves gated actions." Style="{StaticResource MetadataTextStyle}" />
+                            <TextBlock Text="Action approvals remain pinned until explicitly reviewed." Style="{DynamicResource MetadataTextStyle}" />
                         </StackPanel>
                         <Button Command="{Binding ToggleNotificationDrawerCommand}" Style="{StaticResource IconButton}" HorizontalAlignment="Right" VerticalAlignment="Top">
                             <Path Data="{StaticResource GeometryClose}" Width="11" Height="11" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" />
@@ -712,7 +627,7 @@
         </Grid>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- COMMAND PALETTE MODAL OVERLAY (Ctrl+K)                           -->
+        <!-- COMMAND PALETTE OVERLAY (Ctrl+K)                                 -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Grid Grid.ColumnSpan="3" Visibility="{Binding IsCommandPaletteOpen, Converter={StaticResource BoolToVisibility}}" Panel.ZIndex="1000">
             <Border Background="{DynamicResource OverlayBackdropBrush}">
@@ -774,48 +689,91 @@
                         </ItemsControl>
                     </ScrollViewer>
                     <Border Grid.Row="3" Background="{DynamicResource SubtleSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="14,8" CornerRadius="0,0,12,12">
-                        <TextBlock Text="Select a command or workspace (Ctrl+K)" Style="{StaticResource MetadataTextStyle}" />
+                        <TextBlock Text="Jump anywhere with Ctrl+K · New conversation with Ctrl+N" Style="{StaticResource MetadataTextStyle}" />
                     </Border>
                 </Grid>
             </Border>
         </Grid>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- LOCAL PRIVACY & ARCHITECTURE VERIFICATION POPOVER               -->
+        <!-- LOCAL PRIVACY & CONNECTION POPOVER                               -->
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <Grid Grid.ColumnSpan="3" Visibility="{Binding IsPrivacyPopupOpen, Converter={StaticResource BoolToVisibility}}" Panel.ZIndex="1001">
+        <Grid Grid.ColumnSpan="3" Visibility="{Binding IsPrivacyPopupOpen, Converter={StaticResource BoolToVisibility}}" Panel.ZIndex="1010">
             <Border Background="{DynamicResource OverlayBackdropBrush}">
                 <Border.InputBindings>
                     <MouseBinding MouseAction="LeftClick" Command="{Binding TogglePrivacyPopupCommand}" />
                 </Border.InputBindings>
             </Border>
-            <Border Width="430" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,56,28,0"
+            <Border Width="420" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="250,58,0,0"
                     Style="{StaticResource ElevatedCard}" Padding="20">
                 <StackPanel>
                     <Grid Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Local Execution &amp; Privacy Status" Style="{StaticResource SectionTitleTextStyle}" />
-                            <TextBlock Text="All intelligence, memory, and policies run on your local machine." Style="{StaticResource MetadataTextStyle}" />
+                            <TextBlock Text="Runtime &amp; Privacy Boundaries" Style="{StaticResource SectionTitleTextStyle}" />
+                            <TextBlock Text="{Binding ConnectionStatus}" Style="{DynamicResource MetadataTextStyle}" />
                         </StackPanel>
                         <Button Command="{Binding TogglePrivacyPopupCommand}" Style="{StaticResource IconButton}" HorizontalAlignment="Right" VerticalAlignment="Top">
                             <Path Data="{StaticResource GeometryClose}" Width="11" Height="11" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" />
                         </Button>
                     </Grid>
-                    <Border Height="1" Background="{DynamicResource BorderBrush}" Margin="0,0,0,12" />
-                    <StackPanel Margin="0,0,0,14">
-                        <TextBlock Text="✓ Local Rust Orchestrator &amp; Durable Workflow Engine" Style="{StaticResource SecondaryTextStyle}" Margin="0,3" />
-                        <TextBlock Text="✓ Local Ollama Model Inference (Zero cloud telemetry)" Style="{StaticResource SecondaryTextStyle}" Margin="0,3" />
-                        <TextBlock Text="✓ Authenticated Windows Named Pipe IPC (SON_IPC_TOKEN)" Style="{StaticResource SecondaryTextStyle}" Margin="0,3" />
-                        <TextBlock Text="✓ Zero-Trust PolicyEngine &amp; ApprovalManager Gates" Style="{StaticResource SecondaryTextStyle}" Margin="0,3" />
-                    </StackPanel>
-                    <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Security}"
-                            Style="{StaticResource PrimaryButton}" Content="Open Security Gateway" />
+                    <Border Style="{DynamicResource RecessedSurface}" Padding="12" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="· Authenticated Windows Named Pipe IPC active" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="· Zero-Trust PolicyEngine &amp; ApprovalManager enforced" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="· Secrets encrypted per profile via Windows DPAPI" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                        </StackPanel>
+                    </Border>
+                    <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.PrivacyPermissions}"
+                            Style="{StaticResource PrimaryButton}" Content="Manage Privacy &amp; Mode" />
                 </StackPanel>
             </Border>
         </Grid>
 
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- ACCESSIBLE DESTRUCTIVE-ACTION CONFIRMATION MODAL                 -->
+        <!-- HELP & ABOUT MODAL OVERLAY                                       -->
+        <!-- ════════════════════════════════════════════════════════════════ -->
+        <Grid Grid.ColumnSpan="3" Visibility="{Binding IsHelpAboutOpen, Converter={StaticResource BoolToVisibility}}" Panel.ZIndex="1020">
+            <Border Background="{DynamicResource OverlayBackdropBrush}">
+                <Border.InputBindings>
+                    <MouseBinding MouseAction="LeftClick" Command="{Binding ToggleHelpAboutCommand}" />
+                </Border.InputBindings>
+            </Border>
+            <Border Width="480" MaxWidth="540" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Style="{StaticResource ElevatedCard}" Padding="24" Margin="20">
+                <StackPanel>
+                    <Grid Margin="0,0,0,14">
+                        <StackPanel Orientation="Horizontal">
+                            <controls:AssistantAvatar AssistantName="{Binding ActiveAssistantName}" AvatarId="{Binding ActiveAvatarId}" AvatarSize="42" />
+                            <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="SON Desktop V5.2" Style="{DynamicResource SectionTitleTextStyle}" />
+                                <TextBlock Text="Personal AI Workspace · .NET 8 WPF + Local Rust Core" Style="{DynamicResource MetadataTextStyle}" />
+                            </StackPanel>
+                        </StackPanel>
+                        <Button Command="{Binding ToggleHelpAboutCommand}" Style="{StaticResource IconButton}" HorizontalAlignment="Right" VerticalAlignment="Top">
+                            <Path Data="{StaticResource GeometryClose}" Width="11" Height="11" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" />
+                        </Button>
+                    </Grid>
+                    <Border Style="{DynamicResource RecessedSurface}" Padding="14" Margin="0,0,0,14">
+                        <StackPanel>
+                            <TextBlock Text="KEYBOARD SHORTCUTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                            <TextBlock Text="Ctrl+N — Start a new conversation" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="Ctrl+K — Global command search" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="Ctrl+B — Collapse or expand navigation sidebar" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="Ctrl+J — Toggle context panel" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="Ctrl+1..0 / Ctrl+, — Quick jump workspaces &amp; settings" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                        </StackPanel>
+                    </Border>
+                    <WrapPanel HorizontalAlignment="Right">
+                        <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Onboarding}"
+                                Style="{DynamicResource SecondaryButton}" Content="Run Setup Wizard" Margin="0,0,8,0" />
+                        <Button Command="{Binding ToggleHelpAboutCommand}" Style="{DynamicResource PrimaryButton}" Content="Done" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- ════════════════════════════════════════════════════════════════ -->
+        <!-- DESTRUCTIVE-ACTION CONFIRMATION MODAL                            -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Grid Grid.ColumnSpan="3" Visibility="{Binding Confirmation.IsOpen, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" Panel.ZIndex="1100">
             <Border Background="{DynamicResource OverlayBackdropBrush}" />
@@ -824,9 +782,9 @@
                 <StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                         <Path Data="{StaticResource GeometryWarning}" Width="18" Height="18" Fill="{DynamicResource WarningBrush}" Stretch="Uniform" Margin="0,0,10,0" VerticalAlignment="Center" />
-                        <TextBlock Text="{Binding Confirmation.Title}" Style="{StaticResource SectionTitleTextStyle}" />
+                        <TextBlock Text="{Binding Confirmation.Title}" Style="{DynamicResource SectionTitleTextStyle}" />
                     </StackPanel>
-                    <TextBlock Text="{Binding Confirmation.Message}" Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,18" />
+                    <TextBlock Text="{Binding Confirmation.Message}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,18" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                         <Button Command="{Binding Confirmation.CancelCommand}" Style="{StaticResource SecondaryButton}" Content="Cancel" Padding="14,7" Margin="0,0,8,0" />
                         <Button Command="{Binding Confirmation.AcceptCommand}" Style="{StaticResource DangerButton}" Content="{Binding Confirmation.ConfirmButtonText}" Padding="16,7" />
@@ -834,5 +792,17 @@
                 </StackPanel>
             </Border>
         </Grid>
+
+        <!-- ════════════════════════════════════════════════════════════════ -->
+        <!-- SUBTLE FLOATING TOAST FEEDBACK PILL                              -->
+        <!-- ════════════════════════════════════════════════════════════════ -->
+        <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
+                Style="{DynamicResource ElevatedCard}" Padding="14,8" Panel.ZIndex="1050"
+                Visibility="{Binding IsToastVisible, Converter={StaticResource BoolToVisibility}}">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" Margin="0,0,8,0" />
+                <TextBlock Text="{Binding ToastMessage}" FontSize="12.5" FontWeight="Medium" />
+            </StackPanel>
+        </Border>
     </Grid>
 </Window>

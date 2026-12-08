@@ -219,6 +219,53 @@ namespace SON.Desktop.Models
         public Dictionary<string, JsonElement>? ExecutionMetadata { get; set; }
     }
 
+    /// <summary>Incremental streaming event received from <c>chat_stream_next</c> (`SON V5.1`).</summary>
+    public class ChatStreamWireEventDto
+    {
+        [JsonPropertyName("kind")]
+        public string Kind { get; set; } = string.Empty;
+
+        [JsonPropertyName("label")]
+        public string? Label { get; set; }
+
+        [JsonPropertyName("text")]
+        public string? Text { get; set; }
+
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        [JsonPropertyName("tool_name")]
+        public string? ToolName { get; set; }
+
+        [JsonPropertyName("success")]
+        public bool? Success { get; set; }
+
+        [JsonPropertyName("preview")]
+        public string? Preview { get; set; }
+
+        [JsonPropertyName("message")]
+        public string? Message { get; set; }
+    }
+
+    /// <summary>Long-poll batch envelope returned by <c>chat_stream_next</c>.</summary>
+    public class ChatStreamNextDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = string.Empty;
+
+        [JsonPropertyName("done")]
+        public bool Done { get; set; }
+
+        [JsonPropertyName("stream_id")]
+        public string StreamId { get; set; } = string.Empty;
+
+        [JsonPropertyName("events")]
+        public List<ChatStreamWireEventDto> Events { get; set; } = new();
+
+        [JsonPropertyName("final_response")]
+        public ChatResult? FinalResponse { get; set; }
+    }
+
     /// <summary>Live CPU, RAM, GPU/VRAM, Ollama, and adaptive polling metrics from <c>hardware_telemetry</c>.</summary>
     public class HardwareTelemetryResult
     {

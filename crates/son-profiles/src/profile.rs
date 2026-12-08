@@ -210,6 +210,15 @@ pub struct ProfileDirectoryLayout {
     pub providers_json: PathBuf,
 }
 
+/// Validates that a profile identifier contains no path traversal or filesystem control chars.
+pub fn is_safe_profile_id(profile_id: &str) -> bool {
+    !profile_id.is_empty()
+        && profile_id.len() <= 64
+        && profile_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 impl ProfileDirectoryLayout {
     /// Derives isolated storage subdirectories strictly under `<root_dir>/profiles/{profile_id}`.
     pub fn for_profile(root_dir: &Path, profile_id: &str) -> Self {

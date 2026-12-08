@@ -1215,6 +1215,36 @@ namespace SON.Desktop.Services
             return (null, null);
         }
 
+        public async Task<(bool Success, string Output, double DurationMs)> InvokePythonWorkerAsync(
+            string workerId,
+            string operation,
+            object args,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("python.worker.invoke", new
+            {
+                worker_id = workerId,
+                operation,
+                args,
+                user_id = ActiveUserId ?? "usr_primary",
+                session_id = ActiveSessionId,
+            }, cancellationToken);
+
+            if (resp?.Payload.ValueKind == JsonValueKind.Object)
+            {
+                double dur = resp.Payload.TryGetProperty("duration_ms", out var d) && d.ValueKind == JsonValueKind.Number
+                    ? d.GetDouble()
+                    : 0;
+                if (IsSuccessStatus(resp) && resp.Payload.TryGetProperty("result", out var resEl))
+                {
+                    string pretty = JsonSerializer.Serialize(resEl, new JsonSerializerOptions { WriteIndented = true });
+                    return (true, pretty, dur);
+                }
+                return (false, ExtractError(resp), dur);
+            }
+            return (false, resp?.Error ?? "Python worker IPC request failed.", 0);
+        }
+
         private static BackgroundRoutineDto? ParseRoutine(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("routine", out var r))
@@ -1315,6 +1345,88 @@ namespace SON.Desktop.Services
                 }
             }
             return resp?.Error != null ? new ChatResult { Status = "error", Error = resp.Error } : null;
+        }
+
+        public async Task<ChatResult?> SendChatV5StreamAsync(
+            string prompt,
+            string? conversationId,
+            string? agentMode,
+            string? operatingMode,
+            string? providerId,
+            bool cloudConfirmed,
+            Action<ChatStreamWireEventDto> onEvent,
+            CancellationToken cancellationToken = default)
+        {
+            var payload = new ChatSendPayload
+            {
+                Prompt = prompt,
+                UserId = ActiveUserId ?? "usr_primary",
+                SessionId = ActiveSessionId,
+                ConversationId = conversationId ?? "conv_desktop",
+                AgentMode = agentMode,
+                OperatingMode = operatingMode,
+                ProviderId = providerId,
+                CloudConfirmed = cloudConfirmed ? true : null,
+            };
+
+            var startResp = await SendRequestAsync("chat_stream_start", payload, cancellationToken);
+            if (startResp?.Payload.ValueKind != JsonValueKind.Object)
+            {
+                return await SendChatV5Async(prompt, conversationId, agentMode, operatingMode, providerId, cloudConfirmed, cancellationToken);
+            }
+
+            string? streamId = startResp.Payload.TryGetProperty("stream_id", out var sidEl) ? sidEl.GetString() : null;
+            if (string.IsNullOrEmpty(streamId))
+            {
+                return startResp.Payload.Deserialize<ChatResult>(JsonOptions);
+            }
+
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var pollResp = await SendRequestAsync("chat_stream_next", new { stream_id = streamId, timeout_ms = 250 }, cancellationToken);
+                    if (pollResp?.Payload.ValueKind != JsonValueKind.Object)
+                    {
+                        return new ChatResult
+                        {
+                            Status = "ERROR",
+                            Error = pollResp?.Error ?? "Lost IPC connection during streaming.",
+                        };
+                    }
+
+                    var batch = pollResp.Payload.Deserialize<ChatStreamNextDto>(JsonOptions);
+                    if (batch == null)
+                    {
+                        return new ChatResult { Status = "ERROR", Error = "Malformed chat_stream_next payload." };
+                    }
+
+                    foreach (var ev in batch.Events)
+                    {
+                        onEvent(ev);
+                    }
+
+                    if (batch.Done)
+                    {
+                        return batch.FinalResponse ?? new ChatResult { Status = "SUCCESS" };
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                using var cancelCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try { await CancelChatStreamAsync(streamId, cancelCts.Token); } catch { }
+                throw;
+            }
+        }
+
+        public async Task<bool> CancelChatStreamAsync(string streamId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("chat_stream_cancel", new { stream_id = streamId }, cancellationToken);
+            return resp?.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("cancelled", out var c)
+                && c.ValueKind == JsonValueKind.True;
         }
 
         public async Task<ProfileListResultDto?> ListProfilesAsync(CancellationToken cancellationToken = default)
@@ -1475,6 +1587,18 @@ namespace SON.Desktop.Services
         {
             var resp = await SendRequestAsync("connector.oauth_begin", new { connector_id = connectorId, client_id = clientId, redirect_uri = redirectUri }, cancellationToken);
             return DeserializeNested<OAuthPkceBeginDto>(resp, "pkce");
+        }
+
+        public async Task<OAuthPkceBeginDto?> BeginConnectorLoopbackOAuthAsync(string connectorId, string? clientId, int timeoutSecs = 180, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.oauth_begin", new { connector_id = connectorId, client_id = clientId, use_loopback = true, timeout_secs = timeoutSecs }, cancellationToken);
+            return DeserializeNested<OAuthPkceBeginDto>(resp, "pkce");
+        }
+
+        public async Task<(OAuthLoopbackStatusDto? Loopback, ConnectorSummaryDto? Connector)> GetConnectorOAuthStatusAsync(string connectorId, string sessionId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("connector.oauth_status", new { connector_id = connectorId, session_id = sessionId }, cancellationToken);
+            return (DeserializeNested<OAuthLoopbackStatusDto>(resp, "loopback"), DeserializeNested<ConnectorSummaryDto>(resp, "connector"));
         }
 
         public async Task<ConnectorSummaryDto?> CompleteConnectorOAuthAsync(string connectorId, string? clientId, string code, string state, CancellationToken cancellationToken = default)

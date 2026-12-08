@@ -22,8 +22,11 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string oauthCodeInput = string.Empty;
         [ObservableProperty] private string pendingOauthState = string.Empty;
         [ObservableProperty] private string authorizeUrl = string.Empty;
+        [ObservableProperty] private string redirectUriInfo = string.Empty;
+        [ObservableProperty] private bool isAwaitingOAuthCallback = false;
         [ObservableProperty] private bool readOnlyMode = true;
         [ObservableProperty] private string statusMessage = string.Empty;
+        private System.Threading.CancellationTokenSource? _oauthCts;
 
         public ObservableCollection<ConnectorSummaryDto> Connectors { get; } = new();
 
@@ -94,17 +97,74 @@ namespace SON.Desktop.ViewModels
         public async Task StartOAuthPkceAsync()
         {
             if (SelectedConnector == null) return;
-            var pkce = await _ipcClient.BeginConnectorOAuthAsync(
+            _oauthCts?.Cancel();
+            _oauthCts?.Dispose();
+            _oauthCts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(190));
+
+            IsAwaitingOAuthCallback = true;
+            var pkce = await _ipcClient.BeginConnectorLoopbackOAuthAsync(
                 SelectedConnector.ConnectorId,
                 ClientIdInput.Trim(),
-                "http://127.0.0.1:49210/oauth/callback");
-            if (pkce != null)
+                180,
+                _oauthCts.Token);
+            if (pkce == null)
             {
-                PendingOauthState = pkce.State;
-                AuthorizeUrl = pkce.AuthorizeUrl;
-                StatusMessage = "OAuth PKCE session initialized. Complete consent in browser and paste the authorization code below.";
-                try { Process.Start(new ProcessStartInfo(pkce.AuthorizeUrl) { UseShellExecute = true }); } catch { }
+                IsAwaitingOAuthCallback = false;
+                StatusMessage = "Could not start desktop loopback OAuth listener (verify OAuth Client ID is entered).";
+                return;
             }
+
+            PendingOauthState = pkce.State;
+            AuthorizeUrl = pkce.AuthorizeUrl;
+            RedirectUriInfo = pkce.RedirectUri;
+            StatusMessage = $"Listening on {pkce.RedirectUri}. Opening browser for consent...";
+            try { Process.Start(new ProcessStartInfo(pkce.AuthorizeUrl) { UseShellExecute = true }); } catch { }
+
+            if (!string.IsNullOrEmpty(pkce.SessionId))
+            {
+                try
+                {
+                    while (!_oauthCts.Token.IsCancellationRequested)
+                    {
+                        await Task.Delay(500, _oauthCts.Token);
+                        var (loopback, _) = await _ipcClient.GetConnectorOAuthStatusAsync(
+                            SelectedConnector.ConnectorId,
+                            pkce.SessionId,
+                            _oauthCts.Token);
+                        if (loopback == null) continue;
+                        if (loopback.Status == "completed")
+                        {
+                            StatusMessage = $"OAuth connected securely for '{SelectedConnector.DisplayName}' in Windows DPAPI vault.";
+                            await RefreshConnectorsAsync();
+                            break;
+                        }
+                        if (loopback.Status == "failed" || loopback.Status == "expired")
+                        {
+                            StatusMessage = $"OAuth {loopback.Status}: {loopback.Error ?? "Consent cancelled or timed out."}";
+                            break;
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    StatusMessage = "Browser OAuth wait cancelled.";
+                }
+                finally
+                {
+                    IsAwaitingOAuthCallback = false;
+                }
+            }
+            else
+            {
+                IsAwaitingOAuthCallback = false;
+            }
+        }
+
+        [RelayCommand]
+        public void CancelOAuthWait()
+        {
+            try { _oauthCts?.Cancel(); } catch { }
+            IsAwaitingOAuthCallback = false;
         }
 
         [RelayCommand]

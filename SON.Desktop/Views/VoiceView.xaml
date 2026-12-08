@@ -3,51 +3,67 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="960">
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1000">
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="28,22,28,28" MaxWidth="1040">
 
-            <!-- HEADER -->
-            <Border Style="{DynamicResource SectionCard}" Padding="22,18" Margin="0,0,0,16">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="Voice Assistant" Style="{DynamicResource PageTitleTextStyle}" />
-                        <TextBlock Text="Local WASAPI microphone capture, offline STT/TTS synthesis, and explicit language capability reporting."
-                                   Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Style="{DynamicResource StatusPill}" Margin="0,0,8,0">
-                            <TextBlock FontSize="11.5" FontWeight="SemiBold">
-                                <Run Text="State: " Foreground="{DynamicResource TextMutedBrush}" />
-                                <Run Text="{Binding VoiceStateLabel, Mode=OneWay}" Foreground="{DynamicResource AccentTextBrush}" />
-                            </TextBlock>
+            <controls:WorkspaceHeader Title="Voice Assistant"
+                                      Subtitle="Speak naturally using your local microphone and offline speech engines."
+                                      StatusText="{Binding VoiceStateLabel}">
+                <controls:WorkspaceHeader.ActionContent>
+                    <Button Command="{Binding RefreshCapabilitiesAndDevicesCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh Audio" />
+                </controls:WorkspaceHeader.ActionContent>
+            </controls:WorkspaceHeader>
+
+            <!-- INTERACTIVE VOICE ORB STAGE (Animates ONLY when Audio is actually active) -->
+            <Border Style="{DynamicResource ElevatedCard}" Padding="32,28" Margin="0,0,0,18">
+                <StackPanel HorizontalAlignment="Center" MaxWidth="640">
+                    <Grid Width="116" Height="116" HorizontalAlignment="Center" Margin="0,0,0,16">
+                        <Ellipse x:Name="OrbRipple"
+                                 Stroke="{DynamicResource AccentBrush}"
+                                 StrokeThickness="1.5"
+                                 Opacity="0"
+                                 RenderTransformOrigin="0.5,0.5"
+                                 Visibility="{Binding IsAudioActive, Converter={StaticResource BoolToVisibility}}">
+                            <Ellipse.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1" />
+                            </Ellipse.RenderTransform>
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsAudioActive}" Value="True">
+                                            <DataTrigger.EnterActions>
+                                                <BeginStoryboard x:Name="VoiceOrbStoryboard">
+                                                    <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="30">
+                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.65" To="0" Duration="0:0:1.4" />
+                                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="0.88" To="1.28" Duration="0:0:1.4" />
+                                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.88" To="1.28" Duration="0:0:1.4" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </DataTrigger.EnterActions>
+                                            <DataTrigger.ExitActions>
+                                                <StopStoryboard BeginStoryboardName="VoiceOrbStoryboard" />
+                                            </DataTrigger.ExitActions>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+
+                        <Border Width="94" Height="94" CornerRadius="47" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Background="{DynamicResource AccentSubtleBrush}"
+                                BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5">
+                            <Path Data="{StaticResource GeometryVoice}" Width="34" Height="34"
+                                  Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <Button Command="{Binding RefreshCapabilitiesAndDevicesCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh Devices" />
-                    </StackPanel>
-                </Grid>
-            </Border>
+                    </Grid>
 
-            <!-- INTERACTION STAGE (No Continuous Idle Animation!) -->
-            <Border Style="{DynamicResource SectionCard}" Padding="26,24" Margin="0,0,0,16">
-                <StackPanel HorizontalAlignment="Center" MaxWidth="680">
-                    <!-- Static Clean Mic Icon Badge (Highlights strictly when active) -->
-                    <Border Width="88" Height="88" CornerRadius="44" HorizontalAlignment="Center" Margin="0,0,0,14"
-                            Background="{DynamicResource SubtleSurfaceBrush}"
-                            BorderBrush="{DynamicResource BorderStrongBrush}" BorderThickness="2">
-                        <Path Data="{StaticResource GeometryVoice}" Width="34" Height="34"
-                              Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform"
-                              HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
+                    <TextBlock Text="{Binding VoiceStatus}" FontSize="16" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,12" />
 
-                    <TextBlock Text="{Binding VoiceStatus}" FontSize="15.5" FontWeight="SemiBold"
-                               HorizontalAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,10" />
-
-                    <!-- Lightweight Active Progress Bar shown ONLY while Listening or Speaking -->
-                    <ProgressBar IsIndeterminate="True" Width="260" Margin="0,0,0,16"
+                    <ProgressBar IsIndeterminate="True" Width="240" Height="4" Margin="0,0,0,16"
                                  Visibility="{Binding IsAudioActive, Converter={StaticResource BoolToVisibility}}" />
 
                     <WrapPanel HorizontalAlignment="Center">
@@ -57,7 +73,7 @@
                                     <Setter Property="Content" Value="Start Listening" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsRecording}" Value="True">
-                                            <Setter Property="Content" Value="Cancel Listening" />
+                                            <Setter Property="Content" Value="Stop Listening" />
                                             <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
                                         </DataTrigger>
                                     </Style.Triggers>
@@ -67,56 +83,56 @@
                         <Button Command="{Binding SpeakLastResponseCommand}" Style="{DynamicResource SecondaryButton}"
                                 Content="Replay Response" Padding="14,10" Margin="0,0,8,6" />
                         <Button Command="{Binding StopSpeakingCommand}" Style="{DynamicResource DangerButton}"
-                                Content="Stop Audio" Padding="14,10" Margin="0,0,0,6" />
+                                Content="Mute Audio" Padding="14,10" Margin="0,0,0,6" />
                     </WrapPanel>
                 </StackPanel>
             </Border>
 
-            <!-- TRANSCRIPT & ASSISTANT RESPONSE -->
-            <UniformGrid Columns="2" Margin="0,0,0,16">
-                <Border Style="{DynamicResource SectionCard}" Padding="16" Margin="0,0,10,0">
+            <!-- RECOGNIZED SPEECH & SPOKEN REPLY -->
+            <UniformGrid Columns="2" Margin="0,0,0,18">
+                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,10,0">
                     <StackPanel>
-                        <TextBlock Text="RECOGNIZED SPEECH" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
-                        <Border Style="{DynamicResource RecessedSurface}" Padding="12" MinHeight="72">
-                            <TextBlock Text="{Binding RecognizedTranscript, TargetNullValue='No speech captured yet.'}" TextWrapping="Wrap" />
+                        <TextBlock Text="YOU SAID" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                        <Border Style="{DynamicResource RecessedSurface}" Padding="12" MinHeight="78">
+                            <TextBlock Text="{Binding RecognizedTranscript, TargetNullValue='Waiting for spoken input.'}" TextWrapping="Wrap" />
                         </Border>
                     </StackPanel>
                 </Border>
-                <Border Style="{DynamicResource SectionCard}" Padding="16">
+                <Border Style="{DynamicResource SectionCard}" Padding="18">
                     <StackPanel>
-                        <TextBlock Text="SON VOICE RESPONSE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
-                        <Border Style="{DynamicResource RecessedSurface}" Padding="12" MinHeight="72">
-                            <TextBlock Text="{Binding AssistantVoiceResponse, TargetNullValue='Assistant response will appear here.'}" TextWrapping="Wrap" />
+                        <TextBlock Text="ASSISTANT SPOKEN REPLY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                        <Border Style="{DynamicResource RecessedSurface}" Padding="12" MinHeight="78">
+                            <TextBlock Text="{Binding AssistantVoiceResponse, TargetNullValue='Assistant voice response will appear here.'}" TextWrapping="Wrap" />
                         </Border>
                     </StackPanel>
                 </Border>
             </UniformGrid>
 
-            <!-- AUDIO DEVICES & LANGUAGE CAPABILITIES -->
+            <!-- AUDIO DEVICES & LANGUAGE SETTINGS -->
             <UniformGrid Columns="2">
                 <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,10,0">
                     <StackPanel>
                         <TextBlock Text="AUDIO HARDWARE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <TextBlock Text="Input Microphone (WASAPI)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <TextBlock Text="Microphone Input" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                         <ComboBox ItemsSource="{Binding InputDevices}" SelectedItem="{Binding SelectedInputDevice}"
                                   DisplayMemberPath="DisplayLabel" Margin="0,0,0,12" />
-                        <TextBlock Text="Output Playback Device" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <TextBlock Text="Speaker Output" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                         <ComboBox ItemsSource="{Binding OutputDevices}" SelectedItem="{Binding SelectedOutputDevice}"
                                   DisplayMemberPath="DisplayLabel" Margin="0,0,0,10" />
-                        <TextBlock Text="{Binding SelectedAudioDevice, StringFormat='Active stream: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
+                        <TextBlock Text="{Binding SelectedAudioDevice, StringFormat='Selected: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
                     </StackPanel>
                 </Border>
 
                 <Border Style="{DynamicResource SectionCard}" Padding="18">
                     <StackPanel>
-                        <TextBlock Text="SPEECH LANGUAGE &amp; ENGINES" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <TextBlock Text="Recognition Language" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                        <TextBlock Text="LANGUAGE &amp; ENGINE READINESS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="Speech Language" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                         <ComboBox ItemsSource="{Binding LanguageChoices}" SelectedItem="{Binding SelectedLanguage}" Margin="0,0,0,10" />
                         <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,10">
                             <TextBlock Text="{Binding LanguageAvailabilityNote}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" />
                         </Border>
-                        <TextBlock Text="{Binding SelectedSttEngine, StringFormat='STT Engine: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2" />
-                        <TextBlock Text="{Binding SelectedTtsEngine, StringFormat='TTS Engine: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2" />
+                        <TextBlock Text="{Binding SelectedSttEngine, StringFormat='Recognition: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2" />
+                        <TextBlock Text="{Binding SelectedTtsEngine, StringFormat='Voice Output: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2" />
                     </StackPanel>
                 </Border>
             </UniformGrid>

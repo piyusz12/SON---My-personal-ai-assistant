@@ -3,22 +3,23 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1040">
-    <Grid Margin="24,18,24,20">
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
+             mc:Ignorable="d" d:DesignHeight="780" d:DesignWidth="1060">
+    <Grid Margin="28,22,28,24">
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="210" />
-            <ColumnDefinition Width="16" />
+            <ColumnDefinition Width="220" />
+            <ColumnDefinition Width="18" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- LEFT: 11 SETTINGS CATEGORIES -->
-        <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="10">
+        <!-- LEFT: 12 ORGANIZED SETTINGS SECTIONS -->
+        <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="12">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="CATEGORIES" Style="{DynamicResource SectionCaptionStyle}" Margin="8,6,8,8" />
+                <TextBlock Grid.Row="0" Text="SETTINGS" Style="{DynamicResource SectionCaptionStyle}" Margin="8,6,8,10" />
                 <ListBox Grid.Row="1" ItemsSource="{Binding SettingsCategories}" SelectedItem="{Binding SelectedCategory, Mode=TwoWay}"
                          Background="Transparent" BorderThickness="0">
                     <ListBox.ItemTemplate>
@@ -30,102 +31,207 @@
             </Grid>
         </Border>
 
-        <!-- RIGHT: SETTINGS CONTENT -->
+        <!-- RIGHT: CLEAN FORM SECTIONS -->
         <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel>
-                <Border Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
+            <StackPanel MaxWidth="920">
+                <controls:WorkspaceHeader Title="Settings &amp; Personalization"
+                                          Subtitle="{Binding AppVersion}" />
+
+                <!-- 1. APPEARANCE (THEME + DYNAMIC ACCENTS + TYPOGRAPHY) -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
+                        Visibility="{Binding ShowAppearanceSection, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="Settings &amp; Preferences" Style="{DynamicResource PageTitleTextStyle}" />
-                        <TextBlock Text="{Binding AppVersion}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,0" />
+                        <TextBlock Text="APPEARANCE &amp; ACCENT COLOR" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,12" />
+                        <UniformGrid Columns="2" Margin="0,0,0,14">
+                            <StackPanel Margin="0,0,12,0">
+                                <TextBlock Text="Theme Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding AvailableThemes}" SelectedItem="{Binding SelectedTheme, Mode=TwoWay}"
+                                          AutomationProperties.Name="Select Application Theme" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Typography Size" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <ComboBox ItemsSource="{Binding AvailableFontScales}" SelectedItem="{Binding SelectedFontScale, Mode=TwoWay}" />
+                            </StackPanel>
+                        </UniformGrid>
+
+                        <TextBlock Text="Accent Palette" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,8" />
+                        <ItemsControl ItemsSource="{Binding AvailableAccents}" Margin="0,0,0,12">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Command="{Binding DataContext.SelectAccentCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                            CommandParameter="{Binding Name}"
+                                            Style="{DynamicResource SecondaryButton}"
+                                            Padding="10,7" Margin="0,0,8,8"
+                                            ToolTip="{Binding Subtitle}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Width="14" Height="14" CornerRadius="7" Margin="0,0,8,0">
+                                                <Border.Background>
+                                                    <SolidColorBrush Color="{Binding Hex}" />
+                                                </Border.Background>
+                                            </Border>
+                                            <TextBlock Text="{Binding Name}" FontSize="12" />
+                                        </StackPanel>
+                                    </Button>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <!-- Optional Custom Hex Color -->
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="130" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Custom Hex:" Style="{DynamicResource FormLabelStyle}" VerticalAlignment="Center" Margin="0,0,10,0" />
+                            <TextBox Grid.Column="1" Text="{Binding CustomAccentHex, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" Margin="0,0,8,0"
+                                     AutomationProperties.Name="Custom Accent Hex Input" />
+                            <Button Grid.Column="2" Content="Apply Custom" Command="{Binding ApplyCustomAccentHexCommand}" Style="{DynamicResource SecondaryButton}" Padding="10,5" />
+                        </Grid>
+
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ReducedMotion}"
+                                  Content="Reduce interface animations (accessible motion)" />
                     </StackPanel>
                 </Border>
 
-                <!-- 1. GENERAL -->
-                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                <!-- 2. ASSISTANT IDENTITY -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
+                        Visibility="{Binding ShowIdentitySection, Converter={StaticResource BoolToVisibility}}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                            <TextBlock Text="ASSISTANT IDENTITY &amp; PROFILES" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                            <TextBlock Text="Rename your assistant, customize its avatar and personality presets, or switch between independent profiles."
+                                       Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Command="{Binding OpenIdentityPageCommand}" Style="{DynamicResource PrimaryButton}" Content="Customize Assistant →" VerticalAlignment="Center" />
+                    </Grid>
+                </Border>
+
+                <!-- 3. GENERAL -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
                         Visibility="{Binding ShowGeneralSection, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="1. GENERAL &amp; WINDOWS INTEGRATION" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="GENERAL &amp; WINDOWS STARTUP" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
                         <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ContinueRunningInTray}"
-                                  Content="Minimize to system tray on window close (keeps background routines alive)" Margin="0,0,0,10" />
+                                  Content="Keep SON available in the system tray when closing window" Margin="0,0,0,10" />
                         <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding LaunchOnStartup}"
-                                  Content="Launch SON minimized at Windows login (per-user HKCU Run key)" ToolTip="{Binding StartupDisclosure}" Margin="0,0,0,6" />
+                                  Content="Launch SON minimized at Windows sign-in (per-user startup)" ToolTip="{Binding StartupDisclosure}" Margin="0,0,0,6" />
                         <TextBlock Text="{Binding StartupDisclosure}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>
 
-                <!-- 2. APPEARANCE & ACCESSIBILITY -->
-                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
-                        Visibility="{Binding ShowAppearanceSection, Converter={StaticResource BoolToVisibility}}">
+                <!-- 4. CHAT PREFERENCES -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
+                        Visibility="{Binding ShowChatSection, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="2. APPEARANCE &amp; ACCESSIBILITY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <UniformGrid Columns="2" Margin="0,0,0,10">
-                            <StackPanel Margin="0,0,12,0">
-                                <TextBlock Text="Color Theme" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
-                                <ComboBox ItemsSource="{Binding AvailableThemes}" SelectedItem="{Binding SelectedTheme, Mode=TwoWay}" />
-                            </StackPanel>
-                            <StackPanel>
-                                <TextBlock Text="Typography Scale" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
-                                <ComboBox ItemsSource="{Binding AvailableFontScales}" SelectedItem="{Binding SelectedFontScale, Mode=TwoWay}" />
-                            </StackPanel>
-                        </UniformGrid>
-                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ReducedMotion}"
-                                  Content="Prefer reduced motion across workspace indicators" />
+                        <TextBlock Text="CHAT EXPERIENCE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding EnterSendsChat}"
+                                  Content="Send message on Enter (use Shift+Enter for new line)" Margin="0,0,0,10" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ShowChatTimestamps}"
+                                  Content="Show timestamps and response duration metadata on replies" />
                     </StackPanel>
                 </Border>
 
-                <!-- 3. MODELS & INFERENCE & 8. PERFORMANCE -->
-                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                <!-- 5. PROVIDERS & MODELS -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
                         Visibility="{Binding ShowModelsSection, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="3. MODELS, INFERENCE &amp; 8. PERFORMANCE GOVERNOR" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="PROVIDERS, DEFAULT MODEL &amp; PERFORMANCE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,12" />
                         <UniformGrid Columns="2" Margin="0,0,0,10">
                             <StackPanel Margin="0,0,12,0">
                                 <TextBlock Text="Default Conversation Model" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                                 <ComboBox ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel, Mode=TwoWay}" />
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="Adaptive Runtime Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
+                                <TextBlock Text="Performance Mode" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,4" />
                                 <ComboBox ItemsSource="{Binding AvailableRuntimeModes}" SelectedItem="{Binding SelectedRuntimeMode, Mode=TwoWay}" />
                             </StackPanel>
                         </UniformGrid>
-                        <TextBlock Text="{Binding RuntimeGovernorSummary}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,0,0,8" />
-                        <StackPanel Orientation="Horizontal">
-                            <Button Command="{Binding OpenModelsPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Open Full Models Catalog →" FontSize="11.5" />
-                        </StackPanel>
+                        <TextBlock Text="{Binding RuntimeGovernorSummary}" Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                        <WrapPanel>
+                            <Button Command="{Binding OpenProvidersPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Manage Providers &amp; Keys" Margin="0,0,8,0" />
+                            <Button Command="{Binding OpenModelsPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Open Local Models Catalog →" />
+                        </WrapPanel>
                     </StackPanel>
                 </Border>
 
-                <!-- 4-7 & 9 DOMAIN LINKS (VOICE, VISION/PRIVACY, MEMORY, AUTOMATION, SECURITY) -->
-                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                <!-- 6. VOICE, PRIVACY & CONNECTORS -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
                         Visibility="{Binding ShowDomainLinksSection, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="4–7 &amp; 9. VOICE, VISION &amp; PRIVACY, MEMORY, AUTOMATION &amp; SECURITY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="VOICE, PRIVACY &amp; CONNECTED APPS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
                         <WrapPanel>
                             <Button Command="{Binding OpenVoicePageCommand}" Style="{DynamicResource SecondaryButton}" Content="Audio &amp; Voice Devices" Margin="0,0,8,6" />
-                            <Button Command="{Binding OpenVisionPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Camera Privacy Lock &amp; Vision" Margin="0,0,8,6" />
-                            <Button Command="{Binding OpenMemoryPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Memory Facts Store" Margin="0,0,8,6" />
-                            <Button Command="{Binding OpenAutomationPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Automation &amp; Quiet Hours" Margin="0,0,8,6" />
-                            <Button Command="{Binding OpenSecurityPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Security Policy &amp; Approvals" Margin="0,0,0,6" />
+                            <Button Command="{Binding OpenPrivacyPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Privacy &amp; Data Export" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenConnectorsPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Connected Apps (OAuth)" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenMemoryPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Personal Memory" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenAutomationPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Automation Preferences" Margin="0,0,8,6" />
+                            <Button Command="{Binding OpenSecurityPageCommand}" Style="{DynamicResource SecondaryButton}" Content="Security &amp; Approvals" Margin="0,0,0,6" />
                         </WrapPanel>
                     </StackPanel>
                 </Border>
 
-                <!-- 10. STORAGE & 11. DIAGNOSTICS + HARDWARE -->
-                <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,12"
+                <!-- 7. NOTIFICATIONS -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
+                        Visibility="{Binding ShowNotificationsSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="NOTIFICATIONS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding NotifyOnApprovals}"
+                                  Content="Alert immediately when an action awaits manual approval" Margin="0,0,0,10" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding NotifyOnRoutineCompletion}"
+                                  Content="Show subtle alerts when scheduled routines finish or fail" />
+                    </StackPanel>
+                </Border>
+
+                <!-- 8. KEYBOARD SHORTCUTS -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
+                        Visibility="{Binding ShowShortcutsSection, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="KEYBOARD SHORTCUTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <UniformGrid Columns="2">
+                            <TextBlock Text="Ctrl+N — New conversation" Style="{DynamicResource SecondaryTextStyle}" Margin="0,3" />
+                            <TextBlock Text="Ctrl+K — Global command palette" Style="{DynamicResource SecondaryTextStyle}" Margin="0,3" />
+                            <TextBlock Text="Ctrl+B — Toggle navigation sidebar" Style="{DynamicResource SecondaryTextStyle}" Margin="0,3" />
+                            <TextBlock Text="Ctrl+J — Toggle context panel" Style="{DynamicResource SecondaryTextStyle}" Margin="0,3" />
+                            <TextBlock Text="Ctrl+1..0 — Switch workspaces" Style="{DynamicResource SecondaryTextStyle}" Margin="0,3" />
+                            <TextBlock Text="F5 / Esc — Reconnect / Dismiss modal" Style="{DynamicResource SecondaryTextStyle}" Margin="0,3" />
+                        </UniformGrid>
+                    </StackPanel>
+                </Border>
+
+                <!-- 9. STORAGE & ADVANCED -->
+                <Border Style="{DynamicResource SectionCard}" Padding="20" Margin="0,0,0,14"
                         Visibility="{Binding ShowStorageDiagnosticsSection, Converter={StaticResource BoolToVisibility}}">
                     <StackPanel>
-                        <TextBlock Text="10. STORAGE, IPC &amp; 11. DIAGNOSTICS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <TextBlock Text="{Binding DataDirectoryPath, StringFormat='Data Directory: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" TextWrapping="Wrap" />
-                        <TextBlock Text="{Binding LogsDirectoryPath, StringFormat='Logs Directory: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" TextWrapping="Wrap" />
-                        <TextBlock Text="{Binding IpcPipeName, StringFormat='Named Pipe IPC: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" />
-                        <TextBlock Text="{Binding HardwareSpecs, StringFormat='Hardware: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,6,0,10" TextWrapping="Wrap" />
+                        <TextBlock Text="STORAGE &amp; MAINTENANCE" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="{Binding DataDirectoryPath, StringFormat='Data folder: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding LogsDirectoryPath, StringFormat='Logs folder: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2,0,10" TextWrapping="Wrap" />
 
-                        <WrapPanel>
-                            <Button Command="{Binding TestConnectionCommand}" Style="{DynamicResource SecondaryButton}" Content="Verify Backend IPC" Margin="0,0,8,6" />
+                        <WrapPanel Margin="0,0,0,10">
+                            <Button Command="{Binding TestConnectionCommand}" Style="{DynamicResource SecondaryButton}" Content="Verify Connection" Margin="0,0,8,6" />
                             <Button Command="{Binding ClearCaptureCacheCommand}" Style="{DynamicResource DangerButton}" Content="Clear Screenshot Cache..." Margin="0,0,8,6" />
-                            <Button Command="{Binding OpenDiagnosticsPageCommand}" Style="{DynamicResource PrimaryButton}" Content="System Health &amp; Export Bundle →" Margin="0,0,0,6" />
+                            <Button Command="{Binding OpenDiagnosticsPageCommand}" Style="{DynamicResource PrimaryButton}" Content="System Health &amp; Diagnostics →" Margin="0,0,0,6" />
                         </WrapPanel>
-                        <TextBlock Text="{Binding BackendStatus}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,8,0,0" />
+
+                        <Expander Header="Advanced IPC &amp; hardware configuration" IsExpanded="False">
+                            <StackPanel Margin="0,8,0,0">
+                                <TextBlock Text="{Binding IpcPipeName, StringFormat='Named Pipe IPC: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" />
+                                <TextBlock Text="{Binding OllamaHost, StringFormat='Ollama Endpoint: {0}'}" Style="{DynamicResource CodeTextStyle}" Margin="0,2" />
+                                <TextBlock Text="{Binding HardwareSpecs, StringFormat='Hardware: {0}'}" Style="{DynamicResource MetadataTextStyle}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+
+                        <TextBlock Text="{Binding BackendStatus}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,10,0,0" />
                         <TextBlock Text="{Binding MaintenanceMessage}" Foreground="{DynamicResource AccentTextBrush}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
                     </StackPanel>
                 </Border>

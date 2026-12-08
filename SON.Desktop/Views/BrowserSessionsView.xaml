@@ -3,73 +3,69 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
              mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1040">
-    <Grid Margin="24,18,24,20">
+    <Grid Margin="28,22,28,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- HEADER & SESSION LAUNCHER -->
-        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <TextBlock Text="Isolated Browser Sessions (CDP)" Style="{DynamicResource PageTitleTextStyle}" />
-                    <TextBlock Text="Dedicated clean profiles with SSRF defense, prompt-injection text wrapping, and human-gate alerts."
-                               Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,4,0,0" />
-                </StackPanel>
-                <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
+        <controls:WorkspaceHeader Grid.Row="0"
+                                  Title="Browser Sessions"
+                                  Subtitle="Launch isolated browser sessions with built-in content inspection and safety checks.">
+            <controls:WorkspaceHeader.ActionContent>
+                <WrapPanel VerticalAlignment="Center" HorizontalAlignment="Right">
                     <ComboBox ItemsSource="{Binding InstalledBrowsers}" SelectedItem="{Binding SelectedInstalledBrowser}"
-                              DisplayMemberPath="DisplayName" Width="170" Margin="0,0,8,0" ToolTip="Browser executable" />
-                    <CheckBox IsChecked="{Binding LaunchHeadless}" Content="Headless" VerticalAlignment="Center" Margin="0,0,10,0" />
+                              DisplayMemberPath="DisplayName" Width="168" Margin="0,0,8,0" ToolTip="Browser runtime" />
+                    <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding LaunchHeadless}" Content="Headless" VerticalAlignment="Center" Margin="0,0,12,0" />
                     <Button Command="{Binding OpenSessionCommand}" Style="{DynamicResource PrimaryButton}" Content="+ Open Session" Margin="0,0,8,0" />
                     <Button Command="{Binding RefreshStatusCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" />
                 </WrapPanel>
-            </Grid>
-        </Border>
+            </controls:WorkspaceHeader.ActionContent>
+        </controls:WorkspaceHeader>
 
-        <!-- MAIN BODY: SESSIONS | TABS & OBSERVATION -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="0.95*" />
-                <ColumnDefinition Width="14" />
+                <ColumnDefinition Width="16" />
                 <ColumnDefinition Width="1.35*" />
             </Grid.ColumnDefinitions>
 
             <!-- LEFT: ACTIVE SESSIONS -->
-            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="14">
+            <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="ACTIVE SESSIONS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                    <TextBlock Grid.Row="0" Text="ACTIVE BROWSER PROFILES" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
 
-                    <StackPanel Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                Visibility="{Binding Sessions.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}">
-                        <Path Data="{StaticResource GeometryBrowser}" Width="32" Height="32" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" HorizontalAlignment="Center" Margin="0,0,0,8" />
-                        <TextBlock Text="No active browser sessions" FontWeight="SemiBold" HorizontalAlignment="Center" />
-                        <TextBlock Text="Click + Open Session above to launch an isolated browser." Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Center" Margin="0,4,0,0" />
-                    </StackPanel>
+                    <controls:EmptyState Grid.Row="1"
+                                         Title="No active browser sessions"
+                                         Message="Click + Open Session above to launch a clean, isolated browser session."
+                                         IconData="{StaticResource GeometryBrowser}"
+                                         VerticalAlignment="Center"
+                                         Visibility="{Binding Sessions.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}" />
 
                     <ListBox Grid.Row="1" ItemsSource="{Binding Sessions}" SelectedItem="{Binding SelectedSession, Mode=TwoWay}"
                              Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,9" Margin="0,0,0,6">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,0,0,6">
                                     <Grid>
-                                        <StackPanel>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
                                             <TextBlock Text="{Binding DisplaySummary}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                             <TextBlock Text="{Binding SafeUrlText}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
                                         </StackPanel>
-                                        <Button Command="{Binding DataContext.CloseSelectedSessionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                        <Button Grid.Column="1" Command="{Binding DataContext.CloseSelectedSessionCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                 CommandParameter="{Binding}" Style="{DynamicResource DangerButton}" Content="Close"
-                                                FontSize="10.5" Padding="8,3" HorizontalAlignment="Right" VerticalAlignment="Top" />
+                                                FontSize="11" Padding="9,4" Margin="8,0,0,0" VerticalAlignment="Center" />
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -78,49 +74,51 @@
                 </Grid>
             </Border>
 
-            <!-- RIGHT: TABS + OBSERVATION INSPECTOR -->
-            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="14">
+            <!-- RIGHT: OPEN TABS + EXPANDABLE TECHNICAL DETAILS -->
+            <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
-                        <RowDefinition Height="150" />
+                        <RowDefinition Height="156" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0" Margin="0,0,0,8">
-                        <TextBlock Text="SESSION TABS" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
+                        <TextBlock Text="OPEN TABS" Style="{DynamicResource SectionCaptionStyle}" VerticalAlignment="Center" />
                         <Button Command="{Binding SwitchAndInspectTabCommand}" Style="{DynamicResource PrimaryButton}"
-                                Content="Inspect Selected Tab" FontSize="11" Padding="10,4" HorizontalAlignment="Right"
+                                Content="Inspect Selected Tab" FontSize="11.5" Padding="11,5" HorizontalAlignment="Right"
                                 IsEnabled="{Binding SelectedSession, Converter={StaticResource NotNullToBool}}" />
                     </Grid>
 
                     <ListBox Grid.Row="1" ItemsSource="{Binding Tabs}" SelectedItem="{Binding SelectedTab, Mode=TwoWay}"
-                             Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,10">
+                             Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,12">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,6" Margin="0,0,0,4">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="10,7" Margin="0,0,0,4">
                                     <TextBlock Text="{Binding DisplayLabel}" TextTrimming="CharacterEllipsis" />
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <TextBlock Grid.Row="2" Text="PAGE OBSERVATION (PROMPT-INJECTION GUARDED)" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
-                    <Border Grid.Row="3" Style="{DynamicResource RecessedSurface}" Padding="12">
+                    <TextBlock Grid.Row="2" Text="CURRENT PAGE SUMMARY" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                    <Border Grid.Row="3" Style="{DynamicResource RecessedSurface}" Padding="14">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel>
                                 <Border Background="{DynamicResource WarningSubtleBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
-                                        CornerRadius="6" Padding="8,5" Margin="0,0,0,8"
+                                        CornerRadius="8" Padding="10,6" Margin="0,0,0,10"
                                         Visibility="{Binding CurrentObservation.HasSafetyWarning, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}">
-                                    <TextBlock Text="{Binding CurrentObservation.SafetySummary}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding CurrentObservation.SafetySummary}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource WarningBrush}" TextWrapping="Wrap" />
                                 </Border>
-                                <TextBlock Text="{Binding CurrentObservation.Title, FallbackValue='Select a tab and click Inspect Selected Tab.'}"
-                                           FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
-                                <TextBlock Text="{Binding CurrentObservation.Url}" Style="{DynamicResource MetadataTextStyle}" Margin="0,0,0,8" TextWrapping="Wrap" />
-                                <TextBox Text="{Binding CurrentObservation.VisibleTextWrapped, Mode=OneWay}"
-                                         IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0"
-                                         FontFamily="{StaticResource SonMonoFont}" FontSize="11.5" Padding="0" />
+                                <TextBlock Text="{Binding CurrentObservation.Title, FallbackValue='Select an open tab and click Inspect Selected Tab.'}"
+                                           Style="{DynamicResource SectionTitleTextStyle}" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding CurrentObservation.Url}" Style="{DynamicResource MetadataTextStyle}" Margin="0,0,0,10" TextWrapping="Wrap" />
+                                <Expander Header="Extracted page text &amp; technical inspection" IsExpanded="False">
+                                    <TextBox Text="{Binding CurrentObservation.VisibleTextWrapped, Mode=OneWay}"
+                                             IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0"
+                                             FontFamily="{StaticResource SonMonoFont}" FontSize="11.5" Padding="0" Margin="0,6,0,0" />
+                                </Expander>
                             </StackPanel>
                         </ScrollViewer>
                     </Border>

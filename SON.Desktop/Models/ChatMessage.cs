@@ -20,6 +20,16 @@ namespace SON.Desktop.Models
         public bool IsCodeBlock { get; set; }
         public string Language { get; set; } = string.Empty;
         public string Content { get; set; } = string.Empty;
+        public List<ChatFormattedLine> FormattedLines { get; set; } = new();
+    }
+
+    public class ChatFormattedLine
+    {
+        public string Text { get; set; } = string.Empty;
+        public bool IsHeading { get; set; }
+        public double FontSize { get; set; } = 14;
+        public bool IsBullet { get; set; }
+        public bool IsMonospace { get; set; }
     }
 
     /// <summary>
@@ -148,7 +158,12 @@ namespace SON.Desktop.Models
                     string prose = raw[pos..m.Index].Trim();
                     if (!string.IsNullOrEmpty(prose))
                     {
-                        result.Add(new ChatContentSegment { IsCodeBlock = false, Content = prose });
+                        result.Add(new ChatContentSegment
+                        {
+                            IsCodeBlock = false,
+                            Content = prose,
+                            FormattedLines = FormatProseLines(prose)
+                        });
                     }
                 }
 
@@ -169,16 +184,48 @@ namespace SON.Desktop.Models
                 string tail = raw[pos..].Trim();
                 if (!string.IsNullOrEmpty(tail))
                 {
-                    result.Add(new ChatContentSegment { IsCodeBlock = false, Content = tail });
+                    result.Add(new ChatContentSegment
+                    {
+                        IsCodeBlock = false,
+                        Content = tail,
+                        FormattedLines = FormatProseLines(tail)
+                    });
                 }
             }
 
             if (result.Count == 0 && !string.IsNullOrWhiteSpace(raw))
             {
-                result.Add(new ChatContentSegment { IsCodeBlock = false, Content = raw });
+                result.Add(new ChatContentSegment
+                {
+                    IsCodeBlock = false,
+                    Content = raw,
+                    FormattedLines = FormatProseLines(raw)
+                });
             }
 
             return result;
+        }
+
+        private static List<ChatFormattedLine> FormatProseLines(string prose)
+        {
+            var lines = new List<ChatFormattedLine>();
+            foreach (string rawLine in prose.Replace("\r\n", "\n").Split('\n'))
+            {
+                string trimmed = rawLine.Trim();
+                if (trimmed.StartsWith("### ", StringComparison.Ordinal))
+                    lines.Add(new ChatFormattedLine { Text = trimmed[4..], IsHeading = true, FontSize = 15 });
+                else if (trimmed.StartsWith("## ", StringComparison.Ordinal))
+                    lines.Add(new ChatFormattedLine { Text = trimmed[3..], IsHeading = true, FontSize = 16.5 });
+                else if (trimmed.StartsWith("# ", StringComparison.Ordinal))
+                    lines.Add(new ChatFormattedLine { Text = trimmed[2..], IsHeading = true, FontSize = 18.5 });
+                else if (trimmed.StartsWith("- ", StringComparison.Ordinal) || trimmed.StartsWith("* ", StringComparison.Ordinal))
+                    lines.Add(new ChatFormattedLine { Text = "•  " + trimmed[2..], IsBullet = true });
+                else if (trimmed.StartsWith("|", StringComparison.Ordinal) && trimmed.EndsWith("|", StringComparison.Ordinal))
+                    lines.Add(new ChatFormattedLine { Text = trimmed, IsMonospace = true, FontSize = 12.5 });
+                else
+                    lines.Add(new ChatFormattedLine { Text = rawLine });
+            }
+            return lines;
         }
     }
 }

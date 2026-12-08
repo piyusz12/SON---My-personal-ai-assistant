@@ -143,13 +143,13 @@ pub fn run_v46_to_v5_migration_if_needed(
         rec.identity.name = "SON".to_string();
         rec.identity.greeting = "Hello! Ready to help with your work today.".to_string();
         let json = serde_json::to_string_pretty(&rec)?;
-        fs::write(&layout.profile_json, json)?;
+        atomic_write(&layout.profile_json, &json)?;
         migrated_items
             .push("Created migrated default V4.6 assistant profile (prof_default)".to_string());
     }
 
     let report = MigrationReport {
-        migration_version: "5.0.0".to_string(),
+        migration_version: "5.1.0".to_string(),
         migrated: true,
         target_profile_id: prof_id.to_string(),
         timestamp_utc: Utc::now().to_rfc3339(),
@@ -161,6 +161,57 @@ pub fn run_v46_to_v5_migration_if_needed(
             "Original V4.6 database files remain intact alongside your backup snapshot.".to_string(),
         ],
     };
-    fs::write(&report_path, serde_json::to_string_pretty(&report)?)?;
+    atomic_write(&report_path, &serde_json::to_string_pretty(&report)?)?;
     Ok(report)
+}
+
+fn atomic_write(path: &Path, content: &str) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn recovers_from_corrupted_migration_marker_and_preserves_v50_profiles() {
+        let dir = TempDir::new().unwrap();
+        let mem = dir.path().join("memory");
+        fs::create_dir_all(&mem).unwrap();
+        fs::write(mem.join("son_structured.db"), b"SQLite format 3\0").unwrap();
+
+        // Simulate corrupted/interrupted migration marker on disk BEFORE migration runs
+        let state_dir = dir.path().join("global").join("migration_state");
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::write(
+            state_dir.join("v4_6_to_v5.json"),
+            "{broken-half-written-json",
+        )
+        .unwrap();
+
+        let rep = run_v46_to_v5_migration_if_needed(dir.path()).unwrap();
+        assert!(rep.migrated);
+        assert!(rep.backup_location.is_some());
+        assert!(dir
+            .path()
+            .join("profiles")
+            .join("prof_default")
+            .join("memory")
+            .join("son_structured.db")
+            .is_file());
+        // Original V4.6 DB stays untouched
+        assert!(mem.join("son_structured.db").is_file());
+
+        // Subsequent run is idempotent and reads atomic report cleanly
+        let rep2 = run_v46_to_v5_migration_if_needed(dir.path()).unwrap();
+        assert_eq!(rep2.migration_version, "5.1.0");
+    }
 }

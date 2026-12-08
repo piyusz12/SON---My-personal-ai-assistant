@@ -1,36 +1,30 @@
 <UserControl x:Class="SON.Desktop.Views.SystemHealthView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
              Background="Transparent">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="24,18">
-        <StackPanel MaxWidth="1220">
-            <!-- Header & Action Toolbar -->
-            <Border Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="System Health &amp; Diagnostics" Style="{DynamicResource PageTitleTextStyle}" />
-                        <TextBlock Text="{Binding StatusBanner}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" TextWrapping="Wrap" />
-                    </StackPanel>
-                    <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
-                        <Button Content="Refresh" Command="{Binding RefreshHealthCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,6" />
-                        <Button Content="Reconnect Backend" Command="{Binding ReconnectBackendCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,6" />
-                        <Button Content="Open Logs" Command="{Binding OpenLogFolderCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,6" />
-                        <Button Content="Export Support Bundle..." Command="{Binding PreviewSupportBundleCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,0,6" />
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,22">
+        <StackPanel MaxWidth="1160">
+            <controls:WorkspaceHeader Title="System Health"
+                                      Subtitle="{Binding StatusBanner}"
+                                      StatusText="{Binding OverallStatus}">
+                <controls:WorkspaceHeader.ActionContent>
+                    <WrapPanel VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <Button Content="Refresh" Command="{Binding RefreshHealthCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
+                        <Button Content="Reconnect" Command="{Binding ReconnectBackendCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
+                        <Button Content="Open Logs" Command="{Binding OpenLogFolderCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
+                        <Button Content="Export Bundle..." Command="{Binding PreviewSupportBundleCommand}" Style="{DynamicResource PrimaryButton}" />
                     </WrapPanel>
-                </Grid>
-            </Border>
+                </controls:WorkspaceHeader.ActionContent>
+            </controls:WorkspaceHeader>
 
-            <!-- Support Bundle Inspection Panel (User Confirmation Gate) -->
+            <!-- Support Bundle Confirmation Gate -->
             <Border Visibility="{Binding IsBundlePreviewOpen, Converter={StaticResource BoolToVisibility}}"
-                    Style="{DynamicResource ElevatedCard}" BorderBrush="{DynamicResource SuccessBrush}" Padding="16" Margin="0,0,0,14">
+                    Style="{DynamicResource ElevatedCard}" BorderBrush="{DynamicResource SuccessBrush}" Padding="18" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="Diagnostic Support Bundle Inspection (Local Only — Redacted)" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource SuccessBrush}" />
+                    <TextBlock Text="Diagnostic Support Bundle Inspection (Redacted Local Export)" Style="{DynamicResource SectionTitleTextStyle}" Foreground="{DynamicResource SuccessBrush}" />
                     <TextBlock Text="{Binding BundlePreviewSummary}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,6,0,8" TextWrapping="Wrap" />
-                    <ItemsControl ItemsSource="{Binding BundlePreviewFiles}" Margin="0,0,0,8">
+                    <ItemsControl ItemsSource="{Binding BundlePreviewFiles}" Margin="0,0,0,10">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
                                 <TextBlock Style="{DynamicResource MetadataTextStyle}" Text="{Binding File, StringFormat='• {0}'}" />
@@ -38,77 +32,46 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                     <WrapPanel>
-                        <CheckBox IsChecked="{Binding ConfirmBundleExport}" Content="I inspected included &amp; excluded categories and approve saving locally" VerticalAlignment="Center" Margin="0,0,14,6" />
-                        <Button Content="Save Bundle ZIP..." Command="{Binding ExportSupportBundleCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
-                        <Button Content="Close" Command="{Binding CloseBundlePreviewCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,0,6" />
+                        <CheckBox Style="{DynamicResource SonToggleSwitchStyle}" IsChecked="{Binding ConfirmBundleExport}" Content="I reviewed the included &amp; excluded files" VerticalAlignment="Center" Margin="0,0,14,6" />
+                        <Button Content="Save ZIP..." Command="{Binding ExportSupportBundleCommand}" Style="{DynamicResource PrimaryButton}" Margin="0,0,8,6" />
+                        <Button Content="Cancel" Command="{Binding CloseBundlePreviewCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,0,6" />
                     </WrapPanel>
                 </StackPanel>
             </Border>
 
-            <!-- Overall Status + Live Resource Metrics -->
-            <UniformGrid Columns="4" Margin="0,0,0,14">
-                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,10,6">
-                    <StackPanel>
-                        <TextBlock Text="OVERALL &amp; MODE" Style="{DynamicResource SectionCaptionStyle}" />
-                        <TextBlock Text="{Binding OverallStatus}" FontSize="16" FontWeight="Bold" Margin="0,6,0,2" />
-                        <TextBlock Text="{Binding RuntimeModeText}" Style="{DynamicResource MetadataTextStyle}" />
-                        <TextBlock Text="{Binding ResourcePressureText, StringFormat='Pressure: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,10,6">
-                    <StackPanel>
-                        <TextBlock Text="BACKEND / DESKTOP / IPC" Style="{DynamicResource SectionCaptionStyle}" />
-                        <TextBlock Text="{Binding BackendStatus}" FontSize="12.5" FontWeight="SemiBold" Margin="0,6,0,2" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding DesktopStatus}" Style="{DynamicResource MetadataTextStyle}" />
-                        <TextBlock Text="{Binding IpcStatus}" Style="{DynamicResource MetadataTextStyle}" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,10,6">
-                    <StackPanel>
-                        <TextBlock Text="STORAGE &amp; MODELS" Style="{DynamicResource SectionCaptionStyle}" />
-                        <TextBlock Text="{Binding StorageStatusText}" FontSize="12.5" FontWeight="SemiBold" Margin="0,6,0,2" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding ModelStatusText}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                </Border>
-                <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,0,6">
-                    <StackPanel>
-                        <TextBlock Text="CPU / RAM / GPU VRAM" Style="{DynamicResource SectionCaptionStyle}" />
-                        <TextBlock Text="{Binding CpuUsageText, StringFormat='CPU: {0}'}" FontSize="12.5" FontWeight="SemiBold" Margin="0,6,0,2" />
-                        <TextBlock Text="{Binding SystemMemoryText, StringFormat='RAM: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
-                        <TextBlock Text="{Binding ProcessMemoryText, StringFormat='Backend: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
-                        <TextBlock Text="{Binding GpuVramText, StringFormat='VRAM: {0}'}" Style="{DynamicResource MetadataTextStyle}" />
-                    </StackPanel>
-                </Border>
+            <!-- Compact Live Hardware & Runtime Metric Cards -->
+            <UniformGrid Columns="4" Margin="0,0,0,16">
+                <controls:MetricCard Caption="RUNTIME MODE" Value="{Binding OverallStatus}" Subtitle="{Binding RuntimeModeText}" Margin="0,0,10,0" />
+                <controls:MetricCard Caption="BACKEND / IPC" Value="{Binding BackendStatus}" Subtitle="{Binding IpcStatus}" Margin="0,0,10,0" />
+                <controls:MetricCard Caption="ACTIVE MODEL" Value="{Binding ModelStatusText}" Subtitle="{Binding StorageStatusText}" Margin="0,0,10,0" />
+                <controls:MetricCard Caption="CPU / RAM / GPU" Value="{Binding CpuUsageText}" Subtitle="{Binding SystemMemoryText}" />
             </UniformGrid>
 
-            <!-- Live Runtime Counts + Safe Recovery Controls -->
-            <Border Style="{DynamicResource SectionCard}" Padding="14" Margin="0,0,0,14">
+            <Border Style="{DynamicResource SectionCard}" Padding="16" Margin="0,0,0,16">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <WrapPanel VerticalAlignment="Center">
-                        <TextBlock Text="{Binding ActiveModelsText, StringFormat='Models: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,14,0" />
-                        <TextBlock Text="{Binding ActiveWorkflowsText, StringFormat='Workflows: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,14,0" />
-                        <TextBlock Text="{Binding ActiveBrowsersText, StringFormat='Browsers: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,14,0" />
-                        <TextBlock Text="{Binding SupervisedTasksText, StringFormat='Tasks: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,14,0" />
-                        <TextBlock Text="{Binding IpcConnectionsText, StringFormat='IPC Clients: {0}'}" Style="{DynamicResource SecondaryTextStyle}" />
+                        <TextBlock Text="{Binding GpuVramText, StringFormat='VRAM: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,16,0" />
+                        <TextBlock Text="{Binding ProcessMemoryText, StringFormat='Backend RAM: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,16,0" />
+                        <TextBlock Text="{Binding ActiveModelsText, StringFormat='Models: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,16,0" />
+                        <TextBlock Text="{Binding ActiveWorkflowsText, StringFormat='Workflows: {0}'}" Style="{DynamicResource SecondaryTextStyle}" Margin="0,0,16,0" />
+                        <TextBlock Text="{Binding SupervisedTasksText, StringFormat='Workers: {0}'}" Style="{DynamicResource SecondaryTextStyle}" />
                     </WrapPanel>
                     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                        <ComboBox ItemsSource="{Binding RecoveryTargets}" SelectedItem="{Binding SelectedRecoveryTarget}" Width="165" Margin="0,0,8,0" />
+                        <ComboBox ItemsSource="{Binding RecoveryTargets}" SelectedItem="{Binding SelectedRecoveryTarget}" Width="160" Margin="0,0,8,0" />
                         <CheckBox IsChecked="{Binding ConfirmSensitiveRecovery}" Content="Confirm" VerticalAlignment="Center" Margin="0,0,8,0" />
-                        <Button Content="Recover Subsystem" Command="{Binding RestartSafeSubsystemCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
-                        <Button Content="Pause Auto" Command="{Binding PauseAutomationCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
-                        <Button Content="Resume Auto" Command="{Binding ResumeAutomationCommand}" Style="{DynamicResource SecondaryButton}" />
+                        <Button Content="Recover" Command="{Binding RestartSafeSubsystemCommand}" Style="{DynamicResource SecondaryButton}" />
                     </WrapPanel>
                 </Grid>
             </Border>
 
-            <!-- Subsystem Health Matrix (All Monitored Components) -->
-            <Border Style="{DynamicResource SectionCard}" Padding="16" Margin="0,0,0,14">
+            <!-- Subsystem Status -->
+            <Border Style="{DynamicResource SectionCard}" Padding="18" Margin="0,0,0,16">
                 <StackPanel>
-                    <TextBlock Text="SUBSYSTEM READINESS &amp; RECOVERY MATRIX" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                    <TextBlock Text="SUBSYSTEM READINESS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
                     <ItemsControl ItemsSource="{Binding Components}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
@@ -116,18 +79,16 @@
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="180" />
-                                            <ColumnDefinition Width="95" />
-                                            <ColumnDefinition Width="125" />
-                                            <ColumnDefinition Width="160" />
+                                            <ColumnDefinition Width="100" />
+                                            <ColumnDefinition Width="130" />
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="75" />
+                                            <ColumnDefinition Width="70" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="12" />
+                                        <TextBlock Grid.Column="0" Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="12.5" />
                                         <TextBlock Grid.Column="1" Text="{Binding State}" Foreground="{Binding State, Converter={StaticResource AuditEventColor}}" FontWeight="SemiBold" FontSize="12" />
                                         <TextBlock Grid.Column="2" Text="{Binding LivenessReadinessText}" Style="{DynamicResource MetadataTextStyle}" />
-                                        <TextBlock Grid.Column="3" Text="{Binding CapabilitiesDisplay}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" />
-                                        <TextBlock Grid.Column="4" Text="{Binding Details}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" ToolTip="{Binding LatestFailureDisplay}" />
-                                        <TextBlock Grid.Column="5" Text="{Binding RestartCount, StringFormat='Rst: {0}'}" Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Right" />
+                                        <TextBlock Grid.Column="3" Text="{Binding Details}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" ToolTip="{Binding LatestFailureDisplay}" />
+                                        <TextBlock Grid.Column="4" Text="{Binding RestartCount, StringFormat='Rst: {0}'}" Style="{DynamicResource MetadataTextStyle}" HorizontalAlignment="Right" />
                                     </Grid>
                                 </Border>
                             </DataTemplate>
@@ -136,81 +97,72 @@
                 </StackPanel>
             </Border>
 
-            <!-- Circuit Breakers & Diagnostics Feed -->
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="320" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
-                    <StackPanel>
-                        <TextBlock Text="CIRCUIT BREAKERS &amp; WORKERS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                        <ItemsControl ItemsSource="{Binding CircuitBreakers}" Margin="0,0,0,12">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Style="{DynamicResource RecessedSurface}" Padding="8,6" Margin="0,0,0,6">
-                                        <StackPanel>
-                                            <TextBlock FontSize="12" FontWeight="SemiBold" Text="{Binding Component}" />
-                                            <TextBlock FontSize="11" Foreground="{DynamicResource AccentTextBrush}" Text="{Binding State, StringFormat='State: {0}'}" />
-                                            <TextBlock Style="{DynamicResource MetadataTextStyle}" Text="{Binding LastError}" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                        <TextBlock Text="SUPERVISED BACKGROUND TASKS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,4,0,6" />
-                        <ItemsControl ItemsSource="{Binding SupervisedTasks}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Style="{DynamicResource MetadataTextStyle}" Margin="0,2">
-                                        <Run Text="{Binding TaskId}" /><Run Text=" — " /><Run Text="{Binding State}" />
-                                    </TextBlock>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </StackPanel>
-                </Border>
-
-                <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="16">
-                    <StackPanel>
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel>
-                                <TextBlock Text="DIAGNOSTICS &amp; RECOVERY FEED" Style="{DynamicResource SectionCaptionStyle}" />
-                                <TextBlock Text="{Binding DiagnosticSummaryText}" Style="{DynamicResource MetadataTextStyle}" Margin="0,2,0,0" />
-                            </StackPanel>
-                            <WrapPanel Grid.Column="1">
-                                <ComboBox ItemsSource="{Binding DiagnosticCategories}" SelectedItem="{Binding SelectedDiagnosticCategory}" Width="130" Margin="0,0,6,0" />
-                                <Button Content="Clear Filter" Command="{Binding ClearDiagnosticFiltersCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
-                                <Button Content="Clear Buffer" Command="{Binding ClearDiagnosticBufferCommand}" Style="{DynamicResource SecondaryButton}" />
-                            </WrapPanel>
-                        </Grid>
-                        <ListBox ItemsSource="{Binding DiagnosticRecords}" MaxHeight="360" Background="Transparent" BorderThickness="0"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                 VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="4,5">
-                                        <TextBlock Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap">
-                                            <Run Text="{Binding TimeText}" Foreground="{DynamicResource TextMutedBrush}" />
-                                            <Run Text=" [" />
-                                            <Run Text="{Binding Category}" Foreground="{DynamicResource AccentTextBrush}" />
-                                            <Run Text="] " />
-                                            <Run Text="{Binding Component}" FontWeight="SemiBold" />
-                                            <Run Text=" — " />
-                                            <Run Text="{Binding Message}" />
+            <!-- Progressive Disclosure: Circuit Breakers & Raw Diagnostic Stream -->
+            <Expander Header="Circuit breakers, background workers &amp; diagnostic log" IsExpanded="False">
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="320" />
+                        <ColumnDefinition Width="14" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="14">
+                        <StackPanel>
+                            <TextBlock Text="CIRCUIT BREAKERS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,8" />
+                            <ItemsControl ItemsSource="{Binding CircuitBreakers}" Margin="0,0,0,10">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{DynamicResource RecessedSurface}" Padding="8,6" Margin="0,0,0,6">
+                                            <StackPanel>
+                                                <TextBlock FontSize="12" FontWeight="SemiBold" Text="{Binding Component}" />
+                                                <TextBlock FontSize="11" Foreground="{DynamicResource AccentTextBrush}" Text="{Binding State, StringFormat='State: {0}'}" />
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="SUPERVISED TASKS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,6" />
+                            <ItemsControl ItemsSource="{Binding SupervisedTasks}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Style="{DynamicResource MetadataTextStyle}" Margin="0,2">
+                                            <Run Text="{Binding TaskId}" /><Run Text=" — " /><Run Text="{Binding State}" />
                                         </TextBlock>
-                                    </Border>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                    </StackPanel>
-                </Border>
-            </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="14">
+                        <StackPanel>
+                            <WrapPanel Margin="0,0,0,8">
+                                <ComboBox ItemsSource="{Binding DiagnosticCategories}" SelectedItem="{Binding SelectedDiagnosticCategory}" Width="140" Margin="0,0,6,0" />
+                                <Button Content="Clear Filter" Command="{Binding ClearDiagnosticFiltersCommand}" Style="{DynamicResource SecondaryButton}" Margin="0,0,6,0" />
+                                <Button Content="Clear Log" Command="{Binding ClearDiagnosticBufferCommand}" Style="{DynamicResource SecondaryButton}" />
+                            </WrapPanel>
+                            <ListBox ItemsSource="{Binding DiagnosticRecords}" MaxHeight="260" Background="Transparent" BorderThickness="0"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="4,5">
+                                            <TextBlock Style="{DynamicResource CodeTextStyle}" FontSize="11" TextWrapping="Wrap">
+                                                <Run Text="{Binding TimeText}" Foreground="{DynamicResource TextMutedBrush}" />
+                                                <Run Text=" [" />
+                                                <Run Text="{Binding Category}" Foreground="{DynamicResource AccentTextBrush}" />
+                                                <Run Text="] " />
+                                                <Run Text="{Binding Component}" FontWeight="SemiBold" />
+                                                <Run Text=" — " />
+                                                <Run Text="{Binding Message}" />
+                                            </TextBlock>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Expander>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

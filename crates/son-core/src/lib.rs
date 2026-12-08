@@ -25,9 +25,9 @@ pub mod skills;
 pub mod v5_platform;
 
 pub use contracts::{
-    ActionResult, ContractError, HandshakePayload, HandshakeResult, InterfaceRequest,
-    InterfaceResponse, InterfaceType, IpcMessageEnvelope, IpcResponseEnvelope, OrchestrationStatus,
-    VALID_INTERFACE_IDENTIFIERS,
+    ActionResult, ChatStreamWireEvent, ContractError, HandshakePayload, HandshakeResult,
+    InterfaceRequest, InterfaceResponse, InterfaceType, IpcMessageEnvelope, IpcResponseEnvelope,
+    OrchestrationStatus, VALID_INTERFACE_IDENTIFIERS,
 };
 pub use host_agent::HostAgent;
 pub use intent_router::{IntentClassification, IntentRouter, IntentType};

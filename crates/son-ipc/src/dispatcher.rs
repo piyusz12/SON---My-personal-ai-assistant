@@ -234,46 +234,11 @@ impl ProtocolDispatcher {
             }
 
             "chat_send" => {
-                let prompt = str_field(payload, "prompt")
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
+                let prompt = str_field(payload, "prompt").unwrap_or_default().trim();
                 if prompt.is_empty() {
                     return Ok(json!({ "status": "ERROR", "message": "Empty prompt provided." }));
                 }
-                let user_id = str_field(payload, "user_id").unwrap_or("usr_primary");
-                let canon_user = orch
-                    .identity
-                    .resolve_user_id(user_id)
-                    .unwrap_or_else(|| "usr_primary".to_string());
-                let session_id = str_field(payload, "session_id").map(ToOwned::to_owned);
-                let conversation_id = str_field(payload, "conversation_id")
-                    .unwrap_or("conv_desktop")
-                    .to_string();
-
-                let mut req = InterfaceRequest::new(canon_user, "desktop", prompt)
-                    .map_err(|e| e.to_string())?;
-                req.request_id = request_id.to_string();
-                req.session_id = session_id;
-                req.conversation_id = Some(conversation_id);
-                if let Some(app_id) = str_field(payload, "approval_id") {
-                    req.metadata
-                        .insert("approval_id".to_string(), json!(app_id));
-                }
-                for key in [
-                    "agent_mode",
-                    "operating_mode",
-                    "provider_id",
-                    "model",
-                    "cloud_confirmed",
-                    "has_file_attachments",
-                    "has_image_attachments",
-                ] {
-                    if let Some(val) = payload.get(key) {
-                        req.metadata.insert(key.to_string(), val.clone());
-                    }
-                }
-
+                let req = build_chat_interface_request(orch, payload, request_id)?;
                 let start = Instant::now();
                 let resp = self.host_agent.handle_request(req).await;
                 let duration_ms = (start.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
@@ -287,6 +252,72 @@ impl ProtocolDispatcher {
                     "error": resp.error,
                     "duration_ms": duration_ms,
                     "session_id": payload.get("session_id"),
+                }))
+            }
+
+            "chat_stream_start" => {
+                let prompt = str_field(payload, "prompt").unwrap_or_default().trim();
+                if prompt.is_empty() {
+                    return Ok(json!({ "status": "ERROR", "message": "Empty prompt provided." }));
+                }
+                let req = build_chat_interface_request(orch, payload, request_id)?;
+                match self.host_agent.start_streaming_request(req) {
+                    Ok(stream_id) => Ok(json!({
+                        "status": "STREAMING",
+                        "stream_id": stream_id,
+                        "request_id": request_id,
+                    })),
+                    Err(resp) => Ok(json!({
+                        "status": resp.status,
+                        "response": resp.response_text,
+                        "error": resp.error,
+                    })),
+                }
+            }
+
+            "chat_stream_next" => {
+                let stream_id = str_field(payload, "stream_id")
+                    .ok_or_else(|| "stream_id is required.".to_string())?;
+                let timeout_ms = payload
+                    .get("timeout_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(250);
+                let (done, events, final_resp) =
+                    orch.poll_stream_events(stream_id, timeout_ms).await?;
+                let final_json = final_resp.map(|resp| {
+                    let duration_ms = resp
+                        .execution_metadata
+                        .get("duration_ms")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    json!({
+                        "status": resp.status,
+                        "response": resp.response_text,
+                        "tool_results": resp.tool_results,
+                        "pending_approval": resp.pending_approval,
+                        "execution_metadata": resp.execution_metadata,
+                        "error": resp.error,
+                        "duration_ms": duration_ms,
+                    })
+                });
+                Ok(json!({
+                    "status": if done { "COMPLETED" } else { "STREAMING" },
+                    "done": done,
+                    "stream_id": stream_id,
+                    "events": events,
+                    "final_response": final_json,
+                }))
+            }
+
+            "chat_stream_cancel" => {
+                let target_id = str_field(payload, "stream_id")
+                    .or_else(|| str_field(payload, "request_id"))
+                    .ok_or_else(|| "stream_id or request_id is required.".to_string())?;
+                let cancelled = orch.cancel_request(target_id);
+                Ok(json!({
+                    "status": "SUCCESS",
+                    "cancelled": cancelled,
+                    "stream_id": target_id,
                 }))
             }
 
@@ -1145,6 +1176,50 @@ async fn run_safe_desktop_command(
 
 fn str_field<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
     val.get(key).and_then(|v| v.as_str())
+}
+
+fn build_chat_interface_request(
+    orch: &son_core::SonOrchestrator,
+    payload: &Value,
+    request_id: &str,
+) -> Result<InterfaceRequest, String> {
+    let prompt = str_field(payload, "prompt")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let user_id = str_field(payload, "user_id").unwrap_or("usr_primary");
+    let canon_user = orch
+        .identity
+        .resolve_user_id(user_id)
+        .unwrap_or_else(|| "usr_primary".to_string());
+    let session_id = str_field(payload, "session_id").map(ToOwned::to_owned);
+    let conversation_id = str_field(payload, "conversation_id")
+        .unwrap_or("conv_desktop")
+        .to_string();
+
+    let mut req =
+        InterfaceRequest::new(canon_user, "desktop", prompt).map_err(|e| e.to_string())?;
+    req.request_id = request_id.to_string();
+    req.session_id = session_id;
+    req.conversation_id = Some(conversation_id);
+    if let Some(app_id) = str_field(payload, "approval_id") {
+        req.metadata
+            .insert("approval_id".to_string(), json!(app_id));
+    }
+    for key in [
+        "agent_mode",
+        "operating_mode",
+        "provider_id",
+        "model",
+        "cloud_confirmed",
+        "has_file_attachments",
+        "has_image_attachments",
+    ] {
+        if let Some(val) = payload.get(key) {
+            req.metadata.insert(key.to_string(), val.clone());
+        }
+    }
+    Ok(req)
 }
 
 fn epoch_secs() -> f64 {

@@ -109,6 +109,12 @@ namespace SON.Desktop
 
             var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
             var mainVm = _serviceProvider.GetRequiredService<MainWindowViewModel>();
+            var identityVm = _serviceProvider.GetRequiredService<AssistantIdentityViewModel>();
+            var chatVm = _serviceProvider.GetRequiredService<ChatViewModel>();
+            identityVm.ActiveProfileChanged += (_, rec) =>
+            {
+                chatVm.SwitchProfileScope(rec.ProfileId, rec.Identity?.Name);
+            };
             var tray = _serviceProvider.GetRequiredService<TrayService>();
             var ipc = _serviceProvider.GetRequiredService<IIpcClient>();
             tray.InitializeTray();
@@ -140,7 +146,111 @@ namespace SON.Desktop
 
             // Start backend initialization and IPC connection asynchronously once the UI is ready.
             SafeLogLifecycle("MainWindow shown successfully");
-            _ = mainVm.InitializeAsync();
+            string? visualQaDir = Array.Find(e.Args, a => a.StartsWith("--visual-qa-dir=", StringComparison.OrdinalIgnoreCase))
+                ?.Split('=', 2)[1];
+            if (!string.IsNullOrWhiteSpace(visualQaDir))
+            {
+                _ = RunVisualQaCaptureAsync(mainWindow, mainVm, _serviceProvider.GetRequiredService<IThemeService>(), visualQaDir);
+            }
+            else
+            {
+                _ = mainVm.InitializeAsync();
+            }
+        }
+
+        private async System.Threading.Tasks.Task RunVisualQaCaptureAsync(
+            MainWindow mainWindow,
+            MainWindowViewModel mainVm,
+            IThemeService themeSvc,
+            string outDir)
+        {
+            string originalTheme = themeSvc.ThemePreference;
+            bool originalCollapsed = mainVm.IsSidebarCollapsed;
+            try
+            {
+                Directory.CreateDirectory(outDir);
+                await System.Threading.Tasks.Task.WhenAny(
+                    mainVm.InitializeAsync(),
+                    System.Threading.Tasks.Task.Delay(6000));
+                await System.Threading.Tasks.Task.Delay(500);
+
+                NavigationPage[] pages =
+                {
+                    NavigationPage.Home,
+                    NavigationPage.Chat,
+                    NavigationPage.Voice,
+                    NavigationPage.Memory,
+                    NavigationPage.Workflows,
+                    NavigationPage.Automation,
+                    NavigationPage.BrowserSessions,
+                    NavigationPage.ComputerUse,
+                    NavigationPage.Providers,
+                    NavigationPage.Connectors,
+                    NavigationPage.Settings,
+                    NavigationPage.SystemHealth,
+                    NavigationPage.AssistantIdentity
+                };
+
+                // Pass 1 & 2: Expanded 236px sidebar across Dark & Light
+                mainVm.IsSidebarCollapsed = false;
+                await System.Threading.Tasks.Task.Delay(250);
+                await CaptureThemePassAsync(mainWindow, mainVm, themeSvc, "Obsidian Dark", "dark", 1366, 840, pages, outDir);
+                await CaptureThemePassAsync(mainWindow, mainVm, themeSvc, "Porcelain Light", "light", 1366, 840, pages, outDir);
+
+                // Pass 3: Compact 1280x720 with collapsed 64px rail
+                mainVm.IsSidebarCollapsed = true;
+                await System.Threading.Tasks.Task.Delay(250);
+                await CaptureThemePassAsync(mainWindow, mainVm, themeSvc, "Obsidian Dark", "compact1280", 1280, 720,
+                    new[] { NavigationPage.Home, NavigationPage.Chat, NavigationPage.Settings }, outDir);
+            }
+            catch (Exception ex)
+            {
+                SafeWriteCrash("visual_qa_error.log", ex.ToString());
+            }
+            finally
+            {
+                themeSvc.SetSidebarCollapsed(originalCollapsed);
+                themeSvc.SetTheme(originalTheme);
+                _serviceProvider?.GetService<IBackendProcessManager>()?.Dispose();
+                _serviceProvider?.GetService<TrayService>()?.Dispose();
+                Environment.Exit(0);
+            }
+        }
+
+        private static async System.Threading.Tasks.Task CaptureThemePassAsync(
+            MainWindow mainWindow,
+            MainWindowViewModel mainVm,
+            IThemeService themeSvc,
+            string themeName,
+            string tag,
+            double width,
+            double height,
+            NavigationPage[] pages,
+            string outDir)
+        {
+            themeSvc.SetTheme(themeName);
+            mainWindow.Width = width;
+            mainWindow.Height = height;
+            mainWindow.UpdateLayout();
+
+            foreach (var page in pages)
+            {
+                mainVm.Navigate(page);
+                await System.Threading.Tasks.Task.Delay(320);
+                mainWindow.UpdateLayout();
+
+                var dpi = VisualTreeHelper.GetDpi(mainWindow);
+                int pw = Math.Max(1, (int)Math.Round(mainWindow.ActualWidth * dpi.DpiScaleX));
+                int ph = Math.Max(1, (int)Math.Round(mainWindow.ActualHeight * dpi.DpiScaleY));
+                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(pw, ph, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+                rtb.Render(mainWindow);
+
+                var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+                string path = Path.Combine(outDir, $"{tag}_{page}.png");
+                using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+                encoder.Save(fs);
+            }
         }
 
         /// <summary>
@@ -166,7 +276,8 @@ namespace SON.Desktop
             services.AddSingleton<MemoryViewModel>();
             services.AddSingleton<OnboardingViewModel>();
             services.AddSingleton<AssistantIdentityViewModel>();
-            services.AddSingleton<ProvidersViewModel>();
+            services.AddSingleton<ProvidersViewModel>(sp =>
+                new ProvidersViewModel(sp.GetRequiredService<IIpcClient>(), sp.GetRequiredService<INavigationService>()));
             services.AddSingleton<ConnectorsViewModel>();
             services.AddSingleton<PrivacyPermissionsViewModel>();
             services.AddSingleton<SkillsViewModel>();

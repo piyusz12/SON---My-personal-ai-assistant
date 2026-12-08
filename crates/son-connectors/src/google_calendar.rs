@@ -1,6 +1,6 @@
 //! Real Google Calendar v3 REST API connector (`calendarList`, `events` list & create).
 
-use crate::oauth::ConnectorError;
+use crate::oauth::{get_json_with_retry, ConnectorError};
 use reqwest::Client;
 use serde_json::{json, Value};
 use son_telemetry::scrub_sensitive_text;
@@ -81,16 +81,32 @@ impl GoogleCalendarClient {
         calendar_id: &str,
         max_results: u32,
     ) -> Result<Value, ConnectorError> {
+        self.list_events_paged(token, calendar_id, max_results, None)
+            .await
+    }
+
+    pub async fn list_events_paged(
+        &self,
+        token: &str,
+        calendar_id: &str,
+        max_results: u32,
+        page_token: Option<&str>,
+    ) -> Result<Value, ConnectorError> {
         let cal = if calendar_id.trim().is_empty() {
             "primary"
         } else {
             calendar_id.trim()
         };
         let limit = max_results.clamp(1, 50);
-        let url = format!(
+        let mut url = format!(
             "{}/calendars/{cal}/events?maxResults={limit}&singleEvents=true&orderBy=startTime",
             self.base_url
         );
+        if let Some(pt) = page_token.map(str::trim).filter(|s| !s.is_empty()) {
+            let enc: String = url::form_urlencoded::byte_serialize(pt.as_bytes()).collect();
+            url.push_str("&pageToken=");
+            url.push_str(&enc);
+        }
         let val = self.get_json(&url, token).await?;
         let events: Vec<Value> = val
             .get("items")
@@ -109,7 +125,10 @@ impl GoogleCalendarClient {
                     .collect()
             })
             .unwrap_or_default();
-        Ok(json!({ "events": events }))
+        Ok(json!({
+            "events": events,
+            "next_page_token": val.get("nextPageToken").cloned().unwrap_or(Value::Null),
+        }))
     }
 
     pub async fn create_event(
@@ -163,29 +182,6 @@ impl GoogleCalendarClient {
     }
 
     async fn get_json(&self, url: &str, token: &str) -> Result<Value, ConnectorError> {
-        let resp = self
-            .http
-            .get(url)
-            .bearer_auth(token)
-            .send()
-            .await
-            .map_err(|e| ConnectorError::Network {
-                connector: self.connector_id.clone(),
-                message: scrub_sensitive_text(&e.to_string()),
-            })?;
-        let status = resp.status().as_u16();
-        let text = resp.text().await.unwrap_or_default();
-        if status >= 400 {
-            return Err(ConnectorError::ApiError {
-                connector: self.connector_id.clone(),
-                status,
-                message: scrub_sensitive_text(&text),
-            });
-        }
-        serde_json::from_str(&text).map_err(|e| ConnectorError::ApiError {
-            connector: self.connector_id.clone(),
-            status,
-            message: format!("Invalid Google Calendar JSON response: {e}"),
-        })
+        get_json_with_retry(&self.http, &self.connector_id, url, token, &[]).await
     }
 }

@@ -3,79 +3,90 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:controls="clr-namespace:SON.Desktop.Controls"
              xmlns:models="clr-namespace:SON.Desktop.Models"
-             mc:Ignorable="d" d:DesignHeight="720" d:DesignWidth="980">
-    <Grid Margin="24,18,24,20">
+             mc:Ignorable="d" d:DesignHeight="760" d:DesignWidth="1000">
+    <Grid Margin="28,22,28,24">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Style="{DynamicResource SectionCard}" Padding="20,16" Margin="0,0,0,14">
-            <Grid>
-                <StackPanel>
-                    <TextBlock Text="Skills &amp; Extensibility" Style="{DynamicResource PageTitleTextStyle}" />
-                    <TextBlock Text="Enable, inspect, or install declarative SKILL.md modules scoped to your profile. All actions remain subject to SecurityPolicyEngine approvals."
-                               Style="{DynamicResource SecondaryTextStyle}" Margin="0,4,0,0" />
-                </StackPanel>
-                <Button Command="{Binding RefreshSkillsCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" HorizontalAlignment="Right" VerticalAlignment="Center" />
-            </Grid>
-        </Border>
+        <controls:WorkspaceHeader Grid.Row="0"
+                                  Title="Installed Skills"
+                                  Subtitle="Enable or inspect assistant skills for your active profile. Privileged tools stay governed by SecurityPolicyEngine.">
+            <controls:WorkspaceHeader.ActionContent>
+                <Button Command="{Binding RefreshSkillsCommand}" Style="{DynamicResource SecondaryButton}" Content="Refresh" />
+            </controls:WorkspaceHeader.ActionContent>
+        </controls:WorkspaceHeader>
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.2*" />
+                <ColumnDefinition Width="1.25*" />
                 <ColumnDefinition Width="16" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
             <Border Grid.Column="0" Style="{DynamicResource SectionCard}" Padding="16">
-                <ListBox ItemsSource="{Binding Skills}" Background="Transparent" BorderThickness="0">
-                    <ListBox.ItemTemplate>
-                        <DataTemplate DataType="{x:Type models:SkillRecordDto}">
-                            <Border Style="{DynamicResource RecessedSurface}" Padding="12,10" Margin="0,0,0,8">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
-                                        <TextBlock Text="{Binding Description}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,2,0,4" />
-                                        <TextBlock Text="{Binding ScopeBadge}" Style="{DynamicResource MetadataTextStyle}" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button Content="{Binding ToggleLabel}"
-                                                Command="{Binding DataContext.ToggleSkillCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" Margin="6,0,0,0" />
-                                        <Button Content="Delete"
-                                                Command="{Binding DataContext.DeleteSkillCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                CommandParameter="{Binding}" Style="{DynamicResource DangerButton}" Margin="6,0,0,0"
-                                                Visibility="{Binding IsProfileOwned, Converter={StaticResource BoolToVisibility}}" />
-                                    </StackPanel>
-                                </Grid>
-                            </Border>
-                        </DataTemplate>
-                    </ListBox.ItemTemplate>
-                </ListBox>
+                <Grid>
+                    <controls:EmptyState Title="No skills loaded"
+                                         Message="Declarative skills installed for this profile appear here."
+                                         IconData="{StaticResource GeometryTasks}"
+                                         VerticalAlignment="Center"
+                                         Visibility="{Binding Skills.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0}" />
+                    <ListBox ItemsSource="{Binding Skills}" Background="Transparent" BorderThickness="0"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate DataType="{x:Type models:SkillRecordDto}">
+                                <Border Style="{DynamicResource RecessedSurface}" Padding="14,12" Margin="0,0,0,8">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Description}" Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,3,0,6" />
+                                            <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="5" Padding="7,2" HorizontalAlignment="Left">
+                                                <TextBlock Text="{Binding ScopeBadge}" FontSize="10.5" Foreground="{DynamicResource AccentTextBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                            <Button Content="{Binding ToggleLabel}"
+                                                    Command="{Binding DataContext.ToggleSkillCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource SecondaryButton}" />
+                                            <Button Content="Remove"
+                                                    Command="{Binding DataContext.DeleteSkillCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}" Style="{DynamicResource DangerButton}" Margin="6,0,0,0"
+                                                    Visibility="{Binding IsProfileOwned, Converter={StaticResource BoolToVisibility}}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
             </Border>
 
             <Border Grid.Column="2" Style="{DynamicResource SectionCard}" Padding="18">
-                <StackPanel>
-                    <TextBlock Text="INSTALL DECLARATIVE SKILL" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
-                    <TextBlock Text="Skill ID (slug)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                    <TextBox Text="{Binding NewSkillId, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-                    <TextBlock Text="Display Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                    <TextBox Text="{Binding NewSkillName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-                    <TextBlock Text="Description" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                    <TextBox Text="{Binding NewSkillDescription, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-                    <TextBlock Text="Trigger Keywords (comma-separated)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                    <TextBox Text="{Binding NewSkillTriggersCsv, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
-                    <TextBlock Text="Skill Instructions (SKILL.md body)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
-                    <TextBox Text="{Binding NewSkillInstructions, UpdateSourceTrigger=PropertyChanged}" Height="96" TextWrapping="Wrap" AcceptsReturn="True" Margin="0,0,0,12" />
-                    <Button Content="+ Install Profile Skill" Command="{Binding InstallSkillCommand}" Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" />
-                </StackPanel>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <TextBlock Text="ADD DECLARATIVE SKILL" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="Skill ID (slug)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding NewSkillId, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <TextBlock Text="Name" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding NewSkillName, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <TextBlock Text="Description" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding NewSkillDescription, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <TextBlock Text="Trigger Keywords (comma-separated)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding NewSkillTriggersCsv, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,8" />
+                        <TextBlock Text="Instructions (SKILL.md body)" Style="{DynamicResource FormLabelStyle}" Margin="0,0,0,3" />
+                        <TextBox Text="{Binding NewSkillInstructions, UpdateSourceTrigger=PropertyChanged}" Height="100" TextWrapping="Wrap" AcceptsReturn="True" Margin="0,0,0,12" />
+                        <Button Content="Add Skill to Profile" Command="{Binding InstallSkillCommand}" Style="{DynamicResource PrimaryButton}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
 

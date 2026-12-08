@@ -3691,6 +3691,7 @@ version = "3.0.0"
 dependencies = [
  "axum",
  "chrono",
+ "futures-util",
  "parking_lot",
  "reqwest",
  "serde",

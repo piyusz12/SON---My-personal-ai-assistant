@@ -357,15 +357,31 @@ namespace SON.Desktop.Models
         [JsonPropertyName("granted_scopes")]
         public List<string> GrantedScopes { get; set; } = new();
 
-        public string StatusBadge => Connected
-            ? (ReadOnly ? $"Connected ({AccountLabel ?? "Active"}) · Read-Only" : $"Connected ({AccountLabel ?? "Active"}) · Read/Write")
-            : "Disconnected";
+        [JsonPropertyName("expires_at_utc")]
+        public string? ExpiresAtUtc { get; set; }
+
+        [JsonPropertyName("has_refresh_token")]
+        public bool HasRefreshToken { get; set; }
+
+        [JsonPropertyName("reauth_required")]
+        public bool ReauthRequired { get; set; }
+
+        public string ScopesSummary => GrantedScopes.Count > 0 ? string.Join(", ", GrantedScopes) : "None";
+
+        public string StatusBadge => ReauthRequired
+            ? "Re-auth Required"
+            : (Connected
+                ? (ReadOnly ? $"Connected ({AccountLabel ?? "Active"}) · Read-Only" : $"Connected ({AccountLabel ?? "Active"}) · Read/Write")
+                : "Disconnected");
     }
 
     public class OAuthPkceBeginDto
     {
         [JsonPropertyName("connector_id")]
         public string ConnectorId { get; set; } = string.Empty;
+
+        [JsonPropertyName("session_id")]
+        public string SessionId { get; set; } = string.Empty;
 
         [JsonPropertyName("state")]
         public string State { get; set; } = string.Empty;
@@ -375,6 +391,30 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("redirect_uri")]
         public string RedirectUri { get; set; } = string.Empty;
+    }
+
+    public class OAuthLoopbackStatusDto
+    {
+        [JsonPropertyName("status")]
+        public string Status { get; set; } = "not_found";
+
+        [JsonPropertyName("session_id")]
+        public string? SessionId { get; set; }
+
+        [JsonPropertyName("connector_id")]
+        public string? ConnectorId { get; set; }
+
+        [JsonPropertyName("redirect_uri")]
+        public string? RedirectUri { get; set; }
+
+        [JsonPropertyName("account_label")]
+        public string? AccountLabel { get; set; }
+
+        [JsonPropertyName("error")]
+        public string? Error { get; set; }
+
+        [JsonPropertyName("reauth_required")]
+        public bool ReauthRequired { get; set; }
     }
 
     public class SkillRecordDto

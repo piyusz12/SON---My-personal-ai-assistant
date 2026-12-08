@@ -2,13 +2,14 @@
 
 use crate::types::{
     ModelCapabilities, ProviderHealthReport, ProviderKind, ProviderModelInfo, StreamDelta,
-    UnifiedChatRequest, UnifiedChatResponse,
+    StreamEvent, UnifiedChatRequest, UnifiedChatResponse,
 };
 use serde_json::Value;
 use son_telemetry::OperationErrorClass;
 use std::future::Future;
 use std::pin::Pin;
 use thiserror::Error;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 pub type BoxProviderFuture<'a, T> =
@@ -137,6 +138,14 @@ pub trait AIProvider: Send + Sync + std::fmt::Debug {
         req: &'a UnifiedChatRequest,
         cancel: &'a CancellationToken,
     ) -> BoxProviderFuture<'a, (UnifiedChatResponse, Vec<StreamDelta>)>;
+
+    /// Genuine incremental streaming emitting typed `StreamEvent`s in real time over `tx`.
+    fn stream_events<'a>(
+        &'a self,
+        req: &'a UnifiedChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: &'a CancellationToken,
+    ) -> BoxProviderFuture<'a, UnifiedChatResponse>;
 
     fn generate_structured<'a>(
         &'a self,

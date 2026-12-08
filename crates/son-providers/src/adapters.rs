@@ -7,17 +7,20 @@
 //! - Missing token usage stays `usage_available = false`; missing pricing stays `None`.
 
 use crate::provider::{BoxProviderFuture, ProviderError};
+use crate::sse::{SseEvent, SseParser};
 use crate::types::{
     ModelCapabilities, ProviderConfig, ProviderHealthReport, ProviderKind, ProviderModelInfo,
-    StreamDelta, TokenUsage, UnifiedChatMessage, UnifiedChatRequest, UnifiedChatResponse,
-    UnifiedToolCall,
+    StreamDelta, StreamEvent, TokenUsage, UnifiedChatMessage, UnifiedChatRequest,
+    UnifiedChatResponse, UnifiedToolCall,
 };
 use crate::usage::reference_model_pricing;
+use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 use son_models::{ChatMessage as OllamaMsg, ChatRequest as OllamaReq, OllamaClient};
 use son_telemetry::scrub_sensitive_text;
 use son_windows::DpapiSecretVault;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -193,6 +196,113 @@ fn attach_pricing(mut info: ProviderModelInfo, kind: ProviderKind) -> ProviderMo
         info.pricing_updated_at = Some(updated.to_string());
     }
     info
+}
+
+async fn emit_stream_event(tx: &mpsc::Sender<StreamEvent>, event: StreamEvent) {
+    let _ = tx.send(event).await;
+}
+
+/// Shared chunked SSE byte-stream reader pushing parsed `StreamEvent`s immediately per chunk.
+async fn drive_sse_stream<F>(
+    provider_id: &str,
+    resp: reqwest::Response,
+    tx: &mpsc::Sender<StreamEvent>,
+    cancel: &CancellationToken,
+    mut on_event: F,
+) -> Result<(), ProviderError>
+where
+    F: FnMut(SseEvent, &mut Vec<StreamEvent>) -> Result<bool, ProviderError>,
+{
+    let mut stream = resp.bytes_stream();
+    let mut parser = SseParser::new();
+    let mut pending = Vec::new();
+
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled(provider_id.to_string()));
+        }
+        let next_chunk = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                return Err(ProviderError::Cancelled(provider_id.to_string()));
+            }
+            item = stream.next() => item,
+        };
+
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let bytes = chunk_res.map_err(|e| ProviderError::Network {
+            provider: provider_id.to_string(),
+            message: format!("Stream read interrupted: {e}"),
+        })?;
+        for ev in parser.feed_bytes(&bytes)? {
+            let stop = match on_event(ev, &mut pending) {
+                Ok(s) => s,
+                Err(err) => {
+                    for se in pending.drain(..) {
+                        emit_stream_event(tx, se).await;
+                    }
+                    return Err(err);
+                }
+            };
+            for se in pending.drain(..) {
+                emit_stream_event(tx, se).await;
+            }
+            if stop {
+                return Ok(());
+            }
+        }
+    }
+
+    for ev in parser.finish()? {
+        let stop = match on_event(ev, &mut pending) {
+            Ok(s) => s,
+            Err(err) => {
+                for se in pending.drain(..) {
+                    emit_stream_event(tx, se).await;
+                }
+                return Err(err);
+            }
+        };
+        for se in pending.drain(..) {
+            emit_stream_event(tx, se).await;
+        }
+        if stop {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Bridges `stream_events` onto legacy `AIProvider::stream` `(UnifiedChatResponse, Vec<StreamDelta>)` callers.
+async fn collect_stream_deltas(
+    adapter: &dyn crate::AIProvider,
+    req: &UnifiedChatRequest,
+    cancel: &CancellationToken,
+) -> Result<(UnifiedChatResponse, Vec<StreamDelta>), ProviderError> {
+    let (tx, mut rx) = mpsc::channel::<StreamEvent>(128);
+    let collector = tokio::spawn(async move {
+        let mut deltas = Vec::new();
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                StreamEvent::TextDelta { text } => {
+                    deltas.push(StreamDelta { text, done: false });
+                }
+                StreamEvent::Done { .. } => {
+                    deltas.push(StreamDelta {
+                        text: String::new(),
+                        done: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+        deltas
+    });
+    let res = adapter.stream_events(req, tx, cancel).await;
+    let deltas = collector.await.unwrap_or_default();
+    res.map(|resp| (resp, deltas))
 }
 
 // ---------------------------------------------------------------------------
@@ -393,8 +503,26 @@ impl crate::AIProvider for OllamaProviderAdapter {
         req: &'a UnifiedChatRequest,
         cancel: &'a CancellationToken,
     ) -> BoxProviderFuture<'a, (UnifiedChatResponse, Vec<StreamDelta>)> {
-        Box::pin(check_cancelled(&self.provider_id, cancel, async {
+        Box::pin(collect_stream_deltas(self, req, cancel))
+    }
+
+    fn stream_events<'a>(
+        &'a self,
+        req: &'a UnifiedChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: &'a CancellationToken,
+    ) -> BoxProviderFuture<'a, UnifiedChatResponse> {
+        Box::pin(check_cancelled(&self.provider_id, cancel, async move {
             let model = self.effective_model(req).to_string();
+            emit_stream_event(
+                &tx,
+                StreamEvent::Start {
+                    provider_id: self.provider_id.clone(),
+                    model: model.clone(),
+                },
+            )
+            .await;
+
             let oreq = OllamaReq {
                 model,
                 messages: Self::map_messages(&req.messages),
@@ -403,41 +531,94 @@ impl crate::AIProvider for OllamaProviderAdapter {
                 num_ctx: 8192,
                 think: None,
             };
-            let (tx, mut rx) = mpsc::channel::<son_models::StreamChunk>(64);
-            let collect = tokio::spawn(async move {
-                let mut chunks = Vec::new();
-                while let Some(c) = rx.recv().await {
-                    chunks.push(StreamDelta {
-                        text: c.token,
-                        done: c.done,
-                    });
+            let (chunk_tx, mut chunk_rx) = mpsc::channel::<son_models::StreamChunk>(64);
+            let fwd_tx = tx.clone();
+            let fwd = tokio::spawn(async move {
+                let mut seen_done = false;
+                while let Some(c) = chunk_rx.recv().await {
+                    if !c.token.is_empty() {
+                        let _ = fwd_tx.send(StreamEvent::TextDelta { text: c.token }).await;
+                    }
+                    if c.done && !seen_done {
+                        seen_done = true;
+                        for (idx, tc) in c.tool_calls.iter().enumerate() {
+                            let id = format!("ollama_call_{idx}");
+                            let _ = fwd_tx
+                                .send(StreamEvent::ToolCallStart {
+                                    index: idx,
+                                    id: id.clone(),
+                                    name: tc.function.name.clone(),
+                                })
+                                .await;
+                            let _ = fwd_tx
+                                .send(StreamEvent::ToolCallComplete {
+                                    index: idx,
+                                    id,
+                                    name: tc.function.name.clone(),
+                                    arguments: tc.function.arguments.clone(),
+                                })
+                                .await;
+                        }
+                    }
                 }
-                chunks
             });
-            let resp =
-                self.client
-                    .chat_stream(&oreq, tx)
-                    .await
-                    .map_err(|e| ProviderError::Network {
-                        provider: self.provider_id.clone(),
-                        message: e.to_string(),
-                    })?;
-            let deltas = collect.await.unwrap_or_default();
-            let unified = UnifiedChatResponse {
+
+            let resp = self
+                .client
+                .chat_stream(&oreq, chunk_tx)
+                .await
+                .map_err(|e| ProviderError::Network {
+                    provider: self.provider_id.clone(),
+                    message: e.to_string(),
+                })?;
+            let _ = fwd.await;
+
+            let calls: Vec<UnifiedToolCall> = resp
+                .message
+                .tool_calls
+                .iter()
+                .enumerate()
+                .map(|(idx, c)| UnifiedToolCall {
+                    id: format!("ollama_call_{idx}"),
+                    name: c.function.name.clone(),
+                    arguments: c.function.arguments.clone(),
+                })
+                .collect();
+
+            emit_stream_event(
+                &tx,
+                StreamEvent::FinishReason {
+                    reason: if calls.is_empty() {
+                        "stop".to_string()
+                    } else {
+                        "tool_calls".to_string()
+                    },
+                },
+            )
+            .await;
+            emit_stream_event(
+                &tx,
+                StreamEvent::Done {
+                    full_text: resp.message.content.clone(),
+                    duration_ms: resp.total_ms,
+                },
+            )
+            .await;
+
+            Ok(UnifiedChatResponse {
                 provider_id: self.provider_id.clone(),
                 provider_kind: ProviderKind::Ollama,
                 model: resp.model,
                 is_local: true,
                 fallback_used: false,
                 content: resp.message.content,
-                tool_calls: Vec::new(),
+                tool_calls: calls,
                 usage: TokenUsage::default(),
                 estimated_cost_usd: Some(0.0),
                 pricing_updated_at: None,
                 duration_ms: resp.total_ms,
                 privacy_preview: None,
-            };
-            Ok((unified, deltas))
+            })
         }))
     }
 
@@ -855,14 +1036,283 @@ impl crate::AIProvider for OpenAiCompatibleAdapter {
         req: &'a UnifiedChatRequest,
         cancel: &'a CancellationToken,
     ) -> BoxProviderFuture<'a, (UnifiedChatResponse, Vec<StreamDelta>)> {
-        Box::pin(async move {
-            let resp = self.generate(req, cancel).await?;
-            let delta = StreamDelta {
-                text: resp.content.clone(),
-                done: true,
+        Box::pin(collect_stream_deltas(self, req, cancel))
+    }
+
+    fn stream_events<'a>(
+        &'a self,
+        req: &'a UnifiedChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: &'a CancellationToken,
+    ) -> BoxProviderFuture<'a, UnifiedChatResponse> {
+        Box::pin(check_cancelled(&self.provider_id, cancel, async move {
+            let start = Instant::now();
+            let model = if req.model.trim().is_empty() {
+                self.default_model.clone()
+            } else {
+                req.model.clone()
             };
-            Ok((resp, vec![delta]))
-        })
+            let mut payload = json!({
+                "model": model,
+                "messages": Self::map_messages(&req.messages),
+                "stream": true,
+                "stream_options": { "include_usage": true },
+            });
+            if let Some(t) = req.temperature {
+                payload["temperature"] = json!(t);
+            }
+            if let Some(m) = req.max_tokens {
+                payload["max_tokens"] = json!(m);
+            }
+            if !req.tools.is_empty() {
+                payload["tools"] = Value::Array(req.tools.clone());
+            }
+            if let Some(schema) = &req.structured_schema {
+                payload["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "son_structured_response",
+                        "schema": schema
+                    }
+                });
+            }
+
+            let mut http_req = self
+                .http
+                .post(format!("{}/chat/completions", self.base_url))
+                .json(&payload);
+            if let Some(key) = &self.api_key {
+                http_req = http_req.bearer_auth(key);
+            }
+            let mut resp = http_req
+                .send()
+                .await
+                .map_err(|e| map_reqwest_err(&self.provider_id, e))?;
+            if resp.status().as_u16() == 400 {
+                let err_txt = resp.text().await.unwrap_or_default();
+                if err_txt.contains("stream_options") {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.remove("stream_options");
+                    }
+                    let mut retry_req = self
+                        .http
+                        .post(format!("{}/chat/completions", self.base_url))
+                        .json(&payload);
+                    if let Some(key) = &self.api_key {
+                        retry_req = retry_req.bearer_auth(key);
+                    }
+                    resp = retry_req
+                        .send()
+                        .await
+                        .map_err(|e| map_reqwest_err(&self.provider_id, e))?;
+                } else {
+                    return Err(map_status_error(&self.provider_id, 400, &err_txt));
+                }
+            }
+            let status = resp.status().as_u16();
+            if status >= 400 {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(map_status_error(&self.provider_id, status, &text));
+            }
+
+            emit_stream_event(
+                &tx,
+                StreamEvent::Start {
+                    provider_id: self.provider_id.clone(),
+                    model: model.clone(),
+                },
+            )
+            .await;
+
+            let mut full_content = String::new();
+            let mut final_model = model.clone();
+            let mut usage = TokenUsage::default();
+            let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+            let mut started_tools: BTreeSet<usize> = BTreeSet::new();
+
+            drive_sse_stream(&self.provider_id, resp, &tx, cancel, |sse, out_events| {
+                let trimmed = sse.data.trim();
+                if trimmed.is_empty() {
+                    return Ok(false);
+                }
+                if trimmed == "[DONE]" {
+                    return Ok(true);
+                }
+                let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+                    let msg = format!("Malformed JSON in OpenAI SSE stream: {e}");
+                    out_events.push(StreamEvent::Error {
+                        message: msg.clone(),
+                        retryable: false,
+                    });
+                    ProviderError::ApiError {
+                        provider: self.provider_id.clone(),
+                        status: 502,
+                        message: msg,
+                    }
+                })?;
+
+                if let Some(err_obj) = val.get("error") {
+                    let msg = err_obj
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Streaming API error")
+                        .to_string();
+                    out_events.push(StreamEvent::Error {
+                        message: msg.clone(),
+                        retryable: false,
+                    });
+                    return Err(ProviderError::ApiError {
+                        provider: self.provider_id.clone(),
+                        status: 502,
+                        message: msg,
+                    });
+                }
+
+                if let Some(m) = val.get("model").and_then(|v| v.as_str()) {
+                    if !m.trim().is_empty() {
+                        final_model = m.to_string();
+                    }
+                }
+
+                if let Some(usage_obj) = val.get("usage").filter(|v| !v.is_null()) {
+                    let in_t = usage_obj.get("prompt_tokens").and_then(|v| v.as_u64());
+                    let out_t = usage_obj.get("completion_tokens").and_then(|v| v.as_u64());
+                    let cached_t = usage_obj
+                        .pointer("/prompt_tokens_details/cached_tokens")
+                        .and_then(|v| v.as_u64());
+                    usage = TokenUsage {
+                        usage_available: in_t.is_some() || out_t.is_some(),
+                        input_tokens: in_t,
+                        output_tokens: out_t,
+                        cached_tokens: cached_t,
+                    };
+                    out_events.push(StreamEvent::Usage {
+                        usage: usage.clone(),
+                    });
+                }
+
+                if let Some(choice) = val.pointer("/choices/0") {
+                    if let Some(delta) = choice.get("delta") {
+                        if let Some(text) = delta.get("content").and_then(|v| v.as_str()) {
+                            if !text.is_empty() {
+                                full_content.push_str(text);
+                                out_events.push(StreamEvent::TextDelta {
+                                    text: text.to_string(),
+                                });
+                            }
+                        }
+                        if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
+                            for tc in tcs {
+                                let idx =
+                                    tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                                let entry = tool_acc.entry(idx).or_insert_with(|| {
+                                    (format!("call_{idx}"), String::new(), String::new())
+                                });
+                                if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                    if !id.is_empty() {
+                                        entry.0 = id.to_string();
+                                    }
+                                }
+                                if let Some(fn_obj) = tc.get("function") {
+                                    if let Some(name) = fn_obj.get("name").and_then(|v| v.as_str())
+                                    {
+                                        if !name.is_empty() {
+                                            entry.1.push_str(name);
+                                        }
+                                    }
+                                    if !started_tools.contains(&idx) && !entry.1.is_empty() {
+                                        started_tools.insert(idx);
+                                        out_events.push(StreamEvent::ToolCallStart {
+                                            index: idx,
+                                            id: entry.0.clone(),
+                                            name: entry.1.clone(),
+                                        });
+                                    }
+                                    if let Some(args_delta) =
+                                        fn_obj.get("arguments").and_then(|v| v.as_str())
+                                    {
+                                        if !args_delta.is_empty() {
+                                            entry.2.push_str(args_delta);
+                                            out_events.push(StreamEvent::ToolCallDelta {
+                                                index: idx,
+                                                id: entry.0.clone(),
+                                                arguments_delta: args_delta.to_string(),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(fr) = choice.get("finish_reason").and_then(|v| v.as_str()) {
+                        if !fr.is_empty() {
+                            out_events.push(StreamEvent::FinishReason {
+                                reason: fr.to_string(),
+                            });
+                        }
+                    }
+                }
+                Ok(false)
+            })
+            .await?;
+
+            let mut tool_calls = Vec::new();
+            for (idx, (id, name, args_str)) in tool_acc {
+                let args = if args_str.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str::<Value>(&args_str).map_err(|e| {
+                        ProviderError::ApiError {
+                            provider: self.provider_id.clone(),
+                            status: 502,
+                            message: format!(
+                                "Malformed JSON arguments in streamed tool call '{name}': {e}"
+                            ),
+                        }
+                    })?
+                };
+                emit_stream_event(
+                    &tx,
+                    StreamEvent::ToolCallComplete {
+                        index: idx,
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: args.clone(),
+                    },
+                )
+                .await;
+                tool_calls.push(UnifiedToolCall {
+                    id,
+                    name,
+                    arguments: args,
+                });
+            }
+
+            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+            emit_stream_event(
+                &tx,
+                StreamEvent::Done {
+                    full_text: full_content.clone(),
+                    duration_ms,
+                },
+            )
+            .await;
+
+            Ok(UnifiedChatResponse {
+                provider_id: self.provider_id.clone(),
+                provider_kind: self.kind,
+                model: final_model,
+                is_local: self.is_local_endpoint(),
+                fallback_used: false,
+                content: full_content,
+                tool_calls,
+                usage,
+                estimated_cost_usd: None,
+                pricing_updated_at: None,
+                duration_ms,
+                privacy_preview: None,
+            })
+        }))
     }
 
     fn generate_structured<'a>(
@@ -1262,14 +1712,335 @@ impl crate::AIProvider for AnthropicAdapter {
         req: &'a UnifiedChatRequest,
         cancel: &'a CancellationToken,
     ) -> BoxProviderFuture<'a, (UnifiedChatResponse, Vec<StreamDelta>)> {
-        Box::pin(async move {
-            let resp = self.generate(req, cancel).await?;
-            let d = StreamDelta {
-                text: resp.content.clone(),
-                done: true,
+        Box::pin(collect_stream_deltas(self, req, cancel))
+    }
+
+    fn stream_events<'a>(
+        &'a self,
+        req: &'a UnifiedChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: &'a CancellationToken,
+    ) -> BoxProviderFuture<'a, UnifiedChatResponse> {
+        Box::pin(check_cancelled(&self.provider_id, cancel, async move {
+            let start = Instant::now();
+            let model = if req.model.trim().is_empty() {
+                self.default_model.clone()
+            } else {
+                req.model.clone()
             };
-            Ok((resp, vec![d]))
-        })
+            let system_parts: Vec<String> = req
+                .messages
+                .iter()
+                .filter(|m| m.role == "system")
+                .map(|m| m.content.clone())
+                .collect();
+            let messages: Vec<Value> = req
+                .messages
+                .iter()
+                .filter(|m| m.role != "system")
+                .map(|m| {
+                    let role = if m.role == "assistant" { "assistant" } else { "user" };
+                    if m.role == "tool" {
+                        json!({
+                            "role": "user",
+                            "content": [{
+                                "type": "tool_result",
+                                "tool_use_id": m.tool_call_id.clone().unwrap_or_else(|| "tool_0".to_string()),
+                                "content": m.content
+                            }]
+                        })
+                    } else if !m.images_base64.is_empty() {
+                        let mut blocks = vec![json!({ "type": "text", "text": m.content })];
+                        for b64 in &m.images_base64 {
+                            blocks.push(json!({
+                                "type": "image",
+                                "source": { "type": "base64", "media_type": "image/png", "data": b64 }
+                            }));
+                        }
+                        json!({ "role": role, "content": blocks })
+                    } else {
+                        json!({ "role": role, "content": m.content })
+                    }
+                })
+                .collect();
+
+            let mut payload = json!({
+                "model": model,
+                "max_tokens": req.max_tokens.unwrap_or(4096),
+                "messages": messages,
+                "stream": true,
+            });
+            if !system_parts.is_empty() {
+                payload["system"] = json!(system_parts.join("\n\n"));
+            }
+            if let Some(t) = req.temperature {
+                payload["temperature"] = json!(t);
+            }
+            if !req.tools.is_empty() {
+                let tools: Vec<Value> = req
+                    .tools
+                    .iter()
+                    .filter_map(|t| {
+                        let f = t.get("function").unwrap_or(t);
+                        let name = f.get("name")?.as_str()?;
+                        Some(json!({
+                            "name": name,
+                            "description": f.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                            "input_schema": f.get("parameters").cloned().unwrap_or_else(|| json!({"type":"object"}))
+                        }))
+                    })
+                    .collect();
+                if !tools.is_empty() {
+                    payload["tools"] = Value::Array(tools);
+                }
+            }
+
+            let resp = self
+                .http
+                .post(format!("{}/messages", self.base_url))
+                .header("x-api-key", &self.api_key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| map_reqwest_err(&self.provider_id, e))?;
+            let status = resp.status().as_u16();
+            if status >= 400 {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(map_status_error(&self.provider_id, status, &text));
+            }
+
+            emit_stream_event(
+                &tx,
+                StreamEvent::Start {
+                    provider_id: self.provider_id.clone(),
+                    model: model.clone(),
+                },
+            )
+            .await;
+
+            let mut full_content = String::new();
+            let mut final_model = model.clone();
+            let mut in_t: Option<u64> = None;
+            let mut out_t: Option<u64> = None;
+            let mut cache_t: Option<u64> = None;
+            let mut tool_blocks: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+            let mut tool_calls: Vec<UnifiedToolCall> = Vec::new();
+
+            drive_sse_stream(&self.provider_id, resp, &tx, cancel, |sse, out_events| {
+                let trimmed = sse.data.trim();
+                if trimmed.is_empty() {
+                    return Ok(false);
+                }
+                let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+                    let msg = format!("Malformed JSON in Anthropic SSE stream: {e}");
+                    out_events.push(StreamEvent::Error {
+                        message: msg.clone(),
+                        retryable: false,
+                    });
+                    ProviderError::ApiError {
+                        provider: self.provider_id.clone(),
+                        status: 502,
+                        message: msg,
+                    }
+                })?;
+
+                let ev_type = sse
+                    .event
+                    .as_deref()
+                    .or_else(|| val.get("type").and_then(|v| v.as_str()))
+                    .unwrap_or("");
+                match ev_type {
+                    "ping" => {}
+                    "error" => {
+                        let msg = val
+                            .pointer("/error/message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Anthropic stream error")
+                            .to_string();
+                        out_events.push(StreamEvent::Error {
+                            message: msg.clone(),
+                            retryable: false,
+                        });
+                        return Err(ProviderError::ApiError {
+                            provider: self.provider_id.clone(),
+                            status: 502,
+                            message: msg,
+                        });
+                    }
+                    "message_start" => {
+                        if let Some(m) = val.pointer("/message/model").and_then(|v| v.as_str()) {
+                            final_model = m.to_string();
+                        }
+                        if let Some(v) = val.pointer("/message/usage/input_tokens").and_then(|v| v.as_u64()) {
+                            in_t = Some(v);
+                        }
+                        if let Some(v) = val
+                            .pointer("/message/usage/cache_read_input_tokens")
+                            .and_then(|v| v.as_u64())
+                        {
+                            cache_t = Some(v);
+                        }
+                    }
+                    "content_block_start" => {
+                        let idx = val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        if let Some(block) = val.get("content_block") {
+                            match block.get("type").and_then(|v| v.as_str()) {
+                                Some("text") => {
+                                    if let Some(t) = block.get("text").and_then(|v| v.as_str()) {
+                                        if !t.is_empty() {
+                                            full_content.push_str(t);
+                                            out_events.push(StreamEvent::TextDelta {
+                                                text: t.to_string(),
+                                            });
+                                        }
+                                    }
+                                }
+                                Some("tool_use") => {
+                                    let id = block
+                                        .get("id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("tool_0")
+                                        .to_string();
+                                    let name = block
+                                        .get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or_default()
+                                        .to_string();
+                                    tool_blocks.insert(idx, (id.clone(), name.clone(), String::new()));
+                                    out_events.push(StreamEvent::ToolCallStart {
+                                        index: idx,
+                                        id,
+                                        name,
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "content_block_delta" => {
+                        let idx = val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        if let Some(delta) = val.get("delta") {
+                            match delta.get("type").and_then(|v| v.as_str()) {
+                                Some("text_delta") => {
+                                    if let Some(t) = delta.get("text").and_then(|v| v.as_str()) {
+                                        if !t.is_empty() {
+                                            full_content.push_str(t);
+                                            out_events.push(StreamEvent::TextDelta {
+                                                text: t.to_string(),
+                                            });
+                                        }
+                                    }
+                                }
+                                Some("input_json_delta") => {
+                                    if let Some(pj) =
+                                        delta.get("partial_json").and_then(|v| v.as_str())
+                                    {
+                                        if let Some(entry) = tool_blocks.get_mut(&idx) {
+                                            entry.2.push_str(pj);
+                                            out_events.push(StreamEvent::ToolCallDelta {
+                                                index: idx,
+                                                id: entry.0.clone(),
+                                                arguments_delta: pj.to_string(),
+                                            });
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    "content_block_stop" => {
+                        let idx = val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        if let Some((id, name, args_str)) = tool_blocks.remove(&idx) {
+                            let args = if args_str.trim().is_empty() {
+                                json!({})
+                            } else {
+                                serde_json::from_str::<Value>(&args_str).map_err(|e| {
+                                    ProviderError::ApiError {
+                                        provider: self.provider_id.clone(),
+                                        status: 502,
+                                        message: format!(
+                                            "Malformed JSON arguments in Anthropic tool call '{name}': {e}"
+                                        ),
+                                    }
+                                })?
+                            };
+                            out_events.push(StreamEvent::ToolCallComplete {
+                                index: idx,
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: args.clone(),
+                            });
+                            tool_calls.push(UnifiedToolCall {
+                                id,
+                                name,
+                                arguments: args,
+                            });
+                        }
+                    }
+                    "message_delta" => {
+                        if let Some(reason) =
+                            val.pointer("/delta/stop_reason").and_then(|v| v.as_str())
+                        {
+                            out_events.push(StreamEvent::FinishReason {
+                                reason: reason.to_string(),
+                            });
+                        }
+                        if let Some(v) = val.pointer("/usage/output_tokens").and_then(|v| v.as_u64())
+                        {
+                            out_t = Some(v);
+                        }
+                    }
+                    "message_stop" => {
+                        return Ok(true);
+                    }
+                    _ => {}
+                }
+                Ok(false)
+            })
+            .await?;
+
+            let usage = TokenUsage {
+                usage_available: in_t.is_some() || out_t.is_some(),
+                input_tokens: in_t,
+                output_tokens: out_t,
+                cached_tokens: cache_t,
+            };
+            if usage.usage_available {
+                emit_stream_event(
+                    &tx,
+                    StreamEvent::Usage {
+                        usage: usage.clone(),
+                    },
+                )
+                .await;
+            }
+            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+            emit_stream_event(
+                &tx,
+                StreamEvent::Done {
+                    full_text: full_content.clone(),
+                    duration_ms,
+                },
+            )
+            .await;
+
+            Ok(UnifiedChatResponse {
+                provider_id: self.provider_id.clone(),
+                provider_kind: ProviderKind::Anthropic,
+                model: final_model,
+                is_local: false,
+                fallback_used: false,
+                content: full_content,
+                tool_calls,
+                usage,
+                estimated_cost_usd: None,
+                pricing_updated_at: None,
+                duration_ms,
+                privacy_preview: None,
+            })
+        }))
     }
 
     fn generate_structured<'a>(
@@ -1642,14 +2413,252 @@ impl crate::AIProvider for GeminiAdapter {
         req: &'a UnifiedChatRequest,
         cancel: &'a CancellationToken,
     ) -> BoxProviderFuture<'a, (UnifiedChatResponse, Vec<StreamDelta>)> {
-        Box::pin(async move {
-            let resp = self.generate(req, cancel).await?;
-            let d = StreamDelta {
-                text: resp.content.clone(),
-                done: true,
+        Box::pin(collect_stream_deltas(self, req, cancel))
+    }
+
+    fn stream_events<'a>(
+        &'a self,
+        req: &'a UnifiedChatRequest,
+        tx: mpsc::Sender<StreamEvent>,
+        cancel: &'a CancellationToken,
+    ) -> BoxProviderFuture<'a, UnifiedChatResponse> {
+        Box::pin(check_cancelled(&self.provider_id, cancel, async move {
+            let start = Instant::now();
+            let model = if req.model.trim().is_empty() {
+                self.default_model.clone()
+            } else {
+                req.model.clone()
             };
-            Ok((resp, vec![d]))
-        })
+            let system_parts: Vec<String> = req
+                .messages
+                .iter()
+                .filter(|m| m.role == "system")
+                .map(|m| m.content.clone())
+                .collect();
+            let contents: Vec<Value> = req
+                .messages
+                .iter()
+                .filter(|m| m.role != "system")
+                .map(|m| {
+                    let role = if m.role == "assistant" {
+                        "model"
+                    } else {
+                        "user"
+                    };
+                    let mut parts = vec![json!({ "text": m.content })];
+                    for b64 in &m.images_base64 {
+                        parts.push(json!({
+                            "inlineData": { "mimeType": "image/png", "data": b64 }
+                        }));
+                    }
+                    json!({ "role": role, "parts": parts })
+                })
+                .collect();
+
+            let mut payload = json!({ "contents": contents });
+            if !system_parts.is_empty() {
+                payload["systemInstruction"] = json!({
+                    "parts": [{ "text": system_parts.join("\n\n") }]
+                });
+            }
+            let mut gen_cfg = json!({});
+            if let Some(t) = req.temperature {
+                gen_cfg["temperature"] = json!(t);
+            }
+            if let Some(m) = req.max_tokens {
+                gen_cfg["maxOutputTokens"] = json!(m);
+            }
+            if let Some(schema) = &req.structured_schema {
+                gen_cfg["responseMimeType"] = json!("application/json");
+                gen_cfg["responseSchema"] = schema.clone();
+            }
+            if gen_cfg.as_object().is_some_and(|o| !o.is_empty()) {
+                payload["generationConfig"] = gen_cfg;
+            }
+            if !req.tools.is_empty() {
+                let decls: Vec<Value> = req
+                    .tools
+                    .iter()
+                    .filter_map(|t| {
+                        let f = t.get("function").unwrap_or(t);
+                        let name = f.get("name")?.as_str()?;
+                        Some(json!({
+                            "name": name,
+                            "description": f.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                            "parameters": f.get("parameters").cloned().unwrap_or_else(|| json!({"type":"OBJECT"}))
+                        }))
+                    })
+                    .collect();
+                if !decls.is_empty() {
+                    payload["tools"] = json!([{ "functionDeclarations": decls }]);
+                }
+            }
+
+            let resp = self
+                .http
+                .post(format!(
+                    "{}/models/{model}:streamGenerateContent?alt=sse",
+                    self.base_url
+                ))
+                .header("x-goog-api-key", &self.api_key)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| map_reqwest_err(&self.provider_id, e))?;
+            let status = resp.status().as_u16();
+            if status >= 400 {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(map_status_error(&self.provider_id, status, &text));
+            }
+
+            emit_stream_event(
+                &tx,
+                StreamEvent::Start {
+                    provider_id: self.provider_id.clone(),
+                    model: model.clone(),
+                },
+            )
+            .await;
+
+            let mut full_content = String::new();
+            let mut tool_calls = Vec::new();
+            let mut usage = TokenUsage::default();
+            let mut call_seq = 0usize;
+
+            drive_sse_stream(&self.provider_id, resp, &tx, cancel, |sse, out_events| {
+                let trimmed = sse.data.trim();
+                if trimmed.is_empty() {
+                    return Ok(false);
+                }
+                let val: Value = serde_json::from_str(trimmed).map_err(|e| {
+                    let msg = format!("Malformed JSON in Gemini SSE stream: {e}");
+                    out_events.push(StreamEvent::Error {
+                        message: msg.clone(),
+                        retryable: false,
+                    });
+                    ProviderError::ApiError {
+                        provider: self.provider_id.clone(),
+                        status: 502,
+                        message: msg,
+                    }
+                })?;
+
+                if let Some(err_obj) = val.get("error") {
+                    let msg = err_obj
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Gemini streaming API error")
+                        .to_string();
+                    out_events.push(StreamEvent::Error {
+                        message: msg.clone(),
+                        retryable: false,
+                    });
+                    return Err(ProviderError::ApiError {
+                        provider: self.provider_id.clone(),
+                        status: 502,
+                        message: msg,
+                    });
+                }
+
+                if let Some(parts) = val
+                    .pointer("/candidates/0/content/parts")
+                    .and_then(|v| v.as_array())
+                {
+                    for part in parts {
+                        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+                            if !t.is_empty() {
+                                full_content.push_str(t);
+                                out_events.push(StreamEvent::TextDelta {
+                                    text: t.to_string(),
+                                });
+                            }
+                        }
+                        if let Some(fc) = part.get("functionCall") {
+                            let idx = call_seq;
+                            call_seq += 1;
+                            let id = format!("gemini_call_{idx}");
+                            let name = fc
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string();
+                            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                            out_events.push(StreamEvent::ToolCallStart {
+                                index: idx,
+                                id: id.clone(),
+                                name: name.clone(),
+                            });
+                            out_events.push(StreamEvent::ToolCallComplete {
+                                index: idx,
+                                id: id.clone(),
+                                name: name.clone(),
+                                arguments: args.clone(),
+                            });
+                            tool_calls.push(UnifiedToolCall {
+                                id,
+                                name,
+                                arguments: args,
+                            });
+                        }
+                    }
+                }
+
+                if let Some(reason) = val
+                    .pointer("/candidates/0/finishReason")
+                    .and_then(|v| v.as_str())
+                {
+                    if !reason.is_empty() {
+                        out_events.push(StreamEvent::FinishReason {
+                            reason: reason.to_string(),
+                        });
+                    }
+                }
+
+                if let Some(u) = val.get("usageMetadata") {
+                    let in_t = u.get("promptTokenCount").and_then(|v| v.as_u64());
+                    let out_t = u.get("candidatesTokenCount").and_then(|v| v.as_u64());
+                    let cache_t = u.get("cachedContentTokenCount").and_then(|v| v.as_u64());
+                    usage = TokenUsage {
+                        usage_available: in_t.is_some() || out_t.is_some(),
+                        input_tokens: in_t,
+                        output_tokens: out_t,
+                        cached_tokens: cache_t,
+                    };
+                    if usage.usage_available {
+                        out_events.push(StreamEvent::Usage {
+                            usage: usage.clone(),
+                        });
+                    }
+                }
+                Ok(false)
+            })
+            .await?;
+
+            let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
+            emit_stream_event(
+                &tx,
+                StreamEvent::Done {
+                    full_text: full_content.clone(),
+                    duration_ms,
+                },
+            )
+            .await;
+
+            Ok(UnifiedChatResponse {
+                provider_id: self.provider_id.clone(),
+                provider_kind: ProviderKind::Gemini,
+                model,
+                is_local: false,
+                fallback_used: false,
+                content: full_content,
+                tool_calls,
+                usage,
+                estimated_cost_usd: None,
+                pricing_updated_at: None,
+                duration_ms,
+                privacy_preview: None,
+            })
+        }))
     }
 
     fn generate_structured<'a>(

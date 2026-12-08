@@ -19,14 +19,27 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string activeProfileId = "prof_default";
         [ObservableProperty] private string ownerId = "usr_primary";
         [ObservableProperty] private string ownerDisplayName = "Owner";
-        [ObservableProperty] private string assistantName = "Assistant";
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(LivePreviewWelcome))]
+        private string assistantName = "Assistant";
         [ObservableProperty] private string aliasesCsv = string.Empty;
-        [ObservableProperty] private string greeting = string.Empty;
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(LivePreviewWelcome))]
+        private string greeting = string.Empty;
         [ObservableProperty] private string description = string.Empty;
-        [ObservableProperty] private string selectedPreset = "professional";
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(LivePreviewSummary))]
+        [NotifyPropertyChangedFor(nameof(LivePreviewWelcome))]
+        private string selectedPreset = "professional";
         [ObservableProperty] private string customInstructions = string.Empty;
-        [ObservableProperty] private string selectedResponseLength = "balanced";
-        [ObservableProperty] private string selectedFormality = "neutral";
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(LivePreviewSummary))]
+        private string selectedResponseLength = "balanced";
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(LivePreviewSummary))]
+        private string selectedFormality = "neutral";
+        [ObservableProperty] private string selectedAvatarId = "monogram";
+        [ObservableProperty] private string selectedVoiceHint = "System Default";
 
         // Create new independent profile form
         [ObservableProperty] private string newAssistantName = "Nova";
@@ -34,6 +47,54 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string newPreset = "analytical";
         [ObservableProperty] private string statusMessage = string.Empty;
         [ObservableProperty] private bool isBusy = false;
+
+        public sealed record AvatarChoice(string Id, string Label, string Symbol);
+        public sealed record PresetChoice(string Key, string Title, string Description);
+
+        public ObservableCollection<AvatarChoice> AvatarGallery { get; } = new()
+        {
+            new("monogram", "Initials", "Aa"),
+            new("orb", "SON Orb", "◈"),
+            new("prism", "Prism", "◆"),
+            new("spark", "Spark", "✦"),
+            new("compass", "Focus", "◎"),
+            new("shield", "Guardian", "❖"),
+        };
+
+        public ObservableCollection<PresetChoice> PersonalityCards { get; } = new()
+        {
+            new("professional", "Professional", "Clear, structured, dependable answers."),
+            new("friendly", "Friendly", "Warm, conversational, encouraging tone."),
+            new("concise", "Concise", "Direct bullet points with minimal filler."),
+            new("analytical", "Analytical", "Structured reasoning and trade-offs."),
+            new("creative", "Creative", "Exploratory ideas and vivid phrasing."),
+            new("technical", "Technical", "Precise code, commands, and specs."),
+            new("custom", "Custom", "Guided strictly by your instructions."),
+        };
+
+        public string LivePreviewSummary => $"{SelectedPreset} · {SelectedResponseLength} length · {SelectedFormality} tone";
+
+        public string LivePreviewWelcome
+        {
+            get
+            {
+                string name = string.IsNullOrWhiteSpace(AssistantName) ? "your assistant" : AssistantName.Trim();
+                if (!string.IsNullOrWhiteSpace(Greeting)) return Greeting.Trim();
+                return $"Hi — I'm {name}, configured for your {SelectedPreset} style. What should we focus on?";
+            }
+        }
+
+        [RelayCommand]
+        private void SelectAvatar(string? avatarId)
+        {
+            if (!string.IsNullOrWhiteSpace(avatarId)) SelectedAvatarId = avatarId;
+        }
+
+        [RelayCommand]
+        private void SelectPresetCard(string? presetKey)
+        {
+            if (!string.IsNullOrWhiteSpace(presetKey)) SelectedPreset = presetKey;
+        }
 
         public ObservableCollection<ProfileSummaryDto> Profiles { get; } = new();
         public ObservableCollection<string> Presets { get; } = new()
@@ -123,6 +184,7 @@ namespace SON.Desktop.ViewModels
                 identity = new AssistantIdentityDto
                 {
                     Name = AssistantName.Trim(),
+                    Avatar = SelectedAvatarId,
                     Aliases = aliases,
                     Greeting = Greeting,
                     Description = Description,
@@ -177,6 +239,7 @@ namespace SON.Desktop.ViewModels
             OwnerId = rec.OwnerId;
             OwnerDisplayName = rec.OwnerDisplayName;
             AssistantName = rec.Identity.Name;
+            SelectedAvatarId = string.IsNullOrWhiteSpace(rec.Identity.Avatar) ? "monogram" : rec.Identity.Avatar;
             AliasesCsv = string.Join(", ", rec.Identity.Aliases);
             Greeting = rec.Identity.Greeting;
             Description = rec.Identity.Description;
