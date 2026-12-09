@@ -40,6 +40,7 @@ pub async fn dispatch_automation_action(
 
     let actor = resolve_authorized_actor(orch, payload)?;
     let correlation_id = format!("corr_{request_id}");
+    let auto_eng = orch.active_automation();
 
     match action {
         "routine.create" => {
@@ -48,8 +49,7 @@ pub async fn dispatch_automation_action(
                 .map_err(|e| format!("Invalid routine specification: {e}"))?;
             // Always bind routine ownership to the verified IPC actor rather than trusting client JSON.
             req.user_id = actor.clone();
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .create_routine(req)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -64,8 +64,7 @@ pub async fn dispatch_automation_action(
             let raw_upd = payload.get("patch").unwrap_or(payload);
             let upd: UpdateRoutineRequest = serde_json::from_value(raw_upd.clone())
                 .map_err(|e| format!("Invalid routine update payload: {e}"))?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .update_routine(routine_id, upd, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -77,8 +76,7 @@ pub async fn dispatch_automation_action(
 
         "routine.delete" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let deleted = orch
-                .automation
+            let deleted = auto_eng
                 .delete_routine(routine_id, &actor)
                 .map_err(|e| e.to_string())?;
             log_audit(
@@ -100,8 +98,7 @@ pub async fn dispatch_automation_action(
 
         "routine.enable" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .enable_routine(routine_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -113,8 +110,7 @@ pub async fn dispatch_automation_action(
 
         "routine.disable" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .disable_routine(routine_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -126,8 +122,7 @@ pub async fn dispatch_automation_action(
 
         "routine.pause" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .pause_routine(routine_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -139,8 +134,7 @@ pub async fn dispatch_automation_action(
 
         "routine.resume" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .resume_routine(routine_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -152,8 +146,7 @@ pub async fn dispatch_automation_action(
 
         "routine.duplicate" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .duplicate_routine(routine_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -172,8 +165,7 @@ pub async fn dispatch_automation_action(
             let run_override = payload.get("payload").cloned();
             // Wait-mode blocks up to 90s for completion; fire-and-forget uses a 15s enqueue timeout.
             let timeout_secs = if wait { 90 } else { 15 };
-            let fut = orch
-                .automation
+            let fut = auto_eng
                 .run_now(routine_id, &actor, run_override, wait);
             let run = tokio::time::timeout(Duration::from_secs(timeout_secs), fut)
                 .await
@@ -187,7 +179,7 @@ pub async fn dispatch_automation_action(
         }
 
         "routine.list" => {
-            let routines = orch.automation.list_routines().map_err(|e| e.to_string())?;
+            let routines = auto_eng.list_routines().map_err(|e| e.to_string())?;
             Ok(json!({
                 "status": "SUCCESS",
                 "correlation_id": correlation_id,
@@ -198,8 +190,7 @@ pub async fn dispatch_automation_action(
 
         "routine.get" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let detail = orch
-                .automation
+            let detail = auto_eng
                 .get_routine_detail(routine_id)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -219,13 +210,11 @@ pub async fn dispatch_automation_action(
                 .unwrap_or(40)
                 .clamp(1, 200) as usize;
             let runs = match routine_id {
-                Some(rid) => orch
-                    .automation
+                Some(rid) => auto_eng
                     .store
                     .list_runs_for_routine(rid, limit)
                     .map_err(|e| e.to_string())?,
-                None => orch
-                    .automation
+                None => auto_eng
                     .store
                     .list_recent_runs(limit)
                     .map_err(|e| e.to_string())?,
@@ -249,8 +238,7 @@ pub async fn dispatch_automation_action(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(100)
                 .clamp(1, 500) as usize;
-            let events = orch
-                .automation
+            let events = auto_eng
                 .store
                 .list_events_for_routine(routine_id, since_id, limit)
                 .map_err(|e| e.to_string())?;
@@ -264,8 +252,7 @@ pub async fn dispatch_automation_action(
 
         "routine.get_next_run" => {
             let routine_id = required_id(payload, "routine_id")?;
-            let rec = orch
-                .automation
+            let rec = auto_eng
                 .store
                 .get_routine(routine_id)
                 .map_err(|e| e.to_string())?;
@@ -291,9 +278,8 @@ pub async fn dispatch_automation_action(
                 .get("auto_resume")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            let fut =
-                orch.automation
-                    .approve_run(routine_id, run_id, approval_id, &actor, auto_resume);
+            let fut = auto_eng
+                .approve_run(routine_id, run_id, approval_id, &actor, auto_resume);
             let run = tokio::time::timeout(Duration::from_secs(90), fut)
                 .await
                 .map_err(|_| "routine.approve timed out after 90s".to_string())?
@@ -326,8 +312,7 @@ pub async fn dispatch_automation_action(
                     return Err(format!("reason exceeds max length ({MAX_REASON_LEN})."));
                 }
             }
-            let run = orch
-                .automation
+            let run = auto_eng
                 .reject_run(routine_id, run_id, approval_id, &actor, reason)
                 .map_err(|e| e.to_string())?;
             log_audit(
@@ -347,7 +332,7 @@ pub async fn dispatch_automation_action(
         }
 
         "automation.pause_all" => {
-            orch.automation
+            auto_eng
                 .pause_all(&actor)
                 .map_err(|e| e.to_string())?;
             log_audit(
@@ -359,7 +344,7 @@ pub async fn dispatch_automation_action(
                 "MEDIUM",
                 "PAUSED",
             );
-            let status = orch.automation.get_status().map_err(|e| e.to_string())?;
+            let status = auto_eng.get_status().map_err(|e| e.to_string())?;
             Ok(json!({
                 "status": "SUCCESS",
                 "correlation_id": correlation_id,
@@ -368,7 +353,7 @@ pub async fn dispatch_automation_action(
         }
 
         "automation.resume_all" => {
-            orch.automation
+            auto_eng
                 .resume_all(&actor)
                 .map_err(|e| e.to_string())?;
             log_audit(
@@ -380,7 +365,7 @@ pub async fn dispatch_automation_action(
                 "MEDIUM",
                 "RESUMED",
             );
-            let status = orch.automation.get_status().map_err(|e| e.to_string())?;
+            let status = auto_eng.get_status().map_err(|e| e.to_string())?;
             Ok(json!({
                 "status": "SUCCESS",
                 "correlation_id": correlation_id,
@@ -389,8 +374,7 @@ pub async fn dispatch_automation_action(
         }
 
         "automation.stop_active" => {
-            let stopped = orch
-                .automation
+            let stopped = auto_eng
                 .stop_active_runs(&actor)
                 .map_err(|e| e.to_string())?;
             log_audit(
@@ -402,7 +386,7 @@ pub async fn dispatch_automation_action(
                 "HIGH",
                 "STOPPED",
             );
-            let status = orch.automation.get_status().map_err(|e| e.to_string())?;
+            let status = auto_eng.get_status().map_err(|e| e.to_string())?;
             Ok(json!({
                 "status": "SUCCESS",
                 "correlation_id": correlation_id,
@@ -412,13 +396,11 @@ pub async fn dispatch_automation_action(
         }
 
         "automation.get_status" => {
-            let status = orch.automation.get_status().map_err(|e| e.to_string())?;
-            let prefs = orch
-                .automation
+            let status = auto_eng.get_status().map_err(|e| e.to_string())?;
+            let prefs = auto_eng
                 .get_notification_preferences()
                 .map_err(|e| e.to_string())?;
-            let notifications = orch
-                .automation
+            let notifications = auto_eng
                 .list_notifications(30)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -434,7 +416,7 @@ pub async fn dispatch_automation_action(
             let prefs_val = payload.get("preferences").unwrap_or(payload);
             let prefs: NotificationPreferences = serde_json::from_value(prefs_val.clone())
                 .map_err(|e| format!("Invalid notification preferences: {e}"))?;
-            orch.automation
+            auto_eng
                 .set_notification_preferences(&prefs)
                 .map_err(|e| e.to_string())?;
             Ok(json!({

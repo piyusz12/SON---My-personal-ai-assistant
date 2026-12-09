@@ -31,6 +31,7 @@ pub async fn dispatch_workflow_action(
         }
     }
 
+    let wf_eng = orch.active_workflow();
     match action {
         "workflow.create" => {
             let objective = str_field(payload, "objective")
@@ -52,8 +53,7 @@ pub async fn dispatch_workflow_action(
             let session_id =
                 resolve_or_create_session(orch, &user_id, str_field(payload, "session_id"))?;
 
-            let rec = orch
-                .workflow
+            let rec = wf_eng
                 .create_workflow(objective, &user_id, &session_id)
                 .map_err(|e| e.to_string())?;
 
@@ -69,8 +69,7 @@ pub async fn dispatch_workflow_action(
             // Optionally chain planning and execution in one IPC call when auto_plan/auto_execute are set.
             if auto_plan {
                 let preferred_model = str_field(payload, "preferred_model");
-                let detail = orch
-                    .workflow
+                let detail = wf_eng
                     .plan_workflow(&rec.workflow_id, None, preferred_model, &user_id, false)
                     .await
                     .map_err(|e| e.to_string())?;
@@ -80,19 +79,17 @@ pub async fn dispatch_workflow_action(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     if wait {
-                        let done = orch
-                            .workflow
+                        let done = wf_eng
                             .execute_workflow_blocking(&rec.workflow_id)
                             .await
                             .map_err(|e| e.to_string())?;
                         return Ok(detail_payload("SUCCESS", &done, request_id));
                     }
-                    orch.workflow
+                    wf_eng
                         .spawn_execution(&rec.workflow_id)
                         .map_err(|e| e.to_string())?;
                 }
-                let latest = orch
-                    .workflow
+                let latest = wf_eng
                     .get_workflow(&rec.workflow_id)
                     .map_err(|e| e.to_string())?;
                 return Ok(detail_payload("SUCCESS", &latest, request_id));
@@ -123,8 +120,7 @@ pub async fn dispatch_workflow_action(
                 _ => None,
             };
 
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .plan_workflow(wf_id, override_plan, preferred_model, &actor, is_revision)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -139,20 +135,18 @@ pub async fn dispatch_workflow_action(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if wait {
-                    let done = orch
-                        .workflow
+                    let done = wf_eng
                         .execute_workflow_blocking(wf_id)
                         .await
                         .map_err(|e| e.to_string())?;
-                    return Ok(detail_payload("SUCCESS", &done, request_id));
+                    return Ok(detail_payload("APPROVED", &done, request_id));
                 }
-                orch.workflow
+                wf_eng
                     .spawn_execution(wf_id)
                     .map_err(|e| e.to_string())?;
             }
 
-            let latest = orch
-                .workflow
+            let latest = wf_eng
                 .get_workflow(wf_id)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("SUCCESS", &latest, request_id))
@@ -165,28 +159,32 @@ pub async fn dispatch_workflow_action(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(50)
                 .clamp(1, 100) as usize;
-            let items = orch
-                .workflow
-                .list_workflows(state_filter, limit)
-                .map_err(|e| e.to_string())?;
-
-            let mut enriched = Vec::with_capacity(items.len());
-            for wf in items {
-                let detail = orch.workflow.get_workflow(&wf.workflow_id).ok();
-                let progress = detail
-                    .as_ref()
-                    .map(|d| d.progress.clone())
-                    .unwrap_or_else(|| compute_progress(&[]));
-                let pending_approvals = detail
-                    .as_ref()
-                    .map(|d| d.approvals.iter().filter(|a| a.status == "PENDING").count())
-                    .unwrap_or(0);
-                enriched.push(json!({
-                    "workflow": wf,
-                    "progress": progress,
-                    "pending_approvals": pending_approvals,
-                }));
-            }
+            let wf_eng_bg = Arc::clone(&wf_eng);
+            let (enriched, telemetry) = tokio::task::spawn_blocking(move || {
+                let items = wf_eng_bg
+                    .list_workflows(state_filter, limit)
+                    .map_err(|e| e.to_string())?;
+                let mut enriched = Vec::with_capacity(items.len());
+                for wf in items {
+                    let detail = wf_eng_bg.get_workflow(&wf.workflow_id).ok();
+                    let progress = detail
+                        .as_ref()
+                        .map(|d| d.progress.clone())
+                        .unwrap_or_else(|| compute_progress(&[]));
+                    let pending_approvals = detail
+                        .as_ref()
+                        .map(|d| d.approvals.iter().filter(|a| a.status == "PENDING").count())
+                        .unwrap_or(0);
+                    enriched.push(json!({
+                        "workflow": wf,
+                        "progress": progress,
+                        "pending_approvals": pending_approvals,
+                    }));
+                }
+                Ok::<_, String>((enriched, wf_eng_bg.telemetry_snapshot()))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
 
             Ok(json!({
                 "status": "SUCCESS",
@@ -194,14 +192,13 @@ pub async fn dispatch_workflow_action(
                 "request_id": request_id,
                 "count": enriched.len(),
                 "workflows": enriched,
-                "telemetry": orch.workflow.telemetry_snapshot(),
+                "telemetry": telemetry,
             }))
         }
 
         "workflow.get" => {
             let wf_id = required_id(payload, "workflow_id")?;
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .get_workflow(wf_id)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("SUCCESS", &detail, request_id))
@@ -212,8 +209,7 @@ pub async fn dispatch_workflow_action(
             let appr_id = required_id(payload, "approval_id")?;
             let actor = resolve_authorized_actor(orch, payload)?;
             let session_id = str_field(payload, "session_id");
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .approve_step(wf_id, appr_id, &actor, session_id)
                 .map_err(|e| e.to_string())?;
 
@@ -227,20 +223,18 @@ pub async fn dispatch_workflow_action(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if wait {
-                    let done = orch
-                        .workflow
+                    let done = wf_eng
                         .execute_workflow_blocking(wf_id)
                         .await
                         .map_err(|e| e.to_string())?;
                     return Ok(detail_payload("APPROVED", &done, request_id));
                 }
-                orch.workflow
+                wf_eng
                     .spawn_execution(wf_id)
                     .map_err(|e| e.to_string())?;
             }
 
-            let latest = orch
-                .workflow
+            let latest = wf_eng
                 .get_workflow(wf_id)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("APPROVED", &latest, request_id))
@@ -251,8 +245,7 @@ pub async fn dispatch_workflow_action(
             let appr_id = required_id(payload, "approval_id")?;
             let actor = resolve_authorized_actor(orch, payload)?;
             let reason = str_field(payload, "reason");
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .reject_step(wf_id, appr_id, &actor, reason)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("REJECTED", &detail, request_id))
@@ -261,8 +254,7 @@ pub async fn dispatch_workflow_action(
         "workflow.pause" => {
             let wf_id = required_id(payload, "workflow_id")?;
             let actor = resolve_authorized_actor(orch, payload)?;
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .pause_workflow(wf_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("PAUSED", &detail, request_id))
@@ -275,8 +267,7 @@ pub async fn dispatch_workflow_action(
                 .get("wait")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .resume_workflow(wf_id, &actor, wait)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -286,8 +277,7 @@ pub async fn dispatch_workflow_action(
         "workflow.cancel" => {
             let wf_id = required_id(payload, "workflow_id")?;
             let actor = resolve_authorized_actor(orch, payload)?;
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .cancel_workflow(wf_id, &actor)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("CANCELLED", &detail, request_id))
@@ -297,8 +287,7 @@ pub async fn dispatch_workflow_action(
             let wf_id = required_id(payload, "workflow_id")?;
             let step_id = required_id(payload, "step_id")?;
             let actor = resolve_authorized_actor(orch, payload)?;
-            let detail = orch
-                .workflow
+            let detail = wf_eng
                 .retry_step(wf_id, step_id, &actor)
                 .map_err(|e| e.to_string())?;
 
@@ -312,20 +301,18 @@ pub async fn dispatch_workflow_action(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 if wait {
-                    let done = orch
-                        .workflow
+                    let done = wf_eng
                         .execute_workflow_blocking(wf_id)
                         .await
                         .map_err(|e| e.to_string())?;
                     return Ok(detail_payload("RETRY_QUEUED", &done, request_id));
                 }
-                orch.workflow
+                wf_eng
                     .spawn_execution(wf_id)
                     .map_err(|e| e.to_string())?;
             }
 
-            let latest = orch
-                .workflow
+            let latest = wf_eng
                 .get_workflow(wf_id)
                 .map_err(|e| e.to_string())?;
             Ok(detail_payload("RETRY_QUEUED", &latest, request_id))
@@ -343,8 +330,7 @@ pub async fn dispatch_workflow_action(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(200)
                 .clamp(1, 500) as usize;
-            let events = orch
-                .workflow
+            let events = wf_eng
                 .get_events(wf_id, since_seq, limit)
                 .map_err(|e| e.to_string())?;
             Ok(json!({
@@ -361,7 +347,7 @@ pub async fn dispatch_workflow_action(
             "status": "SUCCESS",
             "schema_version": CURRENT_PLAN_SCHEMA_VERSION,
             "request_id": request_id,
-            "telemetry": orch.workflow.telemetry_snapshot(),
+            "telemetry": wf_eng.telemetry_snapshot(),
             "gpu": orch.gpu.snapshot(),
         })),
 

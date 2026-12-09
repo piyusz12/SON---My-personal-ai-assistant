@@ -53,8 +53,8 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string dataDirectoryPath = SonPaths.DataDirectory;
         [ObservableProperty] private string logsDirectoryPath = SonPaths.LogsDirectory;
         [ObservableProperty] private string screenshotsDirectoryPath = SonPaths.ScreenshotsDirectory;
-        [ObservableProperty] private string hardwareSpecs = "AMD Ryzen 7 7840HS (16 Threads) | NVIDIA RTX 4060 Laptop GPU (8 GB VRAM) | 16 GB RAM";
-        [ObservableProperty] private string appVersion = "SON Desktop V5.2 (.NET 8 WPF + Local Rust Core)";
+        [ObservableProperty] private string hardwareSpecs = "Detecting local hardware telemetry...";
+        [ObservableProperty] private string appVersion = "SON Desktop V6.0 (.NET 8 WPF + Local Rust Core)";
         [ObservableProperty] private string backendStatus = "Checking...";
         [ObservableProperty] private string maintenanceMessage = string.Empty;
 
@@ -162,6 +162,7 @@ namespace SON.Desktop.ViewModels
                 reducedMotion = _themeService.ReducedMotion;
                 selectedFontScale = _themeService.FontScale;
                 foreach (var ac in _themeService.AvailableAccents) AvailableAccents.Add(ac);
+                _themeService.PreferencesChanged += (_, _) => UiThread.Run(SyncFromThemeService);
             }
             else
             {
@@ -385,12 +386,31 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        private void SyncFromThemeService()
+        {
+            if (_themeService == null) return;
+            _isLoadingSettings = true;
+            try
+            {
+                SelectedTheme = _themeService.ThemePreference;
+                SelectedAccent = _themeService.CurrentAccent;
+                CustomAccentHex = _themeService.CustomAccentHex;
+                ReducedMotion = _themeService.ReducedMotion;
+                SelectedFontScale = _themeService.FontScale;
+            }
+            finally
+            {
+                _isLoadingSettings = false;
+            }
+        }
+
         private async Task RefreshLivePreferencesDataAsync()
         {
             try
             {
                 var models = await _ipcClient.ListModelsAsync();
                 var st = await _ipcClient.GetRuntimeStatusAsync();
+                var tel = await _ipcClient.GetTelemetryAsync();
                 UiThread.Run(() =>
                 {
                     if (models != null && models.Models.Count > 0)
@@ -405,6 +425,14 @@ namespace SON.Desktop.ViewModels
                         SelectedRuntimeMode = DisplayRuntimeModeKey(st.Limits.ConfiguredMode);
                         _isLoadingSettings = false;
                         RuntimeGovernorSummary = $"Mode: {st.Limits.EffectiveMode} (requested: {st.Limits.ConfiguredMode}) | Pressure: {st.Limits.PressureState} | Workflows<= {st.Limits.MaxConcurrentWorkflows} | Inference<= {st.Limits.MaxConcurrentInference}";
+                    }
+
+                    if (tel != null && tel.RamTotalBytes > 0)
+                    {
+                        string gpuPart = tel.VramTotalBytes > 0
+                            ? $"GPU VRAM {tel.VramUsedGb:F1} / {tel.VramTotalGb:F1} GB ({tel.GpuPercent:F0}%)"
+                            : "No discrete GPU VRAM reported";
+                        HardwareSpecs = $"{Environment.ProcessorCount} Logical CPUs | {tel.RamTotalGb:F1} GB RAM | {gpuPart} | Ollama: {(tel.OllamaActive ? "Active" : "Offline")}";
                     }
                 });
             }

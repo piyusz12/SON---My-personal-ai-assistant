@@ -35,6 +35,20 @@ const WINDOWS_SERIALIZED_TOOLS: &[&str] = &[
     "snap_window",
     "uia_invoke_element",
     "uia_set_element_value",
+    "uia_toggle_element",
+    "uia_select_element",
+    "uia_expand_element",
+    "uia_collapse_element",
+    "uia_scroll_element",
+    "notepad_write_text",
+    "calculator_click_button",
+    "visual_ground_and_click",
+    "visual_ground_and_type",
+    "visual_hotkey",
+    "computer.click",
+    "computer.type",
+    "computer.hotkey",
+    "computer.press_key",
 ];
 
 /// Terminal outcome state of a single `ActionExecutor::execute` call.
@@ -182,7 +196,12 @@ impl ActionExecutor {
             }
         }
         let needs_lock = WINDOWS_SERIALIZED_TOOLS.contains(&tool_name);
-        let timeout_dur = Duration::from_secs_f64(def.timeout_seconds.clamp(1.0, 300.0));
+        let timeout_secs = if def.timeout_seconds.is_finite() {
+            def.timeout_seconds.clamp(1.0, 300.0)
+        } else {
+            30.0
+        };
+        let timeout_dur = Duration::from_secs_f64(timeout_secs);
 
         let exec_res = if needs_lock {
             let _guard = self.windows_lock.lock().await;
@@ -216,7 +235,12 @@ impl ActionExecutor {
                 status: ActionStatus::Error,
                 risk: decision.risk_tier,
                 result: None,
-                error: Some(e.to_string()),
+                error: Some(
+                    redact_secrets(&Value::String(e.to_string()))
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
                 approval_id: decision.approval_id,
                 duration_ms: start.elapsed().as_secs_f64() * 1000.0,
                 deduplicated: false,
@@ -237,6 +261,10 @@ impl ActionExecutor {
         };
 
         if outcome.status == ActionStatus::Executed {
+            if self.recent_calls.len() >= 128 {
+                self.recent_calls
+                    .retain(|_, v| v.0.elapsed().as_secs_f64() < DEDUP_WINDOW_SECS * 4.0);
+            }
             self.recent_calls
                 .insert(dedup_key, (Instant::now(), outcome.clone()));
         }

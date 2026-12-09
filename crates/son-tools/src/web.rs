@@ -79,6 +79,7 @@ fn is_forbidden_ip(ip: IpAddr) -> bool {
                 || v6.is_unspecified()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_forbidden_ip(IpAddr::V4(v4)))
         }
     }
 }
@@ -162,7 +163,7 @@ impl WebClient {
             .pool_max_idle_per_host(6)
             .pool_idle_timeout(Duration::from_secs(60))
             .user_agent("SON-Rust-Assistant/3.0")
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| Client::new());
         Self {
@@ -171,7 +172,7 @@ impl WebClient {
         }
     }
 
-    /// Fetches a public URL, re-checks the post-redirect URL for SSRF, extracts text, and fences it.
+    /// Fetches a public URL, validating each redirect hop upfront before following, extracts text, and fences it.
     pub async fn fetch_page_text(
         &self,
         raw_url: &str,
@@ -180,11 +181,29 @@ impl WebClient {
         if !self.internet_enabled {
             return Err(WebError::InternetDisabled);
         }
-        let validated = validate_public_url(raw_url, true)?;
-        let resp = self.http.get(validated.clone()).send().await?;
-        // Re-validate final URL after HTTP redirects (up to 3 hops) to block redirect-to-localhost SSRF.
-        let final_url = resp.url().to_string();
-        validate_public_url(&final_url, false)?;
+        let mut current = validate_public_url(raw_url, true)?;
+        let mut resp = self.http.get(current.clone()).send().await?;
+        for _hop in 0..3 {
+            if !resp.status().is_redirection() {
+                break;
+            }
+            let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
+                break;
+            };
+            let next_url = current.join(loc).map_err(|e| WebError::SsrfBlocked {
+                url: loc.to_string(),
+                reason: format!("Invalid redirect URL: {e}"),
+            })?;
+            current = validate_public_url(next_url.as_str(), true)?;
+            resp = self.http.get(current.clone()).send().await?;
+        }
+        if resp.status().is_redirection() {
+            return Err(WebError::SsrfBlocked {
+                url: current.to_string(),
+                reason: "Too many HTTP redirects".to_string(),
+            });
+        }
+        let final_url = current.to_string();
 
         let html_body = resp.text().await?;
         let text = extract_readable_text(&html_body);
@@ -260,8 +279,15 @@ impl WebClient {
                     .and_then(|v| v.get("value"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("Clear");
-                return Ok(format!(
+                let summary = format!(
                     "Weather for {area}: {desc}, {temp}°C (feels like {feels}°C), Humidity {humidity}%"
+                );
+                return Ok(wrap_untrusted_content(
+                    &summary,
+                    &target_url,
+                    "weather",
+                    "web_client",
+                    None,
                 ));
             }
         }

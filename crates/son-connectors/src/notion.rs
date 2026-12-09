@@ -39,7 +39,8 @@ impl NotionClient {
     }
 
     pub async fn get_page(&self, token: &str, page_id: &str) -> Result<Value, ConnectorError> {
-        let url = format!("{}/pages/{}", self.http.base_url, page_id.trim());
+        let seg: String = url::form_urlencoded::byte_serialize(page_id.trim().as_bytes()).collect();
+        let url = format!("{}/pages/{seg}", self.http.base_url);
         self.http.get_json(&url, token, NOTION_HEADERS).await
     }
 

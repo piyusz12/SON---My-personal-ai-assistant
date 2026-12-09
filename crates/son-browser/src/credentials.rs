@@ -128,6 +128,10 @@ impl PersistentProfileRegistry {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Non-secret metadata binding a logical credential handle to an authorized web origin.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BrowserCredentialBinding {
@@ -135,7 +139,7 @@ pub struct BrowserCredentialBinding {
     pub label: String,
     pub origin_host: String,
     pub username_hint: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub require_https: bool,
     pub created_at: String,
 }
@@ -216,7 +220,9 @@ impl BrowserCredentialBroker {
         let _g = self.lock.lock();
         let mut map = self.load_bindings();
         let existed = map.remove(binding_id.trim()).is_some();
-        let _ = self.vault.set_secret(binding_id.trim(), "");
+        self.vault
+            .set_secret(binding_id.trim(), "")
+            .map_err(|e| format!("Failed wiping DPAPI browser credential: {e}"))?;
         self.save_bindings(&map)?;
         Ok(existed)
     }
@@ -249,12 +255,19 @@ impl BrowserCredentialBroker {
             .host_str()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let allowed_host = &binding.origin_host;
-        let origin_ok = page_host == *allowed_host
-            || page_host.ends_with(&format!(".{allowed_host}"));
+        let page_authority = parsed
+            .port()
+            .map(|p| format!("{page_host}:{p}"))
+            .unwrap_or_else(|| page_host.clone());
+        let allowed_raw = binding.origin_host.trim().to_ascii_lowercase();
+        let origin_ok = if allowed_raw.contains(':') {
+            page_authority == allowed_raw
+        } else {
+            page_host == allowed_raw
+        };
         if !origin_ok {
             return Err(format!(
-                "Origin mismatch: binding '{binding_id}' is bound to '{allowed_host}', not '{page_host}'."
+                "Origin mismatch: binding '{binding_id}' is bound strictly to '{allowed_raw}', not '{page_authority}'."
             ));
         }
 

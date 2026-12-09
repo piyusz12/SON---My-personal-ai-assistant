@@ -92,11 +92,15 @@ impl GoogleCalendarClient {
         max_results: u32,
         page_token: Option<&str>,
     ) -> Result<Value, ConnectorError> {
-        let cal = if calendar_id.trim().is_empty() {
-            "primary"
-        } else {
-            calendar_id.trim()
-        };
+        let cal: String = url::form_urlencoded::byte_serialize(
+            if calendar_id.trim().is_empty() {
+                "primary"
+            } else {
+                calendar_id.trim()
+            }
+            .as_bytes(),
+        )
+        .collect();
         let limit = max_results.clamp(1, 50);
         let mut url = format!(
             "{}/calendars/{cal}/events?maxResults={limit}&singleEvents=true&orderBy=startTime",
@@ -140,11 +144,15 @@ impl GoogleCalendarClient {
         end_rfc3339: &str,
         description: Option<&str>,
     ) -> Result<Value, ConnectorError> {
-        let cal = if calendar_id.trim().is_empty() {
-            "primary"
-        } else {
-            calendar_id.trim()
-        };
+        let cal: String = url::form_urlencoded::byte_serialize(
+            if calendar_id.trim().is_empty() {
+                "primary"
+            } else {
+                calendar_id.trim()
+            }
+            .as_bytes(),
+        )
+        .collect();
         let url = format!("{}/calendars/{cal}/events", self.base_url);
         let mut payload = json!({
             "summary": summary,

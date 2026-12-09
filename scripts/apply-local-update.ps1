@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$ExpectedSha256,
     [string]$ManifestPath,
-    [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA 'Programs\SON V3'),
+    [string]$InstallDirectory = (Join-Path $env:LOCALAPPDATA 'Programs\SON V6'),
     [string]$DataRoot = (Join-Path $env:LOCALAPPDATA 'SON'),
     [switch]$Execute,
     [switch]$AllowUnsigned,

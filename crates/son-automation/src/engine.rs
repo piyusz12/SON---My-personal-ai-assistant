@@ -747,6 +747,35 @@ impl AutomationEngine {
         is_manual_run: bool,
         wait: bool,
     ) -> Result<RoutineRunRecord, AutomationError> {
+        self.dispatch_trigger_inner(
+            routine_id,
+            trigger_event_id,
+            trigger_source,
+            idempotency_key,
+            scheduled_ts,
+            payload,
+            recursion_depth,
+            is_manual_run,
+            wait,
+            false,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_trigger_inner(
+        self: &Arc<Self>,
+        routine_id: &str,
+        trigger_event_id: &str,
+        trigger_source: &str,
+        idempotency_key: &str,
+        scheduled_ts: Option<String>,
+        payload: Value,
+        recursion_depth: u32,
+        is_manual_run: bool,
+        wait: bool,
+        is_dequeued: bool,
+    ) -> Result<RoutineRunRecord, AutomationError> {
         let trigger_start = Instant::now();
         let mut routine = self.store.get_routine(routine_id)?;
 
@@ -773,10 +802,11 @@ impl AutomationEngine {
             )));
         }
 
-        // Durable idempotency deduplication
-        if !self
-            .store
-            .claim_idempotency_key(idempotency_key, routine_id, routine.version)?
+        // Durable idempotency deduplication (skipped only when draining an already-admitted queue item).
+        if !is_dequeued
+            && !self
+                .store
+                .claim_idempotency_key(idempotency_key, routine_id, routine.version)?
         {
             self.dedup_suppressed.fetch_add(1, Ordering::Relaxed);
             let _ = self.store.append_event(
@@ -941,34 +971,81 @@ impl AutomationEngine {
             }
         }
 
-        // Create active Run ledger record
-        let run_id = format!("rrun_{}", Uuid::new_v4().simple());
-        let corr_id = format!("corr_{run_id}");
-        let run = RoutineRunRecord {
-            run_id: run_id.clone(),
-            routine_id: routine.routine_id.clone(),
-            routine_version: routine.version,
-            trigger_event_id: trigger_event_id.to_string(),
-            trigger_source: trigger_source.to_string(),
-            idempotency_key: idempotency_key.to_string(),
-            trigger_timestamp: now.to_rfc3339(),
-            scheduled_timestamp: scheduled_ts,
-            started_at: Some(now.to_rfc3339()),
-            completed_at: None,
-            workflow_id: None,
-            state: RoutineRunState::Running,
-            result_summary: None,
-            approval_state: None,
-            approval_id: None,
-            failure_info: None,
-            retry_count: 0,
-            recursion_depth,
-            resource_usage_json: json!({ "trigger_payload_bytes": payload_bytes }),
-            correlation_id: corr_id.clone(),
-            created_at: now.to_rfc3339(),
-            updated_at: now.to_rfc3339(),
+        // Create or promote Run ledger record cleanly so BoundedQueue runs never strand in 'Queued'.
+        let (run_id, corr_id, run) = if is_dequeued {
+            if let Some(mut promoted) = self
+                .store
+                .find_queued_run_by_idempotency(routine_id, idempotency_key)?
+            {
+                let rid = promoted.run_id.clone();
+                let cid = promoted.correlation_id.clone();
+                promoted.state = RoutineRunState::Running;
+                promoted.started_at = Some(now.to_rfc3339());
+                promoted.result_summary = None;
+                promoted.resource_usage_json = json!({ "trigger_payload_bytes": payload_bytes });
+                promoted.updated_at = now.to_rfc3339();
+                self.store.update_run(&promoted)?;
+                (rid, cid, promoted)
+            } else {
+                let run_id = format!("rrun_{}", Uuid::new_v4().simple());
+                let corr_id = format!("corr_{run_id}");
+                let run = RoutineRunRecord {
+                    run_id: run_id.clone(),
+                    routine_id: routine.routine_id.clone(),
+                    routine_version: routine.version,
+                    trigger_event_id: trigger_event_id.to_string(),
+                    trigger_source: trigger_source.to_string(),
+                    idempotency_key: idempotency_key.to_string(),
+                    trigger_timestamp: now.to_rfc3339(),
+                    scheduled_timestamp: scheduled_ts,
+                    started_at: Some(now.to_rfc3339()),
+                    completed_at: None,
+                    workflow_id: None,
+                    state: RoutineRunState::Running,
+                    result_summary: None,
+                    approval_state: None,
+                    approval_id: None,
+                    failure_info: None,
+                    retry_count: 0,
+                    recursion_depth,
+                    resource_usage_json: json!({ "trigger_payload_bytes": payload_bytes }),
+                    correlation_id: corr_id.clone(),
+                    created_at: now.to_rfc3339(),
+                    updated_at: now.to_rfc3339(),
+                };
+                self.store.insert_run(&run)?;
+                (run_id, corr_id, run)
+            }
+        } else {
+            let run_id = format!("rrun_{}", Uuid::new_v4().simple());
+            let corr_id = format!("corr_{run_id}");
+            let run = RoutineRunRecord {
+                run_id: run_id.clone(),
+                routine_id: routine.routine_id.clone(),
+                routine_version: routine.version,
+                trigger_event_id: trigger_event_id.to_string(),
+                trigger_source: trigger_source.to_string(),
+                idempotency_key: idempotency_key.to_string(),
+                trigger_timestamp: now.to_rfc3339(),
+                scheduled_timestamp: scheduled_ts,
+                started_at: Some(now.to_rfc3339()),
+                completed_at: None,
+                workflow_id: None,
+                state: RoutineRunState::Running,
+                result_summary: None,
+                approval_state: None,
+                approval_id: None,
+                failure_info: None,
+                retry_count: 0,
+                recursion_depth,
+                resource_usage_json: json!({ "trigger_payload_bytes": payload_bytes }),
+                correlation_id: corr_id.clone(),
+                created_at: now.to_rfc3339(),
+                updated_at: now.to_rfc3339(),
+            };
+            self.store.insert_run(&run)?;
+            (run_id, corr_id, run)
         };
-        self.store.insert_run(&run)?;
         let _ = self.store.append_event(
             &run_id,
             &routine.routine_id,
@@ -1827,7 +1904,7 @@ impl AutomationEngine {
             }
             self.store.pop_queued_trigger(&q.queue_id)?;
             if self
-                .dispatch_trigger(
+                .dispatch_trigger_inner(
                     &q.routine_id,
                     &q.trigger_event_id,
                     &q.trigger_source,
@@ -1837,6 +1914,7 @@ impl AutomationEngine {
                     q.recursion_depth,
                     false,
                     wait,
+                    true,
                 )
                 .await
                 .is_ok()

@@ -105,8 +105,10 @@ impl GitHubClient {
         };
         let pg = page.max(1);
         let limit = per_page.clamp(1, 50);
+        let enc_owner: String = url::form_urlencoded::byte_serialize(owner.trim().as_bytes()).collect();
+        let enc_repo: String = url::form_urlencoded::byte_serialize(repo.trim().as_bytes()).collect();
         let url = format!(
-            "{}/repos/{owner}/{repo}/issues?state={clean_state}&per_page={limit}&page={pg}",
+            "{}/repos/{enc_owner}/{enc_repo}/issues?state={clean_state}&per_page={limit}&page={pg}",
             self.base_url
         );
         let raw = self.get_json(&url, token).await?;
@@ -136,7 +138,9 @@ impl GitHubClient {
         title: &str,
         body: Option<&str>,
     ) -> Result<Value, ConnectorError> {
-        let url = format!("{}/repos/{owner}/{repo}/issues", self.base_url);
+        let enc_owner: String = url::form_urlencoded::byte_serialize(owner.trim().as_bytes()).collect();
+        let enc_repo: String = url::form_urlencoded::byte_serialize(repo.trim().as_bytes()).collect();
+        let url = format!("{}/repos/{enc_owner}/{enc_repo}/issues", self.base_url);
         let mut payload = json!({ "title": title });
         if let Some(b) = body {
             payload["body"] = json!(b);

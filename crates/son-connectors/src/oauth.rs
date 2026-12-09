@@ -274,7 +274,11 @@ impl OAuthFlowManager {
                 };
 
                 let mut buf = [0u8; 8192];
-                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(0);
                 if n == 0 {
                     continue;
                 }
@@ -742,7 +746,7 @@ pub fn is_token_expired(ts: &OAuthTokenSet, skew_secs: i64) -> bool {
     if let Ok(dt) = DateTime::parse_from_rfc3339(exp) {
         dt.with_timezone(&Utc) <= Utc::now() + ChronoDuration::seconds(skew_secs)
     } else {
-        false
+        true
     }
 }
 

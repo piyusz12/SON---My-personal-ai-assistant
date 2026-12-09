@@ -55,7 +55,6 @@ const APPROVED_SHELL_BINARIES: &[&str] = &[
     "git",
     "docker",
     "code",
-    "code.cmd",
     "powershell",
     "powershell.exe",
     "python",
@@ -64,9 +63,14 @@ const APPROVED_SHELL_BINARIES: &[&str] = &[
 const FORBIDDEN_PS_PATTERNS: &[&str] = &[
     "-encodedcommand",
     "-enc",
+    "-ec",
+    "-e ",
     "downloadstring",
     "invoke-expression",
     "iex ",
+    "iex(",
+    "irm ",
+    "iwr ",
     "set-executionpolicy",
     "start-process",
     "net.webclient",
@@ -92,8 +96,17 @@ impl ControlledShellRunner {
 
     /// Validate `binary` against `APPROVED_SHELL_BINARIES` and scan `args` for injection/PowerShell risks.
     pub fn validate_args(binary: &str, args: &[String]) -> Result<(), ShellError> {
-        // Normalize full paths (e.g., `C:\Windows\...\powershell.exe`) down to lowercase filename.
-        let clean_bin = Path::new(binary)
+        let p = Path::new(binary);
+        if p.components().count() > 1 {
+            let norm_path = binary.replace('/', "\\").to_ascii_lowercase();
+            let system_root = std::env::var("SystemRoot")
+                .unwrap_or_else(|_| r"C:\Windows".to_string())
+                .to_ascii_lowercase();
+            if !norm_path.starts_with(&system_root) {
+                return Err(ShellError::UnapprovedExecutable(binary.to_string()));
+            }
+        }
+        let clean_bin = p
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(binary)
@@ -150,17 +163,26 @@ impl ControlledShellRunner {
         }
 
         let start = Instant::now();
-        let child = cmd.spawn()?;
-        let _job_guard = child.id().and_then(|pid| {
+        let mut child = cmd.spawn()?;
+        let _job_guard = {
+            let pid = child.id().ok_or_else(|| {
+                std::io::Error::other("Spawned child process missing PID for WinJobObject isolation")
+            })?;
             let job = crate::job_object::WinJobObject::create(crate::job_object::JobObjectLimits {
                 kill_on_job_close: true,
                 memory_limit_mb: Some(1024),
                 active_process_limit: Some(4),
             })
-            .ok()?;
-            let _ = job.assign_pid(pid);
-            Some(job)
-        });
+            .map_err(|e| std::io::Error::other(format!("WinJobObject creation failed: {e}")))?;
+            if let Err(e) = job.assign_pid(pid) {
+                let _ = child.start_kill();
+                return Err(ShellError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("WinJobObject assign_pid failed: {e}"),
+                )));
+            }
+            job
+        };
         let out = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait_with_output())
             .await
             .map_err(|_| ShellError::Timeout(timeout_secs))??;

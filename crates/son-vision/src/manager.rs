@@ -429,6 +429,10 @@ impl VisionManager {
                     if lower.contains("local-only")
                         || lower.contains("privacy")
                         || lower.contains("confirmation")
+                        || lower.contains("budget")
+                        || lower.contains("quota")
+                        || lower.contains("unsupported")
+                        || lower.contains("capability")
                     {
                         return Err(VisionError::Model(hook_err));
                     }

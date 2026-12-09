@@ -19,6 +19,7 @@ pub enum SkillKind {
 
 /// Canonical least-privilege skill permission scopes checked at execution time.
 pub const KNOWN_SKILL_PERMISSIONS: &[&str] = &[
+    "read_only",
     "read_workspace",
     "write_workspace",
     "web_search",
@@ -150,15 +151,32 @@ impl SkillsManager {
         permissions: Vec<String>,
     ) -> Result<V5SkillRecord, String> {
         validate_skill_id(skill_id)?;
+        let proposal = SkillProposal {
+            skill_id: skill_id.to_string(),
+            name: sanitize_frontmatter_scalar(name),
+            description: sanitize_frontmatter_scalar(description),
+            instructions: instructions.to_string(),
+            triggers: triggers.into_iter().map(|t| sanitize_frontmatter_scalar(&t)).collect(),
+            permissions: permissions.into_iter().map(|p| sanitize_frontmatter_scalar(&p)).collect(),
+            worker_script: None,
+        };
+        let report = self.analyze_skill_proposal(&proposal);
+        if !report.safe_to_proceed {
+            return Err(format!(
+                "Skill validation rejected '{}': {}",
+                proposal.skill_id,
+                report.blockers.join("; ")
+            ));
+        }
         let dir = self.profile_skills_dir.join(skill_id);
         fs::create_dir_all(&dir).map_err(|e| format!("Failed creating skill directory: {e}"))?;
         let md_path = dir.join("SKILL.md");
-        let trig_csv = triggers.join(", ");
-        let perm_csv = permissions.join(", ");
+        let trig_csv = proposal.triggers.join(", ");
+        let perm_csv = proposal.permissions.join(", ");
         let content = format!(
             "---\nname: {}\ndescription: {}\ntriggers: [{}]\npermissions: [{}]\n---\n\n{}\n",
-            name.trim(),
-            description.trim(),
+            proposal.name,
+            proposal.description,
             trig_csv,
             perm_csv,
             instructions.trim()
@@ -323,14 +341,19 @@ impl SkillsManager {
             return Err(format!("Skill '{skill_id}' is disabled."));
         }
         if skill.permissions.is_empty() {
-            return Ok(());
+            return Err(format!(
+                "Skill '{skill_id}' has no declared permissions (least-privilege fail closed)."
+            ));
         }
         let required_perm = required_permission_for_tool(tool_name);
-        if skill
-            .permissions
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(required_perm))
-        {
+        let read_only_grant = matches!(
+            required_perm,
+            "read_workspace" | "web_search" | "browser_read" | "connector_read"
+        );
+        if skill.permissions.iter().any(|p| {
+            p.eq_ignore_ascii_case(required_perm)
+                || (read_only_grant && p.eq_ignore_ascii_case("read_only"))
+        }) {
             Ok(())
         } else {
             Err(format!(
@@ -340,21 +363,46 @@ impl SkillsManager {
     }
 }
 
+fn sanitize_frontmatter_scalar(raw: &str) -> String {
+    raw.replace(['\r', '\n'], " ")
+        .replace("---", "-")
+        .trim()
+        .to_string()
+}
+
 fn required_permission_for_tool(tool_name: &str) -> &'static str {
     let l = tool_name.to_ascii_lowercase();
-    if l.starts_with("web_") {
+    if l.starts_with("web_") || l == "fetch_webpage" {
         "web_search"
-    } else if l.starts_with("browser_") {
+    } else if l.starts_with("browser_") || l.starts_with("browser.") {
         "browser_read"
     } else if l.starts_with("py.") {
         "python_document"
     } else if l.starts_with("conn.") {
-        if l.contains("create_") || l.contains("send_") || l.contains("post_") || l.contains("upload_") {
+        if l.contains("create_")
+            || l.contains("send_")
+            || l.contains("post_")
+            || l.contains("upload_")
+            || l.contains("delete_")
+            || l.contains("update_")
+        {
             "connector_write"
         } else {
             "connector_read"
         }
-    } else if l.contains("write") || l.contains("edit") || l.contains("delete") {
+    } else if l.contains("write")
+        || l.contains("edit")
+        || l.contains("delete")
+        || l.contains("create_file")
+        || l.contains("create_directory")
+        || l.contains("create_office")
+        || l.contains("create_excel")
+        || l.contains("move_path")
+        || l.contains("copy_path")
+        || l.contains("extract_zip")
+        || l.contains("compress_folder")
+        || l.starts_with("save_")
+    {
         "write_workspace"
     } else {
         "read_workspace"

@@ -380,6 +380,29 @@ impl AutomationStore {
         parse_run_row(row)
     }
 
+    pub fn find_queued_run_by_idempotency(
+        &self,
+        routine_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<RoutineRunRecord>, AutomationError> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT run_id, routine_id, routine_version, trigger_event_id, trigger_source,
+                    idempotency_key, trigger_timestamp, scheduled_timestamp, started_at, completed_at,
+                    workflow_id, state, result_summary, approval_state, approval_id, failure_info,
+                    retry_count, recursion_depth, resource_usage_json, correlation_id, created_at, updated_at
+             FROM routine_runs
+             WHERE routine_id = ?1 AND idempotency_key = ?2 AND state = 'Queued'
+             ORDER BY created_at DESC LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![routine_id, idempotency_key])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(parse_run_row(row)?))
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn list_runs_for_routine(
         &self,
         routine_id: &str,

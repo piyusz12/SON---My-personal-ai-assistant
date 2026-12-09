@@ -494,7 +494,17 @@ impl SonOrchestrator {
                 Box::pin(async move {
                     let prof = o.v5.profiles.active_profile();
                     let state = o.v5.state_for_profile(&prof.profile_id, &o.registry)?;
-                    let model = o.vision.active_vision_model();
+                    let vision_provider = state
+                        .providers
+                        .task_routing_map()
+                        .get(&TaskRole::Vision)
+                        .cloned()
+                        .unwrap_or_else(|| state.providers.active_provider_id());
+                    let model = if vision_provider.contains("ollama") {
+                        o.vision.active_vision_model()
+                    } else {
+                        String::new()
+                    };
                     let req = UnifiedChatRequest {
                         task_role: TaskRole::Vision,
                         model,
@@ -1291,8 +1301,10 @@ impl SonOrchestrator {
         self.supervision
             .record_shutdown_step("7_flush_audit_records", 0.0, "ok");
 
-        let _ = self.memory.structured.checkpoint_wal();
-        let _ = self.memory.vectors.checkpoint_wal();
+        let active_mem = self.active_memory();
+        let _ = active_mem.structured.checkpoint_wal();
+        let _ = active_mem.vectors.checkpoint_wal();
+        let _ = self.lease_store.release_lease("orchestrator_runtime", &self.boot_id);
         self.supervision
             .record_shutdown_step("8_checkpoint_databases", 0.0, "ok");
 
@@ -1825,14 +1837,14 @@ impl SonOrchestrator {
                     if let Some(emb) = embs.pop() {
                         if !emb.is_empty() {
                             let vec_id = orch
-                                .memory
+                                .active_memory()
                                 .remember_fact_with_embedding(&fact, cat, &emb)
                                 .map_err(|e| tool_err("remember_fact", e))?;
                             return Ok(json!({ "stored": true, "semantic_id": vec_id, "fact": fact, "category": cat }));
                         }
                     }
                 }
-                orch.memory
+                orch.active_memory()
                     .remember_fact(&fact, cat)
                     .map_err(|e| tool_err("remember_fact", e))?;
                 Ok(json!({ "stored": true, "fact": fact, "category": cat }))
@@ -1853,7 +1865,7 @@ impl SonOrchestrator {
                 let cat = args.get("category").and_then(|v| v.as_str());
                 let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
                 let facts = orch
-                    .memory
+                    .active_memory()
                     .structured
                     .get_facts(cat, limit)
                     .map_err(|e| tool_err("recall_facts", e))?;
@@ -1891,7 +1903,7 @@ impl SonOrchestrator {
                     .map_err(|e| tool_err("semantic_search", e))?;
                 let query_emb = embs.pop().unwrap_or_default();
                 let hits = orch
-                    .memory
+                    .active_memory()
                     .vectors
                     .query(col, &query_emb, top_k)
                     .map_err(|e| tool_err("semantic_search", e))?;
@@ -1914,7 +1926,7 @@ impl SonOrchestrator {
                     }
                 })?;
                 let deleted = orch
-                    .memory
+                    .active_memory()
                     .delete_fact_and_vector(id)
                     .map_err(|e| tool_err("delete_fact", e))?;
                 Ok(json!({ "deleted": deleted, "id": id }))
@@ -3090,6 +3102,41 @@ impl SonOrchestrator {
         // Fast-path deterministic execution for Tier 1/2 commands (0 LLM latency)
         if intent.intent == IntentType::Command {
             if let Some(ref tool) = intent.direct_tool {
+                // User-explicit read-only system queries bypass Ask-mode LLM tool blocking,
+                // while state-mutating fast-path actions (e.g. open_application) remain gated.
+                let allow_readonly_user_query = agent_mode == AgentMode::Ask
+                    && matches!(
+                        tool.as_str(),
+                        "list_open_windows"
+                            | "get_system_info"
+                            | "git_status"
+                            | "docker_list_containers"
+                    )
+                    && self
+                        .registry
+                        .get_definition(tool)
+                        .is_some_and(|d| d.enabled && d.risk_tier == RiskTier::Low);
+                if !allow_readonly_user_query {
+                    if let crate::agent_engine::PolicyMediationDecision::Denied { reason } =
+                        crate::agent_engine::PolicyMediator::mediate_tool_call(
+                            tool,
+                            agent_mode,
+                            &self.registry,
+                        )
+                    {
+                        let mut m = base_meta.clone();
+                        m.insert("execution_path".to_string(), json!("fast_path_blocked"));
+                        return InterfaceResponse {
+                            request_id: req.request_id.clone(),
+                            status: OrchestrationStatus::Blocked,
+                            response_text: reason,
+                            tool_results: Vec::new(),
+                            pending_approval: None,
+                            error: None,
+                            execution_metadata: m,
+                        };
+                    }
+                }
                 let res = self.router.route(tool, intent.direct_args, &exec_ctx).await;
                 let action_res = to_action_result(&res);
                 let ok = res.status == ExecutionStatus::Success;
@@ -3292,7 +3339,101 @@ impl SonOrchestrator {
             .or_else(|| self.active_model_override.read().clone())
             .unwrap_or_default();
 
-        let uses_profile_memory = privacy.memory_enabled && !mem_ctx_joined.is_empty();
+        let mut extra_ctx = String::new();
+        if !profile_rec.work_context.trim().is_empty()
+            || !profile_rec.project_context.trim().is_empty()
+        {
+            extra_ctx.push_str("\n\n[WORK & PROJECT CONTEXT]");
+            if !profile_rec.work_context.trim().is_empty() {
+                extra_ctx.push_str(&format!(
+                    "\nWork context: {}",
+                    profile_rec.work_context.trim()
+                ));
+            }
+            if !profile_rec.project_context.trim().is_empty() {
+                extra_ctx.push_str(&format!(
+                    "\nProject context: {}",
+                    profile_rec.project_context.trim()
+                ));
+            }
+        }
+        let mut loaded_private_thread_context = false;
+        if privacy.memory_enabled {
+            let mem_for_ctx = Arc::clone(&active_mem);
+            let conv_id_opt = req
+                .conversation_id
+                .as_deref()
+                .filter(|c| !c.trim().is_empty())
+                .map(str::to_string);
+            let msg_for_ctx = req.message.clone();
+            if let Ok((goals_sum, side_msgs, shared)) = tokio::task::spawn_blocking(move || {
+                let goals = mem_for_ctx
+                    .structured
+                    .active_goals_summary(5)
+                    .unwrap_or_default();
+                let (side, cross) = if let Some(ref cid) = conv_id_opt {
+                    (
+                        mem_for_ctx
+                            .structured
+                            .get_conversation_messages(cid, 6)
+                            .unwrap_or_default(),
+                        mem_for_ctx
+                            .structured
+                            .get_shared_cross_conversation_context(cid, &msg_for_ctx, 3)
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                (goals, side, cross)
+            })
+            .await
+            {
+                if !goals_sum.trim().is_empty() {
+                    loaded_private_thread_context = true;
+                    extra_ctx.push_str(&format!("\n\n[ACTIVE GOALS]\n{goals_sum}"));
+                }
+                if let Some(cid) = req
+                    .conversation_id
+                    .as_deref()
+                    .filter(|c| !c.trim().is_empty())
+                {
+                    if !side_msgs.is_empty() {
+                        loaded_private_thread_context = true;
+                        let lines: Vec<String> = side_msgs
+                            .iter()
+                            .map(|m| format!("{}: {}", m.role, m.content))
+                            .collect();
+                        extra_ctx.push_str(&format!(
+                            "\n\n[THREAD HISTORY ({cid})]\n{}",
+                            lines.join("\n")
+                        ));
+                    }
+                    if !shared.is_empty() {
+                        loaded_private_thread_context = true;
+                        let lines: Vec<String> = shared
+                            .iter()
+                            .map(|m| format!("- ({}): {}", m.conversation_id, m.content))
+                            .collect();
+                        extra_ctx.push_str(&format!(
+                            "\n\n[CROSS-CONVERSATION CONTEXT]\n{}",
+                            lines.join("\n")
+                        ));
+                    }
+                }
+            }
+        }
+        if !extra_ctx.is_empty() {
+            if let Some(sys_msg) = messages.first_mut() {
+                if sys_msg.role == "system" {
+                    let bounded_extra: String = extra_ctx.chars().take(6000).collect();
+                    sys_msg.content.push_str(&bounded_extra);
+                }
+            }
+        }
+
+        let uses_profile_memory = privacy.memory_enabled
+            && (!mem_ctx_joined.is_empty() || loaded_private_thread_context);
         let has_file_attachments = req
             .metadata
             .get("has_file_attachments")
@@ -3306,7 +3447,7 @@ impl SonOrchestrator {
 
         let mut tool_results = Vec::new();
         let mut pending_approval = None;
-        let max_turns = self.config.models.max_tool_turns.clamp(1, 6);
+        let max_turns = loop_guard.limits.max_iterations;
 
         for _turn in 0..max_turns {
             if cancel.is_cancelled() {
@@ -3361,52 +3502,6 @@ impl SonOrchestrator {
                     error: None,
                     execution_metadata: m,
                 };
-            }
-            if loop_guard.iterations_used == 1 {
-                if let Some(sys_msg) = messages.first_mut() {
-                    if sys_msg.role == "system" && !sys_msg.content.contains("[WORK & PROJECT CONTEXT]") {
-                        let mut extra = String::new();
-                        if !profile_rec.work_context.trim().is_empty()
-                            || !profile_rec.project_context.trim().is_empty()
-                        {
-                            extra.push_str("\n\n[WORK & PROJECT CONTEXT]");
-                            if !profile_rec.work_context.trim().is_empty() {
-                                extra.push_str(&format!("\nWork context: {}", profile_rec.work_context.trim()));
-                            }
-                            if !profile_rec.project_context.trim().is_empty() {
-                                extra.push_str(&format!("\nProject context: {}", profile_rec.project_context.trim()));
-                            }
-                        }
-                        if let Ok(goals_sum) = active_mem.structured.active_goals_summary(5) {
-                            if !goals_sum.trim().is_empty() {
-                                extra.push_str(&format!("\n\n[ACTIVE GOALS]\n{goals_sum}"));
-                            }
-                        }
-                        if let Some(cid) = req.conversation_id.as_deref().filter(|c| !c.trim().is_empty()) {
-                            if let Ok(side_msgs) = active_mem.structured.get_conversation_messages(cid, 6) {
-                                if !side_msgs.is_empty() {
-                                    let lines: Vec<String> = side_msgs
-                                        .iter()
-                                        .map(|m| format!("{}: {}", m.role, m.content))
-                                        .collect();
-                                    extra.push_str(&format!("\n\n[THREAD HISTORY ({cid})]\n{}", lines.join("\n")));
-                                }
-                            }
-                            if let Ok(shared) = active_mem.structured.get_shared_cross_conversation_context(cid, &req.message, 3) {
-                                if !shared.is_empty() {
-                                    let lines: Vec<String> = shared
-                                        .iter()
-                                        .map(|m| format!("- ({}): {}", m.conversation_id, m.content))
-                                        .collect();
-                                    extra.push_str(&format!("\n\n[CROSS-CONVERSATION CONTEXT]\n{}", lines.join("\n")));
-                                }
-                            }
-                        }
-                        if !extra.is_empty() {
-                            sys_msg.content.push_str(&extra);
-                        }
-                    }
-                }
             }
             let chat_req = UnifiedChatRequest {
                 task_role,
@@ -3887,10 +3982,13 @@ impl SonOrchestrator {
                 .await
         };
         if let Ok(synth_resp) = synth_res {
+            let _ = loop_guard.record_usage(&synth_resp.usage, synth_resp.estimated_cost_usd);
             if !synth_resp.content.trim().is_empty() {
                 final_text = synth_resp.content;
             }
         }
+        loop_guard.termination_reason =
+            crate::agent_engine::LoopTerminationReason::MaxIterationsReached;
         final_text = crate::agent_engine::ResponseComposer::compose_final_text(
             &final_text,
             &tool_results,

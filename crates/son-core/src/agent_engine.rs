@@ -989,7 +989,7 @@ pub fn classify_tool_contract(
     tool_name: &str,
 ) -> (StepType, IdempotencyClass, CompletionVerificationRule) {
     let lower = tool_name.to_ascii_lowercase();
-    if lower.starts_with("browser_") {
+    if lower.starts_with("browser.") || lower.starts_with("browser_") {
         return (
             StepType::BrowserAction,
             IdempotencyClass::NonIdempotentExternal,
@@ -1077,18 +1077,41 @@ impl PolicyMediator {
                 ),
             },
             AgentMode::Research => {
-                let allowed = tool_name.starts_with("web_")
-                    || tool_name.starts_with("browser_open")
-                    || tool_name.starts_with("browser_navigate")
-                    || tool_name.starts_with("browser_read")
-                    || tool_name.contains("read")
-                    || tool_name.contains("list_")
-                    || tool_name.contains("search")
-                    || (tool_name.starts_with("conn.")
-                        && !tool_name.contains("create_")
-                        && !tool_name.contains("send_")
-                        && !tool_name.contains("delete_")
-                        && !tool_name.contains("update_"));
+                let lower = tool_name.to_ascii_lowercase();
+                let is_browser_read = matches!(
+                    lower.as_str(),
+                    "browser.launch"
+                        | "browser.open_tab"
+                        | "browser.navigate"
+                        | "browser.inspect_page"
+                        | "browser.extract_text"
+                        | "browser.read_text"
+                        | "browser.screenshot"
+                        | "browser.list_tabs"
+                        | "browser_open"
+                        | "browser_navigate"
+                        | "browser_read"
+                );
+                let is_readonly_conn = lower.starts_with("conn.")
+                    && def.risk_tier == son_security::policy::RiskTier::Low
+                    && !lower.contains("create_")
+                    && !lower.contains("send_")
+                    && !lower.contains("post_")
+                    && !lower.contains("upload_")
+                    && !lower.contains("delete_")
+                    && !lower.contains("update_");
+                let allowed = lower.starts_with("web_")
+                    || lower == "fetch_webpage"
+                    || is_browser_read
+                    || lower.starts_with("read_")
+                    || lower.starts_with("get_")
+                    || lower.starts_with("list_")
+                    || lower.starts_with("search_")
+                    || matches!(
+                        lower.as_str(),
+                        "recall_facts" | "semantic_search" | "system_info" | "check_weather"
+                    )
+                    || is_readonly_conn;
                 if allowed {
                     PolicyMediationDecision::Allowed
                 } else {

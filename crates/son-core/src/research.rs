@@ -52,9 +52,25 @@ pub fn verify_generated_artifact(path: &Path) -> ArtifactVerificationReport {
         };
     }
 
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
+    let mut bytes = Vec::new();
+    let max_read = 1_048_576u64;
+    let file = match fs::File::open(path) {
+        Ok(f) => f,
         Err(e) => {
+            return ArtifactVerificationReport {
+                path: path_str,
+                exists: true,
+                non_empty: true,
+                byte_size: meta.len(),
+                format: ext,
+                structurally_valid: false,
+                detail: format!("Failed opening artifact file: {e}"),
+            };
+        }
+    };
+    {
+        use std::io::Read;
+        if let Err(e) = file.take(max_read).read_to_end(&mut bytes) {
             return ArtifactVerificationReport {
                 path: path_str,
                 exists: true,
@@ -65,11 +81,24 @@ pub fn verify_generated_artifact(path: &Path) -> ArtifactVerificationReport {
                 detail: format!("Failed reading artifact bytes: {e}"),
             };
         }
-    };
+    }
 
     let (valid, detail) = match ext.as_str() {
         "pdf" => {
-            if bytes.starts_with(b"%PDF-") && bytes.windows(5).any(|w| w == b"%%EOF") {
+            let has_eof = if meta.len() > max_read {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut tail = Vec::new();
+                if let Ok(mut f) = fs::File::open(path) {
+                    let start = meta.len().saturating_sub(2048);
+                    if f.seek(SeekFrom::Start(start)).is_ok() {
+                        let _ = f.take(2048).read_to_end(&mut tail);
+                    }
+                }
+                tail.windows(5).any(|w| w == b"%%EOF")
+            } else {
+                bytes.windows(5).any(|w| w == b"%%EOF")
+            };
+            if bytes.starts_with(b"%PDF-") && has_eof {
                 (true, "Valid PDF header and %%EOF marker verified.".to_string())
             } else {
                 (false, "Missing %PDF- header or %%EOF trailer.".to_string())

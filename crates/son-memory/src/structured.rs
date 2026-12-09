@@ -170,7 +170,8 @@ impl StructuredMemory {
         }
         let conn = Connection::open(&path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = 10000;
@@ -334,7 +335,11 @@ impl StructuredMemory {
         let conn = self.conn.lock();
         let now = Local::now().to_rfc3339();
         let mut stmt = conn.prepare_cached(
-            "INSERT OR REPLACE INTO facts (fact, category, confidence, created_at) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO facts (fact, category, confidence, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(fact) DO UPDATE SET
+                 category = excluded.category,
+                 confidence = excluded.confidence",
         )?;
         stmt.execute(params![fact.trim(), category, confidence, now])?;
         Ok(())
@@ -351,7 +356,11 @@ impl StructuredMemory {
         let mut count = 0usize;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO facts (fact, category, confidence, created_at) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO facts (fact, category, confidence, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(fact) DO UPDATE SET
+                     category = excluded.category,
+                     confidence = excluded.confidence",
             )?;
             for &(fact, category, confidence) in items {
                 stmt.execute(params![fact.trim(), category, confidence, now])?;
@@ -657,11 +666,7 @@ impl StructuredMemory {
         project_id: Option<&str>,
         goal_id: Option<&str>,
     ) -> Result<ConversationRecord, MemoryError> {
-        let cid = if conversation_id.trim().is_empty() {
-            "conv_main"
-        } else {
-            conversation_id.trim()
-        };
+        let cid = normalize_conv_id(conversation_id);
         let now = Local::now().to_rfc3339();
         let conn = self.conn.lock();
         let existing_title: Option<String> = conn
@@ -698,11 +703,12 @@ impl StructuredMemory {
     }
 
     pub fn get_conversation(&self, conversation_id: &str) -> Result<Option<ConversationRecord>, MemoryError> {
+        let cid = normalize_conv_id(conversation_id);
         let conn = self.conn.lock();
         conn.query_row(
             "SELECT conversation_id, title, project_id, goal_id, summary, pinned, archived, created_at, updated_at
              FROM conversations WHERE conversation_id = ?1",
-            params![conversation_id],
+            params![cid],
             map_conversation_row,
         )
         .optional()
@@ -732,28 +738,31 @@ impl StructuredMemory {
     }
 
     pub fn rename_conversation(&self, conversation_id: &str, title: &str) -> Result<bool, MemoryError> {
+        let cid = normalize_conv_id(conversation_id);
         let conn = self.conn.lock();
         let n = conn.execute(
             "UPDATE conversations SET title = ?1, updated_at = ?2 WHERE conversation_id = ?3",
-            params![title.trim(), Local::now().to_rfc3339(), conversation_id],
+            params![title.trim(), Local::now().to_rfc3339(), cid],
         )?;
         Ok(n > 0)
     }
 
     pub fn archive_conversation(&self, conversation_id: &str, archived: bool) -> Result<bool, MemoryError> {
+        let cid = normalize_conv_id(conversation_id);
         let conn = self.conn.lock();
         let n = conn.execute(
             "UPDATE conversations SET archived = ?1, updated_at = ?2 WHERE conversation_id = ?3",
-            params![i64::from(archived), Local::now().to_rfc3339(), conversation_id],
+            params![i64::from(archived), Local::now().to_rfc3339(), cid],
         )?;
         Ok(n > 0)
     }
 
     pub fn delete_conversation(&self, conversation_id: &str) -> Result<bool, MemoryError> {
+        let cid = normalize_conv_id(conversation_id);
         let conn = self.conn.lock();
         let n = conn.execute(
             "DELETE FROM conversations WHERE conversation_id = ?1",
-            params![conversation_id],
+            params![cid],
         )?;
         Ok(n > 0)
     }
@@ -765,18 +774,19 @@ impl StructuredMemory {
         content: &str,
         metadata: &Value,
     ) -> Result<(), MemoryError> {
-        self.create_or_touch_conversation(conversation_id, None, None, None)?;
+        let cid = normalize_conv_id(conversation_id);
+        self.create_or_touch_conversation(cid, None, None, None)?;
         let now = Local::now().to_rfc3339();
         let meta_str = serde_json::to_string(metadata).unwrap_or_else(|_| "{}".to_string());
         let conn = self.conn.lock();
         conn.execute(
             "INSERT INTO conversation_messages (conversation_id, role, content, metadata_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![conversation_id, role, content, meta_str, now],
+            params![cid, role, content, meta_str, now],
         )?;
         conn.execute(
             "UPDATE conversations SET updated_at = ?1 WHERE conversation_id = ?2",
-            params![now, conversation_id],
+            params![now, cid],
         )?;
         Ok(())
     }
@@ -786,6 +796,7 @@ impl StructuredMemory {
         conversation_id: &str,
         limit: usize,
     ) -> Result<Vec<ConversationMessageRecord>, MemoryError> {
+        let cid = normalize_conv_id(conversation_id);
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached(
             "SELECT id, conversation_id, role, content, metadata_json, created_at
@@ -794,7 +805,7 @@ impl StructuredMemory {
              ORDER BY id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(
-            params![conversation_id, limit.clamp(1, 500) as i64],
+            params![cid, limit.clamp(1, 500) as i64],
             |r| {
                 let raw_meta: String = r.get(4)?;
                 Ok(ConversationMessageRecord {
@@ -985,6 +996,15 @@ impl StructuredMemory {
             out.push(row?);
         }
         Ok(out)
+    }
+}
+
+fn normalize_conv_id(conversation_id: &str) -> &str {
+    let trimmed = conversation_id.trim();
+    if trimmed.is_empty() {
+        "conv_main"
+    } else {
+        trimmed
     }
 }
 

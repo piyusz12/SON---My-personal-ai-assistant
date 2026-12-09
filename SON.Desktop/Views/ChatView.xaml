@@ -134,7 +134,8 @@
             <!-- Scrollable Editorial Stream & Focused Empty State -->
             <Grid Grid.Row="1">
                 <ScrollViewer x:Name="MessagesScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                              CanContentScroll="True" Padding="24,18">
+                              CanContentScroll="True" Padding="24,18"
+                              Visibility="{Binding ShowStarterDeck, Converter={StaticResource InverseBoolToVisibility}}">
                     <ItemsControl ItemsSource="{Binding Messages}"
                                   MaxWidth="820"
                                   VirtualizingStackPanel.IsVirtualizing="True"

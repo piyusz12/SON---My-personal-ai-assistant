@@ -237,10 +237,11 @@ impl DpapiSecretVault {
             .decode(encoded.as_bytes())
             .map_err(|e| DpapiError::CorruptVault(e.to_string()))?;
         let mut plain = dpapi_unprotect(&cipher, &self.entropy)?;
-        let out = String::from_utf8(plain.clone())
-            .map_err(|e| DpapiError::CorruptVault(format!("non-UTF8 secret: {e}")))?;
+        let res = std::str::from_utf8(&plain)
+            .map(|s| Some(s.to_string()))
+            .map_err(|e| DpapiError::CorruptVault(format!("non-UTF8 secret: {e}")));
         plain.fill(0);
-        Ok(Some(out))
+        res
     }
 
     pub fn has_secret(&self, key: &str) -> bool {

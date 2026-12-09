@@ -367,25 +367,32 @@ impl StructuredMemory {
 
     pub fn list_goals(&self, project_id: Option<&str>, status_filter: Option<&str>) -> Result<Vec<GoalRecord>, MemoryError> {
         let conn = self.lock_conn();
+        let mut ms_stmt = conn.prepare(
+            "SELECT milestone_id, goal_id, title, status, due_at, completed_at, created_at
+             FROM milestones ORDER BY created_at ASC",
+        )?;
+        let ms_rows = ms_stmt.query_map([], map_milestone_row)?;
+        let mut ms_by_goal: std::collections::HashMap<String, Vec<MilestoneRecord>> =
+            std::collections::HashMap::new();
+        for mr in ms_rows {
+            let m = mr?;
+            ms_by_goal.entry(m.goal_id.clone()).or_default().push(m);
+        }
+
         let mut goals = Vec::new();
         let mut stmt = conn.prepare(
             "SELECT goal_id, project_id, title, description, status, priority, target_date, progress_percent, blocker_reason, next_action, created_at, updated_at
-             FROM goals ORDER BY priority ASC, updated_at DESC",
+             FROM goals
+             WHERE (?1 IS NULL OR project_id = ?1)
+               AND (?2 IS NULL OR LOWER(status) = LOWER(?2))
+             ORDER BY priority ASC, updated_at DESC",
         )?;
-        let rows = stmt.query_map([], map_goal_row)?;
+        let pid_opt = project_id.map(str::trim).filter(|s| !s.is_empty());
+        let st_opt = status_filter.map(str::trim).filter(|s| !s.is_empty());
+        let rows = stmt.query_map(params![pid_opt, st_opt], map_goal_row)?;
         for r in rows {
             let mut g = r?;
-            if let Some(pid) = project_id.filter(|s| !s.trim().is_empty()) {
-                if g.project_id.as_deref() != Some(pid) {
-                    continue;
-                }
-            }
-            if let Some(st) = status_filter.filter(|s| !s.trim().is_empty()) {
-                if !g.status.eq_ignore_ascii_case(st) {
-                    continue;
-                }
-            }
-            g.milestones = list_milestones_conn(&conn, &g.goal_id)?;
+            g.milestones = ms_by_goal.remove(&g.goal_id).unwrap_or_default();
             goals.push(g);
         }
         Ok(goals)
@@ -393,19 +400,20 @@ impl StructuredMemory {
 
     /// Detect overdue goals (`target_date < now_rfc3339` and status != 'completed') and overdue milestones.
     pub fn list_overdue_items(&self, now_rfc3339: &str) -> Result<OverdueReport, MemoryError> {
+        let now_utc = parse_timestamp_utc(now_rfc3339).unwrap_or_else(chrono::Utc::now);
         let all = self.list_goals(None, None)?;
         let mut report = OverdueReport::default();
         for g in all {
             if !g.status.eq_ignore_ascii_case("completed") && !g.status.eq_ignore_ascii_case("archived") {
                 if let Some(ref td) = g.target_date {
-                    if td.as_str() < now_rfc3339 {
+                    if parse_timestamp_utc(td).is_some_and(|dt| dt < now_utc) {
                         report.overdue_goals.push(g.clone());
                     }
                 }
                 for ms in g.milestones {
                     if !ms.status.eq_ignore_ascii_case("completed") {
                         if let Some(ref d) = ms.due_at {
-                            if d.as_str() < now_rfc3339 {
+                            if parse_timestamp_utc(d).is_some_and(|dt| dt < now_utc) {
                                 report.overdue_milestones.push(ms);
                             }
                         }
@@ -493,22 +501,24 @@ fn list_milestones_conn(
         "SELECT milestone_id, goal_id, title, status, due_at, completed_at, created_at
          FROM milestones WHERE goal_id = ?1 ORDER BY created_at ASC",
     )?;
-    let rows = stmt.query_map(params![goal_id], |r| {
-        Ok(MilestoneRecord {
-            milestone_id: r.get(0)?,
-            goal_id: r.get(1)?,
-            title: r.get(2)?,
-            status: r.get(3)?,
-            due_at: r.get(4)?,
-            completed_at: r.get(5)?,
-            created_at: r.get(6)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![goal_id], map_milestone_row)?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r?);
     }
     Ok(out)
+}
+
+fn map_milestone_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MilestoneRecord> {
+    Ok(MilestoneRecord {
+        milestone_id: r.get(0)?,
+        goal_id: r.get(1)?,
+        title: r.get(2)?,
+        status: r.get(3)?,
+        due_at: r.get(4)?,
+        completed_at: r.get(5)?,
+        created_at: r.get(6)?,
+    })
 }
 
 fn map_project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRecord> {
@@ -545,6 +555,22 @@ fn map_goal_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<GoalRecord> {
         updated_at: r.get(11)?,
         milestones: Vec::new(),
     })
+}
+
+fn parse_timestamp_utc(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&chrono::Utc));
+    }
+    if let Ok(d) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return d
+            .and_hms_opt(0, 0, 0)
+            .map(|ndt| chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(ndt, chrono::Utc));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -653,5 +679,21 @@ mod tests {
             .unwrap();
         assert_eq!(mem.list_conversation_summaries(10).unwrap().len(), 1);
         assert!(mem.delete_conversation_summary(sum.id).unwrap());
+
+        mem.store_fact("Keep pinned forever", "pref_updated", 0.99).unwrap();
+        let after_update = mem.get_facts_including_excluded(None, 20).unwrap();
+        assert!(after_update
+            .iter()
+            .any(|f| f.fact == "Keep pinned forever" && f.pinned && f.category == "pref_updated"));
+
+        mem.append_conversation_message("  ", "user", "Default thread check", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(mem.get_conversation_messages("", 10).unwrap().len(), 1);
+
+        assert!(mem.delete_conversation("conv_side_1").unwrap());
+        assert!(mem
+            .get_conversation_messages("conv_side_1", 10)
+            .unwrap()
+            .is_empty());
     }
 }

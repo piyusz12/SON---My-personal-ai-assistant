@@ -42,12 +42,18 @@ namespace SON.Desktop.Services
         /// <summary>
         /// Safely seeds legacy user databases, config files, and skills from a nearby repository root
         /// into the runtime LocalAppData layout when destination files are missing.
+        /// Skipped when <c>SON_ROOT_DIR</c> is explicitly set (isolated test/profile roots) unless <c>SON_SEED_LEGACY=1</c>.
         /// </summary>
         public static void SeedLegacyUserDataIfNeeded()
         {
             try
             {
                 EnsureLayout();
+                if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SON_ROOT_DIR")) &&
+                    !string.Equals(Environment.GetEnvironmentVariable("SON_SEED_LEGACY"), "1", StringComparison.Ordinal))
+                {
+                    return;
+                }
                 string? legacyRoot = FindLegacyRepoRoot();
                 if (string.IsNullOrEmpty(legacyRoot) ||
                     string.Equals(Path.GetFullPath(legacyRoot), Path.GetFullPath(DataRoot), StringComparison.OrdinalIgnoreCase))

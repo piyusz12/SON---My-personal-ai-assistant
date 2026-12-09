@@ -391,6 +391,15 @@ namespace SON.Desktop.Models
         [JsonPropertyName("confidence")]
         public double Confidence { get; set; } = 1.0;
 
+        [JsonPropertyName("pinned")]
+        public bool Pinned { get; set; }
+
+        [JsonPropertyName("excluded")]
+        public bool Excluded { get; set; }
+
+        [JsonPropertyName("decay_score")]
+        public double DecayScore { get; set; } = 1.0;
+
         [JsonPropertyName("created_at")]
         public string CreatedAt { get; set; } = string.Empty;
     }

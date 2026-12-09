@@ -467,7 +467,7 @@ impl BrowserManager {
         let created = bws
             .send(
                 "Target.createTarget",
-                json!({ "url": target_url }),
+                json!({ "url": "about:blank" }),
                 Duration::from_secs(10),
             )
             .await?;
@@ -477,8 +477,11 @@ impl BrowserManager {
             .ok_or_else(|| BrowserError::CdpError("Target.createTarget missing targetId".into()))?
             .to_string();
 
-        self.set_active_tab_id(session_id, &new_id, Some(&target_url));
+        self.set_active_tab_id(session_id, &new_id, Some("about:blank"));
         let _ = self.get_or_connect_tab(session_id, Some(&new_id)).await?;
+        if target_url != "about:blank" {
+            let _ = self.navigate(session_id, Some(&new_id), &target_url, 15.0).await?;
+        }
 
         Ok(BrowserTabInfo {
             tab_id: new_id,

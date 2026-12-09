@@ -53,10 +53,10 @@ impl GoogleDriveClient {
     }
 
     pub async fn read_metadata(&self, token: &str, file_id: &str) -> Result<Value, ConnectorError> {
+        let seg: String = url::form_urlencoded::byte_serialize(file_id.trim().as_bytes()).collect();
         let url = format!(
-            "{}/files/{}?fields=id,name,mimeType,size,modifiedTime,webViewLink",
-            self.http.base_url,
-            file_id.trim()
+            "{}/files/{seg}?fields=id,name,mimeType,size,modifiedTime,webViewLink",
+            self.http.base_url
         );
         self.http.get_json(&url, token, &[]).await
     }
@@ -68,24 +68,33 @@ impl GoogleDriveClient {
         content: &str,
         mime_type: Option<&str>,
     ) -> Result<Value, ConnectorError> {
-        let url = format!("{}/files", self.http.base_url);
+        let upload_base = if self.http.base_url.contains("googleapis.com/drive/v3") {
+            self.http
+                .base_url
+                .replace("googleapis.com/drive/v3", "googleapis.com/upload/drive/v3")
+        } else {
+            self.http.base_url.clone()
+        };
+        let url = format!("{upload_base}/files?uploadType=multipart");
+        let effective_mime = mime_type.unwrap_or("text/plain");
         let res = self
             .http
-            .post_json(
+            .post_multipart_related(
                 &url,
                 token,
                 &json!({
                     "name": name.trim(),
-                    "mimeType": mime_type.unwrap_or("text/plain"),
-                    "description": format!("Uploaded by SON ({} bytes)", content.len()),
+                    "mimeType": effective_mime,
                 }),
-                &[],
+                effective_mime,
+                content,
             )
             .await?;
         Ok(json!({
             "id": res.get("id").cloned().unwrap_or(Value::Null),
             "name": res.get("name").cloned().unwrap_or_else(|| json!(name)),
-            "mime_type": mime_type.unwrap_or("text/plain"),
+            "mime_type": effective_mime,
+            "bytes_uploaded": content.len(),
         }))
     }
 }

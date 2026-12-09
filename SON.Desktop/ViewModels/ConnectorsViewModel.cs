@@ -90,12 +90,16 @@ namespace SON.Desktop.ViewModels
             var allowedOps = AllowedOperationsCsv
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .ToList();
-            SelectedConnector.ClientId = ClientIdInput.Trim();
+            string trimmedClientId = ClientIdInput.Trim();
+            bool clientIdChanged = !string.Equals(SelectedConnector.ClientId, trimmedClientId, StringComparison.Ordinal);
+            SelectedConnector.ClientId = trimmedClientId;
             SelectedConnector.ReadOnly = tier == "read_only";
             SelectedConnector.PermissionTier = tier;
             SelectedConnector.AllowedOperations = allowedOps;
 
-            var updated = await _ipcClient.ConfigureConnectorAsync(SelectedConnector);
+            ConnectorSummaryDto? updated = clientIdChanged
+                ? await _ipcClient.ConfigureConnectorAsync(SelectedConnector)
+                : null;
             var scoped = await _ipcClient.SetConnectorPermissionPolicyAsync(SelectedConnector.ConnectorId, tier, allowedOps);
             var effective = scoped ?? updated;
             if (effective != null)
