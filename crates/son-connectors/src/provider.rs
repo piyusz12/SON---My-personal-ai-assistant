@@ -11,7 +11,10 @@ use son_tools::ToolParameterSpec;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::OnceLock;
 use std::time::Duration;
+
+static SHARED_CONNECTOR_HTTP: OnceLock<Client> = OnceLock::new();
 
 /// Scoped permission tier governing external connector actions per user profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -88,11 +91,16 @@ pub struct ConnectorHttpHelper {
 
 impl ConnectorHttpHelper {
     pub fn new(connector_id: impl Into<String>, base_url: impl Into<String>) -> Self {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .unwrap_or_default();
+        let http = SHARED_CONNECTOR_HTTP
+            .get_or_init(|| {
+                Client::builder()
+                    .timeout(Duration::from_secs(30))
+                    .connect_timeout(Duration::from_secs(10))
+                    .pool_max_idle_per_host(8)
+                    .build()
+                    .unwrap_or_default()
+            })
+            .clone();
         Self {
             connector_id: connector_id.into(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -124,6 +132,54 @@ impl ConnectorHttpHelper {
             connector: self.connector_id.clone(),
             message: scrub_sensitive_text(&e.to_string()),
         })?;
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap_or_default();
+        if status >= 400 {
+            return Err(ConnectorError::ApiError {
+                connector: self.connector_id.clone(),
+                status,
+                message: scrub_sensitive_text(&text),
+            });
+        }
+        if text.trim().is_empty() {
+            return Ok(serde_json::json!({ "ok": true, "status": status }));
+        }
+        serde_json::from_str(&text).map_err(|e| ConnectorError::ApiError {
+            connector: self.connector_id.clone(),
+            status,
+            message: format!("Invalid JSON response: {e}"),
+        })
+    }
+
+    pub async fn post_multipart_related(
+        &self,
+        url: &str,
+        token: &str,
+        metadata: &Value,
+        content_type: &str,
+        body_text: &str,
+    ) -> Result<Value, ConnectorError> {
+        let boundary = format!("son_boundary_{}", uuid::Uuid::new_v4().simple());
+        let meta_json = serde_json::to_string(metadata).unwrap_or_else(|_| "{}".to_string());
+        let safe_ct = content_type.replace(['\r', '\n'], "");
+        let multipart_body = format!(
+            "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta_json}\r\n--{boundary}\r\nContent-Type: {safe_ct}\r\n\r\n{body_text}\r\n--{boundary}--\r\n"
+        );
+        let resp = self
+            .http
+            .post(url)
+            .bearer_auth(token)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/related; boundary={boundary}"),
+            )
+            .body(multipart_body)
+            .send()
+            .await
+            .map_err(|e| ConnectorError::Network {
+                connector: self.connector_id.clone(),
+                message: scrub_sensitive_text(&e.to_string()),
+            })?;
         let status = resp.status().as_u16();
         let text = resp.text().await.unwrap_or_default();
         if status >= 400 {

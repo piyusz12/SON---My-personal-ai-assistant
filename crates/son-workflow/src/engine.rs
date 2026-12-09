@@ -426,6 +426,9 @@ impl WorkflowEngine {
 
     /// Spawn durable execution asynchronously so desktop/IPC callers return immediately.
     pub fn spawn_execution(self: &Arc<Self>, workflow_id: &str) -> Result<(), WorkflowError> {
+        if self.active.contains_key(workflow_id) {
+            return Ok(());
+        }
         let detail = self.store.get_workflow_detail(workflow_id)?;
         if detail.workflow.state == WorkflowState::Running {
             return Ok(());
@@ -466,6 +469,25 @@ impl WorkflowEngine {
 
         let cancel = self.shutdown_token.child_token();
         let (pause_tx, pause_rx) = watch::channel(false);
+        let lease_holder = format!("wf_exec_{}", Uuid::new_v4().simple());
+        let now_ep = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        match self.store.acquire_workflow_lease(
+            workflow_id,
+            &lease_holder,
+            self.security.boot_id(),
+            300.0,
+            now_ep,
+        ) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(WorkflowError::ValidationFailed(
+                    "Workflow execution lease is already held by another runner.".to_string(),
+                ));
+            }
+            Err(e) => return Err(e),
+        }
         self.active.insert(
             workflow_id.to_string(),
             ActiveWorkflowControl {
@@ -767,6 +789,7 @@ impl WorkflowEngine {
             );
         };
 
+        let _ = self.store.release_workflow_lease(workflow_id, &lease_holder);
         self.active.remove(workflow_id);
         result
     }
@@ -1792,7 +1815,18 @@ fn resolve_val_recursive(
             let mut result = s.clone();
             let sensitive_sink = matches!(
                 param_key,
-                Some("path" | "local_file_path" | "url" | "command" | "script" | "binary")
+                Some(
+                    "path"
+                        | "local_file_path"
+                        | "file_path"
+                        | "output_path"
+                        | "destination"
+                        | "url"
+                        | "command"
+                        | "script"
+                        | "binary"
+                        | "code"
+                )
             );
             let mut cursor = 0usize;
             while let Some(rel_start) = result[cursor..].find("{{") {
@@ -1831,13 +1865,19 @@ fn resolve_val_recursive(
                     other => other.to_string(),
                 };
 
-                // Security boundary: untrusted external DOM content must never flow into path/URL/command sinks.
-                if sensitive_sink
-                    && (replacement.contains("<untrusted_external_content")
-                        || field_path.contains("visible_text"))
-                {
+                // Security boundary: untrusted external web/browser/connector outputs must never flow into path/URL/command/code sinks.
+                let from_untrusted_source = dep_step.tool_name.starts_with("web_")
+                    || dep_step.tool_name == "fetch_webpage"
+                    || dep_step.tool_name == "browser.inspect_page"
+                    || dep_step.tool_name.starts_with("conn.");
+                let is_tainted_field = replacement.contains("<untrusted_external_content")
+                    || field_path.contains("visible_text")
+                    || field_path.contains("summary_report")
+                    || (from_untrusted_source && field_path != "session_id");
+                if sensitive_sink && is_tainted_field {
                     return Err(format!(
-                        "Security boundary refused routing untrusted webpage text into parameter '{}'.",
+                        "Security boundary refused routing untrusted external text from '{}' into parameter '{}'.",
+                        dep_step.tool_name,
                         param_key.unwrap_or_default()
                     ));
                 }

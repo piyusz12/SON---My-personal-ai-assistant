@@ -38,6 +38,13 @@
                     </Grid.RowDefinitions>
                     <TextBlock Text="PROJECTS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
 
+                    <controls:EmptyState Grid.Row="1"
+                                         Title="No projects yet"
+                                         Message="Create a project workspace below to organize linked goals, conversations, and files."
+                                         IconData="{StaticResource GeometrySparkle}"
+                                         VerticalAlignment="Center"
+                                         Visibility="{Binding Projects.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}" />
+
                     <ListBox Grid.Row="1" ItemsSource="{Binding Projects}" SelectedItem="{Binding SelectedProject, Mode=TwoWay}"
                              Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
@@ -74,6 +81,11 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <TextBlock Text="GOALS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <controls:EmptyState Title="No goals tracked yet"
+                                             Message="Define a measurable goal below to break work into trackable milestones and plans."
+                                             IconData="{StaticResource GeometryTasks}"
+                                             Margin="0,0,0,14"
+                                             Visibility="{Binding Goals.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}" />
                         <ListBox ItemsSource="{Binding Goals}" SelectedItem="{Binding SelectedGoal, Mode=TwoWay}"
                                  Background="Transparent" BorderThickness="0" MaxHeight="240" Margin="0,0,0,14">
                             <ListBox.ItemTemplate>

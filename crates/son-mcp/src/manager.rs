@@ -117,6 +117,10 @@ impl MCPManager {
             .cloned()
             .ok_or_else(|| McpError::UnknownServer(server_id.to_string()))?;
 
+        if self.clients.contains_key(server_id) || self.job_objects.contains_key(server_id) {
+            self.disconnect_server(server_id).await;
+        }
+
         if let Some(mut t) = self.trackers.get_mut(server_id) {
             t.transition(ServerLifecycleState::Connecting, None);
         }
@@ -125,6 +129,7 @@ impl MCPManager {
         let service = match self.spawn_transport(&cfg).await {
             Ok(svc) => Arc::new(svc),
             Err(e) => {
+                self.job_objects.remove(server_id);
                 if let Some(mut t) = self.trackers.get_mut(server_id) {
                     t.reconnect_attempts += 1;
                     t.transition(ServerLifecycleState::Error, Some(e.to_string()));
@@ -137,13 +142,27 @@ impl MCPManager {
             t.transition(ServerLifecycleState::DiscoveringTools, None);
         }
 
-        let tool_list = tokio::time::timeout(
-            Duration::from_secs_f64(cfg.request_timeout.clamp(1.0, 120.0)),
+        let list_timeout = if cfg.request_timeout.is_finite() {
+            cfg.request_timeout.clamp(1.0, 120.0)
+        } else {
+            30.0
+        };
+        let tool_list = match tokio::time::timeout(
+            Duration::from_secs_f64(list_timeout),
             service.list_all_tools(),
         )
         .await
-        .map_err(|_| McpError::ToolCall("list_all_tools timed out".to_string()))?
-        .map_err(|e| McpError::ToolCall(e.to_string()))?;
+        {
+            Ok(Ok(list)) => list,
+            Ok(Err(e)) => {
+                self.job_objects.remove(server_id);
+                return Err(McpError::ToolCall(e.to_string()));
+            }
+            Err(_) => {
+                self.job_objects.remove(server_id);
+                return Err(McpError::ToolCall("list_all_tools timed out".to_string()));
+            }
+        };
 
         // Clean prior server tool registrations before adding new discovery snapshot.
         self.registry.unregister_mcp_server(server_id);
@@ -174,7 +193,12 @@ impl MCPManager {
             let audit_clone = Arc::clone(&self.audit);
             let srv_id_owned = server_id.to_string();
             let ns_clone = ns_name.clone();
-            let req_timeout = Duration::from_secs_f64(cfg.request_timeout.clamp(1.0, 300.0));
+            let req_timeout_secs = if cfg.request_timeout.is_finite() {
+                cfg.request_timeout.clamp(1.0, 300.0)
+            } else {
+                30.0
+            };
+            let req_timeout = Duration::from_secs_f64(req_timeout_secs);
 
             // Allowlist the namespaced tool in SecurityPolicyEngine and bind an async rmcp handler.
             self.policy.allow_tool(&ns_name);
@@ -247,7 +271,12 @@ impl MCPManager {
         cfg: &MCPServerConfig,
     ) -> Result<RunningService<RoleClient, ()>, McpError> {
         cfg.validate().map_err(McpError::InvalidConfig)?;
-        let timeout = Duration::from_secs_f64(cfg.startup_timeout.clamp(1.0, 120.0));
+        let startup_secs = if cfg.startup_timeout.is_finite() {
+            cfg.startup_timeout.clamp(1.0, 120.0)
+        } else {
+            15.0
+        };
+        let timeout = Duration::from_secs_f64(startup_secs);
 
         match cfg.transport {
             TransportType::Stdio => {

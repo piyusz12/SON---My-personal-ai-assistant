@@ -42,6 +42,9 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel>
                         <TextBlock Text="PENDING APPROVALS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,0,0,10" />
+                        <TextBlock Text="No pending confirmations right now. Risky tool, browser, or connector actions appear here before executing."
+                                   Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   Visibility="{Binding PendingApprovals.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}" />
                         <ItemsControl ItemsSource="{Binding PendingApprovals}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate DataType="{x:Type models:ApprovalItem}">
@@ -64,6 +67,9 @@
                         </ItemsControl>
 
                         <TextBlock Text="OVERDUE GOALS" Style="{DynamicResource SectionCaptionStyle}" Margin="0,12,0,8" />
+                        <TextBlock Text="All active goals are currently on schedule."
+                                   Style="{DynamicResource MetadataTextStyle}" TextWrapping="Wrap"
+                                   Visibility="{Binding OverdueGoals.Count, Converter={StaticResource CountToVisibility}, ConverterParameter=0, Mode=OneWay}" />
                         <ItemsControl ItemsSource="{Binding OverdueGoals}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate DataType="{x:Type models:GoalDto}">

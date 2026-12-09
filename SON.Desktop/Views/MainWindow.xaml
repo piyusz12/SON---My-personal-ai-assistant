@@ -755,7 +755,7 @@
                         <StackPanel Orientation="Horizontal">
                             <controls:AssistantAvatar AssistantName="{Binding ActiveAssistantName}" AvatarId="{Binding ActiveAvatarId}" AvatarSize="42" />
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="SON Desktop V5.2" Style="{DynamicResource SectionTitleTextStyle}" />
+                                <TextBlock Text="SON Desktop V6.0" Style="{DynamicResource SectionTitleTextStyle}" />
                                 <TextBlock Text="Personal AI Workspace · .NET 8 WPF + Local Rust Core" Style="{DynamicResource MetadataTextStyle}" />
                             </StackPanel>
                         </StackPanel>

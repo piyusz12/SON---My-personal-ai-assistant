@@ -127,5 +127,99 @@ namespace SON.Desktop.Tests
                 }
             });
         }
+
+        [Fact]
+        public async Task Test60_Regression_IsolatedRootNoLegacyLeak_DynamicHardwareSpecs_And_ThemeSync()
+        {
+            // BUG-QA-001: Isolated SON_ROOT_DIR must NOT auto-seed developer C:\AI\SON databases
+            string? prevRoot = Environment.GetEnvironmentVariable("SON_ROOT_DIR");
+            string? prevSeed = Environment.GetEnvironmentVariable("SON_SEED_LEGACY");
+            string isolated = Path.Combine(Path.GetTempPath(), $"son_isolated_qa_{Guid.NewGuid():N}");
+            try
+            {
+                Environment.SetEnvironmentVariable("SON_ROOT_DIR", isolated);
+                Environment.SetEnvironmentVariable("SON_SEED_LEGACY", null);
+                SonPaths.SeedLegacyUserDataIfNeeded();
+                Assert.False(File.Exists(Path.Combine(isolated, "memory", "son_structured.db")));
+                Assert.False(File.Exists(Path.Combine(isolated, "config", "routines.json")));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("SON_ROOT_DIR", prevRoot);
+                Environment.SetEnvironmentVariable("SON_SEED_LEGACY", prevSeed);
+                try { Directory.Delete(isolated, true); } catch { }
+            }
+
+            // BUG-QA-002 & BUG-QA-004: V6.0 version badge, live hardware telemetry, ThemeService sync, and Chat identity sync
+            var mock = new MockIpcClient();
+            await mock.ConnectAsync();
+            var theme = new ThemeService(Path.Combine(Path.GetTempPath(), $"son_v6_settings_{Guid.NewGuid():N}.json"));
+            var settings = new SettingsViewModel(
+                mock,
+                theme,
+                settingsPath: Path.Combine(Path.GetTempPath(), $"son_v6_app_{Guid.NewGuid():N}.json"));
+
+            Assert.Contains("V6.0", settings.AppVersion);
+            Assert.DoesNotContain("Ryzen 7 7840HS", settings.HardwareSpecs);
+            settings.OnNavigatedTo();
+            await Task.Delay(150);
+            Assert.Contains("RAM", settings.HardwareSpecs);
+
+            theme.SetTheme(ThemeService.LightThemeName);
+            await Task.Delay(50);
+            Assert.Equal(ThemeService.LightThemeName, settings.SelectedTheme);
+
+            var chat = new ChatViewModel(mock, null, null, Path.Combine(Path.GetTempPath(), $"son_v6_chat_{Guid.NewGuid():N}.json"));
+            chat.SyncAssistantIdentity("Nova", "orb", "hybrid");
+            Assert.Equal("Nova", chat.ActiveAssistantName);
+            Assert.Equal("Hybrid", chat.ActiveOperatingModeLabel);
+        }
+
+        [Fact]
+        public void Test61_MainWindow_ResponsiveAcrossAllTargetResolutionsAndDpi()
+        {
+            V46UiTests.RunOnSta(() =>
+            {
+                V46UiTests.EnsureAppResourcesLoaded();
+                var mockIpc = new MockIpcClient();
+                var theme = new ThemeService(Path.Combine(Path.GetTempPath(), $"son_v6_resp_{Guid.NewGuid():N}.json"));
+                var pages = new Func<object>[]
+                {
+                    () => new HomeView { DataContext = new HomeViewModel(mockIpc, new NavigationService(_ => new SystemHealthViewModel(mockIpc, new MockBackendProcessManager()))) },
+                    () => new ChatView { DataContext = new ChatViewModel(mockIpc) },
+                    () => new SystemHealthView { DataContext = new SystemHealthViewModel(mockIpc, new MockBackendProcessManager()) },
+                    () => new SettingsView { DataContext = new SettingsViewModel(mockIpc, theme) },
+                    () => new GoalsProjectsView { DataContext = new GoalsProjectsViewModel(mockIpc) },
+                    () => new MyWorkView { DataContext = new MyWorkViewModel(mockIpc) },
+                };
+                var sizes = new (double w, double h)[]
+                {
+                    (960, 700),
+                    (1280, 720),
+                    (1366, 768),
+                    (1600, 900),
+                    (1920, 1080),
+                    (2560, 1440),
+                };
+
+                foreach (var themeName in new[] { ThemeService.DarkThemeName, ThemeService.LightThemeName })
+                {
+                    theme.SetTheme(themeName);
+                    foreach (var makeView in pages)
+                    {
+                        var view = (System.Windows.FrameworkElement)makeView();
+                        foreach (var (w, h) in sizes)
+                        {
+                            view.Measure(new System.Windows.Size(w, h));
+                            view.Arrange(new System.Windows.Rect(0, 0, w, h));
+                            view.UpdateLayout();
+                            Assert.True(view.DesiredSize.Width <= w + 1.0,
+                                $"{view.GetType().Name} overflowed width at {w}x{h} ({themeName}): {view.DesiredSize.Width}");
+                            Assert.True(view.ActualWidth > 0 && view.ActualHeight > 0);
+                        }
+                    }
+                }
+            });
+        }
     }
 }

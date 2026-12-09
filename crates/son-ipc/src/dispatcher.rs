@@ -1254,6 +1254,13 @@ fn build_chat_interface_request(
         "cloud_confirmed",
         "has_file_attachments",
         "has_image_attachments",
+        "skip_clarification",
+        "clarification_answer",
+        "max_tool_turns",
+        "wall_clock_deadline_secs",
+        "token_budget",
+        "monetary_budget_usd",
+        "max_tool_calls",
     ] {
         if let Some(val) = payload.get(key) {
             req.metadata.insert(key.to_string(), val.clone());

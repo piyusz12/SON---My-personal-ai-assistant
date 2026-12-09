@@ -35,12 +35,16 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 if (-not $SkipBuild) {
     Push-Location $root
     try {
-        dotnet publish 'SON.Desktop\SON.Desktop.csproj' -c Release -r $RuntimeIdentifier --self-contained true -p:PublishSingleFile=false -o $outDir
+        dotnet publish 'SON.Desktop\SON.Desktop.csproj' -c Release -r $RuntimeIdentifier --self-contained true -p:PublishSingleFile=false -p:DebugType=None -p:DebugSymbols=false -o $outDir
         if ($LASTEXITCODE -ne 0) { throw 'WPF SON.Desktop Release publish failed.' }
     } finally {
         Pop-Location
     }
 }
+
+Get-ChildItem $outDir -Recurse -File -Filter '*.pdb' | Remove-Item -Force -ErrorAction SilentlyContinue
+$devLeaks = @(Get-ChildItem $outDir -Recurse -File | Where-Object { $_.Extension -in '.pdb','.db','.sqlite3','.jsonl','.log','.env','.bak' })
+if ($devLeaks.Count -gt 0) { throw "Release leak check failed: $(($devLeaks | ForEach-Object Name) -join ', ')" }
 
 $backendExe = Join-Path $root 'target\release\son-backend.exe'
 if (-not (Test-Path $backendExe)) { throw "Missing release backend binary at $backendExe" }

@@ -715,6 +715,12 @@ namespace SON.Desktop.ViewModels
                 _ => "Local Only"
             };
             WindowTitle = $"SON · {ActiveAssistantName}";
+            try
+            {
+                var chat = App.Services?.GetService(typeof(ChatViewModel)) as ChatViewModel;
+                chat?.SyncAssistantIdentity(ActiveAssistantName, ActiveAvatarId, activeProf.OperatingMode);
+            }
+            catch { }
         }
 
         public async Task RefreshProfileSelectorAsync()

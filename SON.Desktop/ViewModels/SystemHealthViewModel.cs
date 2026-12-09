@@ -138,7 +138,9 @@ namespace SON.Desktop.ViewModels
             var comps = h.HealthSnapshot.Components;
             BackendStatus = comps.TryGetValue("rust_backend", out var rb) ? $"{rb.State} ({rb.Details})" : "Healthy";
             StorageStatusText = comps.TryGetValue("sqlite_structured", out var sq) ? $"{sq.State} ({sq.Details})" : "Unknown";
-            ModelStatusText = comps.TryGetValue("ollama", out var ol) ? $"{ol.State} ({ol.Details})" : "Unknown";
+            ModelStatusText = comps.TryGetValue("ollama", out var ol)
+                ? (ol.Capabilities.Count > 0 ? $"{ol.State} ({ol.Capabilities.Count} ready)" : $"{ol.State} ({ol.Details})")
+                : "Unknown";
 
             var rs = h.ResourceSample;
             CpuUsageText = $"{rs.CpuPercent:F1}%";

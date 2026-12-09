@@ -41,7 +41,7 @@
 
             <!-- Compact Live Hardware & Runtime Metric Cards -->
             <UniformGrid Columns="4" Margin="0,0,0,16">
-                <controls:MetricCard Caption="RUNTIME MODE" Value="{Binding OverallStatus}" Subtitle="{Binding RuntimeModeText}" Margin="0,0,10,0" />
+                <controls:MetricCard Caption="SYSTEM HEALTH" Value="{Binding OverallStatus}" Subtitle="{Binding RuntimeModeText}" Margin="0,0,10,0" />
                 <controls:MetricCard Caption="BACKEND / IPC" Value="{Binding BackendStatus}" Subtitle="{Binding IpcStatus}" Margin="0,0,10,0" />
                 <controls:MetricCard Caption="ACTIVE MODEL" Value="{Binding ModelStatusText}" Subtitle="{Binding StorageStatusText}" Margin="0,0,10,0" />
                 <controls:MetricCard Caption="CPU / RAM / GPU" Value="{Binding CpuUsageText}" Subtitle="{Binding SystemMemoryText}" />

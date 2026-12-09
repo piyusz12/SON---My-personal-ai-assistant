@@ -245,6 +245,37 @@ fn autonomy_loop_limits_and_mode_boundaries() {
         PolicyMediator::mediate_tool_call("delete_file", AgentMode::Research, &reg),
         PolicyMediationDecision::Denied { .. }
     ));
+    reg.register(
+        ToolDefinition {
+            name: "create_excel_spreadsheet".into(),
+            description: "Create spreadsheet".into(),
+            category: ToolCategory::Files,
+            execution_tier: "native_rust".into(),
+            risk_tier: RiskTier::Medium,
+            timeout_seconds: 10.0,
+            requires_approval: false,
+            parameters: HashMap::new(),
+            required: vec![],
+            enabled: true,
+            is_mcp: false,
+            mcp_server: None,
+        },
+        None,
+    );
+    assert!(matches!(
+        PolicyMediator::mediate_tool_call("create_excel_spreadsheet", AgentMode::Research, &reg),
+        PolicyMediationDecision::Denied { .. }
+    ));
+
+    let skill_dir = tempfile::tempdir().unwrap();
+    let skills = son_core::SkillsManager::open(skill_dir.path(), &skill_dir.path().join("ws"));
+    assert!(skills
+        .install_declarative_skill("bad-wild", "Wild", "Desc", "Instr", vec![], vec!["*".into()])
+        .is_err());
+    skills
+        .install_declarative_skill("empty-perm", "Empty", "Desc", "Instr", vec![], vec![])
+        .unwrap();
+    assert!(skills.check_tool_permission("empty-perm", "web_search").is_err());
 
     let mut guard = AgentLoopGuard::new(AgentLoopLimits {
         max_iterations: 3,

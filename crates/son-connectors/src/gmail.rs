@@ -57,11 +57,8 @@ impl GmailClient {
     }
 
     pub async fn read_message(&self, token: &str, message_id: &str) -> Result<Value, ConnectorError> {
-        let url = format!(
-            "{}/users/me/messages/{}?format=metadata",
-            self.http.base_url,
-            message_id.trim()
-        );
+        let seg: String = url::form_urlencoded::byte_serialize(message_id.trim().as_bytes()).collect();
+        let url = format!("{}/users/me/messages/{seg}?format=metadata", self.http.base_url);
         self.http.get_json(&url, token, &[]).await
     }
 
@@ -72,11 +69,16 @@ impl GmailClient {
         subject: &str,
         body: &str,
     ) -> Result<Value, ConnectorError> {
+        let to_clean = to.trim();
+        let subject_clean = subject.trim();
+        if to_clean.contains('\r') || to_clean.contains('\n') || subject_clean.contains('\r') || subject_clean.contains('\n') {
+            return Err(ConnectorError::OAuthError(
+                self.http.connector_id.clone(),
+                "Gmail headers ('to'/'subject') cannot contain CR/LF characters.".to_string(),
+            ));
+        }
         let mime = format!(
-            "To: {}\r\nSubject: {}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}",
-            to.trim(),
-            subject.trim(),
-            body
+            "To: {to_clean}\r\nSubject: {subject_clean}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{body}"
         );
         let raw_b64 = URL_SAFE_NO_PAD.encode(mime.as_bytes());
         let url = format!("{}/users/me/messages/send", self.http.base_url);

@@ -146,13 +146,40 @@ pub fn filter_tools_for_agent_mode(tools: Vec<Value>, mode: AgentMode) -> Vec<Va
         AgentMode::Research => tools
             .into_iter()
             .filter(|t| {
-                let name = tool_fn_name(t);
+                let name = tool_fn_name(t).to_ascii_lowercase();
+                let is_browser_read = matches!(
+                    name.as_str(),
+                    "browser.launch"
+                        | "browser.open_tab"
+                        | "browser.navigate"
+                        | "browser.inspect_page"
+                        | "browser.extract_text"
+                        | "browser.read_text"
+                        | "browser.screenshot"
+                        | "browser.list_tabs"
+                        | "browser_open"
+                        | "browser_navigate"
+                        | "browser_read"
+                );
+                let is_ro_conn = name.starts_with("conn.")
+                    && !name.contains("create_")
+                    && !name.contains("send_")
+                    && !name.contains("post_")
+                    && !name.contains("upload_")
+                    && !name.contains("delete_")
+                    && !name.contains("update_");
                 name.starts_with("web_")
-                    || name.starts_with("browser_")
-                    || name.contains("read")
-                    || name.contains("list_")
-                    || name.contains("search")
-                    || name.starts_with("conn.") && !name.contains("create_")
+                    || name == "fetch_webpage"
+                    || is_browser_read
+                    || name.starts_with("read_")
+                    || name.starts_with("get_")
+                    || name.starts_with("list_")
+                    || name.starts_with("search_")
+                    || matches!(
+                        name.as_str(),
+                        "recall_facts" | "semantic_search" | "system_info" | "check_weather"
+                    )
+                    || is_ro_conn
             })
             .collect(),
         AgentMode::Automation => tools
@@ -169,7 +196,9 @@ pub fn filter_tools_for_agent_mode(tools: Vec<Value>, mode: AgentMode) -> Vec<Va
             .into_iter()
             .filter(|t| {
                 let name = tool_fn_name(t);
-                name.starts_with("browser_")
+                name.starts_with("browser.")
+                    || name.starts_with("browser_")
+                    || name.starts_with("computer.")
                     || name.contains("window")
                     || name.contains("screen")
                     || name.contains("click")

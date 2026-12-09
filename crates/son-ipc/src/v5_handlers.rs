@@ -609,7 +609,22 @@ pub async fn dispatch_v5_action(
         "connector.configure" => {
             let state = orch.active_profile_state()?;
             let cfg_val = payload.get("config").unwrap_or(payload);
-            let cfg: ConnectorConfig = serde_json::from_value(cfg_val.clone())
+            let merged_val = if let Some(cid) = cfg_val.get("connector_id").and_then(|v| v.as_str()) {
+                if let Some(existing) = state.connectors.get_connector(cid) {
+                    let mut base_obj = serde_json::to_value(&existing).unwrap_or_else(|_| json!({}));
+                    if let (Some(dst), Some(src)) = (base_obj.as_object_mut(), cfg_val.as_object()) {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                    base_obj
+                } else {
+                    cfg_val.clone()
+                }
+            } else {
+                cfg_val.clone()
+            };
+            let cfg: ConnectorConfig = serde_json::from_value(merged_val)
                 .map_err(|e| format!("Invalid ConnectorConfig: {e}"))?;
             let summary = state
                 .connectors
@@ -929,7 +944,13 @@ pub async fn dispatch_v5_action(
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or("path is required")?;
-            let report = son_core::verify_generated_artifact(&PathBuf::from(raw_path));
+            let validated_path = son_windows::SafeFilesystem::validate_path(raw_path, false)
+                .map_err(|e| format!("Blocked unsafe artifact path: {e}"))?;
+            let report = tokio::task::spawn_blocking(move || {
+                son_core::verify_generated_artifact(&validated_path)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
             Ok(json!({ "status": "SUCCESS", "artifact": report }))
         }
 

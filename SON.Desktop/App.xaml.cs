@@ -152,6 +152,17 @@ namespace SON.Desktop
             {
                 _ = RunVisualQaCaptureAsync(mainWindow, mainVm, _serviceProvider.GetRequiredService<IThemeService>(), visualQaDir);
             }
+            else if (startInTray)
+            {
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    await mainVm.InitializeAsync();
+                    if (ipc.IsConnected)
+                    {
+                        await ipc.SetRuntimePostureAsync("ui_closed_tray_resident_background_active");
+                    }
+                });
+            }
             else
             {
                 _ = mainVm.InitializeAsync();

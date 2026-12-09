@@ -88,7 +88,15 @@ impl ConnectorExecutionLedger {
         args: &Value,
         approval_id: Option<&str>,
     ) -> Result<LedgerPreflight, ConnectorError> {
-        let args_hash = canonical_json_sha256(args);
+        let mut clean_args = args.clone();
+        if let Some(obj) = clean_args.as_object_mut() {
+            obj.remove("_approval_id");
+            obj.remove("_bound_profile_id");
+            obj.remove("_bound_connector_id");
+            obj.remove("_bound_account_label");
+            obj.remove("idempotency_key");
+        }
+        let args_hash = canonical_args_hash(&clean_args);
         let explicit_key = args
             .get("idempotency_key")
             .and_then(|v| v.as_str())
@@ -105,15 +113,9 @@ impl ConnectorExecutionLedger {
             h.update(b"|");
             h.update(operation.as_bytes());
             h.update(b"|");
-            h.update(k.as_bytes());
-            let mut h = Sha256::new();
-            h.update(profile_id.as_bytes());
+            h.update(target.as_bytes());
             h.update(b"|");
-            h.update(connector_id.as_bytes());
-            h.update(b"|");
-            h.update(account_label.as_bytes());
-            h.update(b"|");
-            h.update(operation.as_bytes());
+            h.update(args_hash.as_bytes());
             h.update(b"|");
             h.update(k.as_bytes());
             bytes_hex(h.finalize().as_slice())

@@ -341,6 +341,7 @@ namespace SON.Desktop.Views
             }
             Show();
             Activate();
+            _ = App.Services?.GetService<IIpcClient>()?.SetRuntimePostureAsync("desktop_ui_active");
         }
 
         /// <summary>

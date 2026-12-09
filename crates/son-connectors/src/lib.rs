@@ -212,14 +212,29 @@ mod tests {
             .unwrap_err();
         assert!(ro_err.to_string().contains("read-only"));
 
-        // Enable write permission -> create_issue succeeds
+        // Enable write permission -> AskEveryTime fails closed without _approval_id, succeeds with approval
         gh_cfg.read_only = false;
         gh_cfg.enabled = true;
         mgr.configure_connector(gh_cfg).unwrap();
-        let created_issue = registry
+        let blocked_issue = registry
             .dispatch(
                 "conn.github.create_issue",
                 json!({ "owner": "alice-dev", "repo": "son-test", "title": "Feature V5" }),
+            )
+            .await;
+        assert!(
+            blocked_issue.is_err(),
+            "AskEveryTime write operation without _approval_id must fail closed"
+        );
+        let created_issue = registry
+            .dispatch(
+                "conn.github.create_issue",
+                json!({
+                    "owner": "alice-dev",
+                    "repo": "son-test",
+                    "title": "Feature V5",
+                    "_approval_id": "appr_v5_gh_1"
+                }),
             )
             .await
             .unwrap();
@@ -545,7 +560,17 @@ mod tests {
             .route(
                 "/drive/files",
                 get(|| async { Json(json!({ "files": [{ "id": "f1", "name": "notes.txt" }] })) })
-                    .post(|| async { Json(json!({ "id": "f_new", "name": "report.txt" })) }),
+                    .post(|body: String| async move {
+                        assert!(
+                            body.contains("hello-multipart-drive"),
+                            "expected Drive multipart upload body to contain actual content, got: {body}"
+                        );
+                        Json(json!({ "id": "f_new", "name": "report.txt" }))
+                    }),
+            )
+            .route(
+                "/msgraph/me/events",
+                post(|| async { Json(json!({ "id": "evt_ms_1", "subject": "Architecture Review" })) }),
             )
             .route(
                 "/msgraph/me",
@@ -569,7 +594,13 @@ mod tests {
             )
             .route(
                 "/slack/chat.postMessage",
-                post(|| async { Json(json!({ "ok": true, "channel": "C1", "ts": "1700.123" })) }),
+                post(|Json(body): Json<Value>| async move {
+                    if body.get("channel").and_then(|v| v.as_str()) == Some("BAD_CH") {
+                        Json(json!({ "ok": false, "error": "channel_not_found" }))
+                    } else {
+                        Json(json!({ "ok": true, "channel": "C1", "ts": "1700.123" }))
+                    }
+                }),
             )
             .route(
                 "/notion/users/me",
@@ -707,11 +738,47 @@ mod tests {
             .invoke_operation_with_approval(
                 "google_drive",
                 "upload_text_file",
-                &json!({ "name": "report.txt", "content": "ok" }),
+                &json!({ "name": "report.txt", "content": "hello-multipart-drive" }),
                 Some("appr_drive_1"),
             )
             .await
             .unwrap();
         assert_eq!(dr["data"]["id"], json!("f_new"));
+
+        // Regression checks: AskEveryTime refuses missing approval_id; Microsoft Graph create_event works with 'subject'; Slack ok:false returns Err
+        let missing_appr = mgr
+            .invoke_operation_with_approval(
+                "slack",
+                "post_message",
+                &json!({ "channel": "C1", "text": "No approval" }),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(missing_appr, ConnectorError::ReadOnlyViolation(_)));
+
+        let slack_fail = mgr
+            .invoke_operation_with_approval(
+                "slack",
+                "post_message",
+                &json!({ "channel": "BAD_CH", "text": "Bad channel" }),
+                Some("appr_slack_bad"),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(slack_fail, ConnectorError::ApiError { status: 400, .. }));
+
+        mgr.set_permission_policy("microsoft_graph", ConnectorPermissionTier::AskEveryTime, vec![])
+            .unwrap();
+        let ms_evt = mgr
+            .invoke_operation_with_approval(
+                "microsoft_graph",
+                "create_event",
+                &json!({ "subject": "Architecture Review", "start": "2026-12-10T10:00:00Z", "end": "2026-12-10T11:00:00Z" }),
+                Some("appr_ms_evt_1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ms_evt["data"]["id"], json!("evt_ms_1"));
     }
 }

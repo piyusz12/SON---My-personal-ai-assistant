@@ -232,6 +232,12 @@ impl ConnectorManager {
         };
         if list.is_empty() {
             list = default_connectors();
+        } else {
+            for def in default_connectors() {
+                if !list.iter().any(|c| c.connector_id == def.connector_id) {
+                    list.push(def);
+                }
+            }
         }
         for c in &mut list {
             if c.revocation_endpoint.is_none() {
@@ -282,6 +288,26 @@ impl ConnectorManager {
             return Err(ConnectorError::Unavailable(
                 "connector_id cannot be empty".to_string(),
             ));
+        }
+        for (field_name, raw_url) in [
+            ("base_url", cfg.base_url.as_str()),
+            ("auth_endpoint", cfg.auth_endpoint.as_str()),
+            ("token_endpoint", cfg.token_endpoint.as_str()),
+        ] {
+            if let Err(reason) = validate_connector_url(raw_url) {
+                return Err(ConnectorError::OAuthError(
+                    cfg.connector_id.clone(),
+                    format!("Invalid {field_name}: {reason}"),
+                ));
+            }
+        }
+        if let Some(ref rev) = cfg.revocation_endpoint {
+            if let Err(reason) = validate_connector_url(rev) {
+                return Err(ConnectorError::OAuthError(
+                    cfg.connector_id.clone(),
+                    format!("Invalid revocation_endpoint: {reason}"),
+                ));
+            }
         }
         // Keep boolean read_only synchronized with 3-tier permission_tier unless caller cleared both.
         if cfg.permission_tier == ConnectorPermissionTier::ReadOnly && !cfg.read_only {
@@ -595,16 +621,23 @@ impl ConnectorManager {
         if !cfg.enabled {
             return Err(ConnectorError::Unavailable(connector_id.to_string()));
         }
-        let is_write = matches!(
-            operation,
-            "create_issue"
-                | "create_event"
-                | "send_message"
-                | "upload_text_file"
-                | "send_mail"
-                | "post_message"
-                | "create_page"
-        );
+        let is_write = builtin_manifests()
+            .into_iter()
+            .find(|m| m.id == cfg.kind.as_str())
+            .and_then(|m| m.operations.into_iter().find(|o| o.operation == operation))
+            .map(|o| o.is_write)
+            .unwrap_or_else(|| {
+                matches!(
+                    operation,
+                    "create_issue"
+                        | "create_event"
+                        | "send_message"
+                        | "upload_text_file"
+                        | "send_mail"
+                        | "post_message"
+                        | "create_page"
+                )
+            });
         let tier = cfg.effective_permission_tier();
         if is_write && tier == ConnectorPermissionTier::ReadOnly {
             return Err(ConnectorError::ReadOnlyViolation(connector_id.to_string()));
@@ -615,6 +648,16 @@ impl ConnectorManager {
         {
             return Err(ConnectorError::ReadOnlyViolation(format!(
                 "{connector_id}.{operation} (not in allowed_operations scope)"
+            )));
+        }
+        let effective_aid =
+            approval_id.or_else(|| args.get("_approval_id").and_then(|v| v.as_str()));
+        if is_write
+            && tier == ConnectorPermissionTier::AskEveryTime
+            && effective_aid.map(str::trim).filter(|s| !s.is_empty()).is_none()
+        {
+            return Err(ConnectorError::ReadOnlyViolation(format!(
+                "{connector_id}.{operation} requires explicit operator approval_id in ask_every_time mode"
             )));
         }
         let token = self
@@ -662,16 +705,6 @@ impl ConnectorManager {
                     format!("{owner}/{repo}")
                 }
                 "create_event" => {
-                    let cal = args
-                        .get("calendar_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("primary")
-                        .trim();
-                    let summary = args
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
                     let start = args
                         .get("start")
                         .and_then(|v| v.as_str())
@@ -682,14 +715,40 @@ impl ConnectorManager {
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .trim();
-                    if summary.is_empty() || start.is_empty() || end.is_empty() {
-                        return Err(ConnectorError::OAuthError(
-                            connector_id.to_string(),
-                            "Google Calendar create_event requires non-empty summary, start, and end."
-                                .to_string(),
-                        ));
+                    if cfg.kind == ConnectorKind::MicrosoftGraph {
+                        let subject = args
+                            .get("subject")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if subject.is_empty() || start.is_empty() || end.is_empty() {
+                            return Err(ConnectorError::OAuthError(
+                                connector_id.to_string(),
+                                "Microsoft Graph create_event requires non-empty subject, start, and end."
+                                    .to_string(),
+                            ));
+                        }
+                        subject.to_string()
+                    } else {
+                        let cal = args
+                            .get("calendar_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("primary")
+                            .trim();
+                        let summary = args
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if summary.is_empty() || start.is_empty() || end.is_empty() {
+                            return Err(ConnectorError::OAuthError(
+                                connector_id.to_string(),
+                                "Google Calendar create_event requires non-empty summary, start, and end."
+                                    .to_string(),
+                            ));
+                        }
+                        cal.to_string()
                     }
-                    cal.to_string()
                 }
                 "send_message" | "send_mail" => {
                     let to = args.get("to").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -738,8 +797,6 @@ impl ConnectorManager {
                 _ => String::new(),
             };
 
-            let effective_aid =
-                approval_id.or_else(|| args.get("_approval_id").and_then(|v| v.as_str()));
             match self.ledger.preflight_mutation(
                 &self.profile_id,
                 connector_id,
@@ -1153,5 +1210,22 @@ fn persist_connectors(path: &Path, list: &[ConnectorConfig]) {
     }
     if let Ok(json) = serde_json::to_string_pretty(list) {
         let _ = fs::write(path, json);
+    }
+}
+
+fn validate_connector_url(raw_url: &str) -> Result<(), String> {
+    let trimmed = raw_url.trim();
+    let parsed = url::Url::parse(trimmed).map_err(|e| format!("invalid URL: {e}"))?;
+    match parsed.scheme() {
+        "https" => Ok(()),
+        "http" => {
+            let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+            if matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]" | "::1") {
+                Ok(())
+            } else {
+                Err("external connector endpoints must use HTTPS".to_string())
+            }
+        }
+        other => Err(format!("unsupported scheme '{other}'")),
     }
 }

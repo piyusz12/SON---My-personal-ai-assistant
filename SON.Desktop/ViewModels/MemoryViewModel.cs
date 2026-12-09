@@ -261,9 +261,14 @@ namespace SON.Desktop.ViewModels
         public async Task PinSelectedFactAsync()
         {
             if (SelectedFact == null || !_ipcClient.IsConnected) return;
-            if (await _ipcClient.PinMemoryFactAsync(SelectedFact.Id, true))
+            long fid = SelectedFact.Id;
+            bool nextPinned = !SelectedFact.Pinned;
+            if (await _ipcClient.PinMemoryFactAsync(fid, nextPinned))
             {
-                StatusMessage = $"Pinned memory #{SelectedFact.Id} (protected from expiration/decay).";
+                await LoadFactsAsync();
+                StatusMessage = nextPinned
+                    ? $"Pinned memory #{fid} (protected from expiration/decay)."
+                    : $"Unpinned memory #{fid}.";
             }
         }
 

@@ -411,6 +411,8 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
                 || v4.is_multicast()
                 // Carrier-grade NAT 100.64.0.0/10
                 || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 0b0100_0000)
+                // Benchmarking 198.18.0.0/15
+                || (v4.octets()[0] == 198 && (v4.octets()[1] & 0b1111_1110) == 18)
                 // Cloud instance metadata service (IMDS) 169.254.169.254
                 || v4.octets() == [169, 254, 169, 254]
         }
@@ -419,11 +421,19 @@ pub fn is_forbidden_ip(ip: IpAddr) -> bool {
             if let Some(mapped) = v6.to_ipv4_mapped() {
                 return is_forbidden_ip(IpAddr::V4(mapped));
             }
+            let segs = v6.segments();
+            // Reject deprecated IPv4-compatible IPv6 (::/96), 6to4 (2002::/16), and Teredo (2001:0000::/32).
+            let is_v4_compat = segs[0] == 0 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 && !(segs[6] == 0 && segs[7] <= 1);
+            let is_6to4 = segs[0] == 0x2002;
+            let is_teredo = segs[0] == 0x2001 && segs[1] == 0;
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
                 || v6.is_multicast()
+                || is_v4_compat
+                || is_6to4
+                || is_teredo
         }
     }
 }

@@ -127,6 +127,28 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Updates assistant display name, avatar, and operating mode label in Chat without reloading threads.</summary>
+        public void SyncAssistantIdentity(string? assistantName, string? avatarId = null, string? operatingMode = null)
+        {
+            if (!string.IsNullOrWhiteSpace(assistantName))
+            {
+                ActiveAssistantName = assistantName.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(avatarId))
+            {
+                ActiveAvatarId = avatarId.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(operatingMode))
+            {
+                ActiveOperatingModeLabel = operatingMode switch
+                {
+                    "cloud_powered" => "Cloud",
+                    "hybrid" => "Hybrid",
+                    _ => "Local"
+                };
+            }
+        }
+
         /// <summary>Switches local chat conversation persistence strictly to the active profile directory.</summary>
         public void SwitchProfileScope(string profileId, string? assistantName = null, string? profilesBaseDir = null)
         {
