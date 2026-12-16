@@ -96,6 +96,7 @@ impl ConnectorHttpHelper {
                 Client::builder()
                     .timeout(Duration::from_secs(30))
                     .connect_timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
                     .pool_max_idle_per_host(8)
                     .build()
                     .unwrap_or_default()

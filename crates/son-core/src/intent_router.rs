@@ -133,6 +133,21 @@ impl IntentRouter {
         }
 
         // Keyword scan: enable tools + semantic memory whenever the request implies OS, file, web, or memory ops.
+        if let Some(fast) = classify_hindi_hinglish_fast_path(input, &lower) {
+            return fast;
+        }
+        if contains_trilingual_task_marker(input, &lower) {
+            return IntentClassification {
+                intent: IntentType::Complex,
+                confidence: 0.86,
+                direct_tool: None,
+                direct_args: serde_json::Value::Null,
+                needs_memory: true,
+                needs_tools: true,
+                reason: "Matched Hindi/Hinglish task or PC-control phrase".to_string(),
+            };
+        }
+
         let complex_markers = [
             "excel",
             "xlsx",
@@ -215,11 +230,212 @@ impl IntentRouter {
             direct_args: serde_json::Value::Null,
             needs_memory: lower.contains("recall")
                 || lower.contains("who")
-                || lower.contains("my "),
+                || lower.contains("my ")
+                || lower.contains("mera ")
+                || lower.contains("meri ")
+                || lower.contains("mere ")
+                || lower.contains("yaad")
+                || input.contains("मेरा")
+                || input.contains("मेरी")
+                || input.contains("याद"),
             needs_tools: false,
             reason: "Conversational request".to_string(),
         }
     }
+}
+
+/// Resolves unambiguous Hindi & Hinglish single-intent PC commands into direct native tools.
+fn classify_hindi_hinglish_fast_path(input: &str, lower: &str) -> Option<IntentClassification> {
+    if lower == "khuli windows"
+        || lower == "khuli windows dikhao"
+        || lower == "khule windows dikhao"
+        || input.trim() == "खुली विंडो दिखाओ"
+    {
+        return Some(IntentClassification {
+            intent: IntentType::Command,
+            confidence: 0.96,
+            direct_tool: Some("list_open_windows".to_string()),
+            direct_args: serde_json::json!({}),
+            needs_memory: false,
+            needs_tools: true,
+            reason: "Direct Hinglish/Hindi open windows command".to_string(),
+        });
+    }
+
+    if lower == "system status"
+        || lower == "pc status"
+        || lower == "laptop status"
+        || lower == "system info dikhao"
+        || input.trim() == "सिस्टम जानकारी दिखाओ"
+    {
+        return Some(IntentClassification {
+            intent: IntentType::Command,
+            confidence: 0.95,
+            direct_tool: Some("get_system_info".to_string()),
+            direct_args: serde_json::json!({}),
+            needs_memory: false,
+            needs_tools: true,
+            reason: "Direct Hinglish/Hindi system telemetry command".to_string(),
+        });
+    }
+
+    // Parse simple `"<app> kholo"`, `"<app> open karo"`, `"<app> chalu karo"`, or `"<app> खोलो"`
+    // when free of URLs, paths, or multi-clause conjunctions ("aur", "and", "phir").
+    let trimmed = input.trim();
+    let suffix_target = [
+        " kholo",
+        " khol do",
+        " open karo",
+        " chalu karo",
+        " start karo",
+        " launch karo",
+    ]
+    .into_iter()
+    .find_map(|suf| lower.strip_suffix(suf))
+    .map(str::trim)
+    .or_else(|| trimmed.strip_suffix(" खोलो").map(str::trim));
+
+    if let Some(raw_app) = suffix_target {
+        let app = raw_app
+            .trim_start_matches("please ")
+            .trim_start_matches("zara ")
+            .trim_start_matches("bhai ")
+            .trim_start_matches("mera ")
+            .trim();
+        let word_count = app.split_whitespace().count();
+        let is_compound = app.contains("://")
+            || app.contains('\\')
+            || app.contains('/')
+            || app.contains(" aur ")
+            || app.contains(" and ")
+            || app.contains(" phir ")
+            || app.contains(".com");
+        if !app.is_empty() && word_count <= 3 && !is_compound {
+            // Map Devanagari common app aliases gently or forward clean Latin name
+            let mapped = match app {
+                "नोटपैड" => "notepad",
+                "कैलकुलेटर" => "calculator",
+                "क्रोम" => "chrome",
+                "ब्राउज़र" | "ब्राउजर" => "edge",
+                other => other,
+            };
+            return Some(IntentClassification {
+                intent: IntentType::Command,
+                confidence: 0.94,
+                direct_tool: Some("open_application".to_string()),
+                direct_args: serde_json::json!({ "name": mapped }),
+                needs_memory: false,
+                needs_tools: true,
+                reason: "Direct Hinglish/Hindi application launch".to_string(),
+            });
+        }
+    }
+
+    None
+}
+
+/// Detects Hindi (Devanagari) & Romanized Hinglish commands that require PC, browser, or automation tools.
+fn contains_trilingual_task_marker(input: &str, lower: &str) -> bool {
+    let hinglish_markers = [
+        "kholo",
+        "khol do",
+        "band karo",
+        "close karo",
+        "chalu karo",
+        "shuru karo",
+        "banao",
+        "likho",
+        "likh do",
+        "bhejo",
+        "padho",
+        "dekho",
+        "dhoondo",
+        "dhundo",
+        "search karo",
+        "check karo",
+        "awaz",
+        "aawaz",
+        "awaaz",
+        "mute karo",
+        "unmute",
+        "brightness",
+        "roshni",
+        "chamak",
+        "gaana",
+        "gana",
+        "play karo",
+        "pause karo",
+        "rok do",
+        "agla",
+        "pichla",
+        "lock karo",
+        "pc lock",
+        "sleep karo",
+        "restart karo",
+        "shutdown",
+        "screen dekho",
+        "routine",
+        "automate",
+        "automation",
+        "schedule",
+        "reminder",
+        "yaad dilao",
+        "har roz",
+        "har subah",
+        "subah ",
+        "ghante",
+        "baje ",
+        "scroll",
+        "click",
+        "hotkey",
+        "shortcut",
+        "minimize",
+        "maximize",
+        "restore window",
+        "switch window",
+        "window badlo",
+        "installed app",
+        "apps dikhao",
+    ];
+    if hinglish_markers.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+
+    let hindi_markers = [
+        "खोलो",
+        "बंद करो",
+        "चालू करो",
+        "आवाज़",
+        "आवाज",
+        "वॉल्यूम",
+        "म्यूट",
+        "रोशनी",
+        "चमक",
+        "लॉक",
+        "स्क्रीन",
+        "तस्वीर",
+        "गाना",
+        "म्यूजिक",
+        "रोको",
+        "चलाओ",
+        "रूटीन",
+        "रिमाइंडर",
+        "याद दिलाओ",
+        "रोज़",
+        "रोज",
+        "ऑटोमेशन",
+        "विंडो",
+        "फोल्डर",
+        "फाइल",
+        "बैटरी",
+        "स्क्रॉल",
+        "क्लिक",
+        "लिखो",
+        "खोजो",
+        "दिखाओ",
+        "बनाओ",
+    ];
+    hindi_markers.iter().any(|k| input.contains(k))
 }
 
 #[cfg(test)]
@@ -233,5 +449,28 @@ mod tests {
         assert_eq!(cls.intent, IntentType::Complex);
         assert!(cls.needs_tools);
         assert!(cls.needs_memory);
+    }
+
+    #[test]
+    fn routes_hindi_and_hinglish_pc_and_automation_requests_to_tools() {
+        let launch_hinglish = IntentRouter::classify("bhai notepad kholo");
+        assert_eq!(launch_hinglish.intent, IntentType::Command);
+        assert_eq!(launch_hinglish.direct_tool.as_deref(), Some("open_application"));
+        assert_eq!(launch_hinglish.direct_args["name"], "notepad");
+
+        let launch_hindi = IntentRouter::classify("नोटपैड खोलो");
+        assert_eq!(launch_hindi.intent, IntentType::Command);
+        assert_eq!(launch_hindi.direct_tool.as_deref(), Some("open_application"));
+        assert_eq!(launch_hindi.direct_args["name"], "notepad");
+
+        let compound_hinglish = IntentRouter::classify("youtube kholo aur lofi gaana chalao");
+        assert_eq!(compound_hinglish.intent, IntentType::Complex);
+        assert!(compound_hinglish.needs_tools);
+
+        let vol_hinglish = IntentRouter::classify("awaz kam karo aur mute karo");
+        assert!(vol_hinglish.needs_tools);
+
+        let routine_hindi = IntentRouter::classify("रोज सुबह 9 बजे मेरा सिस्टम चेक करने का रूटीन बनाओ");
+        assert!(routine_hindi.needs_tools);
     }
 }

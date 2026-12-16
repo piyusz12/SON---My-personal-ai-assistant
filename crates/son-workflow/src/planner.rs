@@ -26,7 +26,7 @@ use crate::model::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use son_models::{ChatMessage, ChatRequest, GpuManager, OllamaClient};
+use son_models::{model_tag_matches, ChatMessage, ChatRequest, GpuManager, OllamaClient};
 use son_tools::DefensiveToolRegistry;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -44,12 +44,11 @@ pub struct WorkflowPlannerConfig {
 impl Default for WorkflowPlannerConfig {
     fn default() -> Self {
         Self {
-            default_model: "llama3.2:latest".to_string(),
+            default_model: "Qwen3:8b".to_string(),
             preferred_models: vec![
-                "qwen2.5-coder:7b".to_string(),
                 "Qwen3:8b".to_string(),
-                "llama3.2:latest".to_string(),
-                "llama3.1:latest".to_string(),
+                "mimo-v2.6".to_string(),
+                "qwen3.5:4b".to_string(),
             ],
             planner_timeout_secs: 45.0,
             context_window: 4096,
@@ -116,16 +115,19 @@ impl WorkflowPlanner {
             .map_err(|e| WorkflowError::PlanningFailed(e.to_string()))?;
 
         if let Some(req) = requested_model {
-            if installed.iter().any(|m| m == req) {
-                return Ok(req.to_string());
+            if let Some(matched) = installed.iter().find(|m| model_tag_matches(m, req)) {
+                return Ok(matched.clone());
             }
         }
-        if installed.iter().any(|m| m == &self.config.default_model) {
-            return Ok(self.config.default_model.clone());
+        if let Some(matched) = installed
+            .iter()
+            .find(|m| model_tag_matches(m, &self.config.default_model))
+        {
+            return Ok(matched.clone());
         }
         for candidate in &self.config.preferred_models {
-            if installed.iter().any(|m| m == candidate) {
-                return Ok(candidate.clone());
+            if let Some(matched) = installed.iter().find(|m| model_tag_matches(m, candidate)) {
+                return Ok(matched.clone());
             }
         }
         installed

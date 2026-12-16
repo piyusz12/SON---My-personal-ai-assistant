@@ -132,7 +132,11 @@ namespace SON.Desktop.Services
                 _backendProcess.Exited += (s, e) =>
                 {
                     if (_intentionalStop) return;
-                    int exitCode = _backendProcess?.ExitCode ?? -1;
+                    int exitCode = -1;
+                    if (s is Process proc)
+                    {
+                        try { exitCode = proc.ExitCode; } catch { }
+                    }
                     BackendExited?.Invoke(this, exitCode);
                 };
 
@@ -208,6 +212,14 @@ namespace SON.Desktop.Services
                         _backendProcess = null;
                     }
                 }
+                try
+                {
+                    if (File.Exists(SonPaths.IpcTokenFilePath))
+                    {
+                        File.Delete(SonPaths.IpcTokenFilePath);
+                    }
+                }
+                catch { }
             }
             finally
             {

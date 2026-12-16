@@ -22,7 +22,7 @@ namespace SON.Desktop.Tests
         public bool IsConnected { get; set; } = true;
         public string? ActiveSessionId { get; set; } = "sess_mock_test";
         public string? ActiveUserId { get; set; } = "usr_primary";
-        public string? ActiveModel { get; set; } = "llama3.2:latest";
+        public string? ActiveModel { get; set; } = "qwen3.5:4b";
         public string? AuthToken { get; set; }
 
         public event EventHandler<bool>? ConnectionChanged;
@@ -54,7 +54,7 @@ namespace SON.Desktop.Tests
                 Status = "AUTHENTICATED",
                 UserId = "usr_primary",
                 SessionId = "sess_mock_test",
-                ActiveModel = "llama3.2:latest",
+                ActiveModel = "qwen3.5:4b",
                 ServerVersion = "3.0.0",
             });
         }
@@ -94,7 +94,7 @@ namespace SON.Desktop.Tests
                 GpuPercent = 14.0,
                 VramUsedBytes = 3221225472,    // 3 GB
                 VramTotalBytes = 8589934592,   // 8 GB
-                ModelName = "llama3.2:latest",
+                ModelName = "qwen3.5:4b",
                 OllamaActive = true
             });
         }
@@ -718,14 +718,14 @@ namespace SON.Desktop.Tests
             return Task.FromResult<(bool, string, string?, string?)>((true, "Exported", path, "deadbeef"));
         }
 
-        public List<string> MockModels { get; } = new() { "llama3.2:latest", "qwen3-vl:8b", "nomic-embed-text:latest" };
+        public List<string> MockModels { get; } = new() { "qwen3.5:4b", "mimo-v2.6:latest", "Qwen3:8b", "qwen3-vl:8b", "nomic-embed-text:latest" };
 
         public Task<ModelListResultDto?> ListModelsAsync(CancellationToken cancellationToken = default)
         {
             return Task.FromResult<ModelListResultDto?>(new ModelListResultDto
             {
                 Status = "SUCCESS",
-                ActiveModel = ActiveModel ?? "llama3.2:latest",
+                ActiveModel = ActiveModel ?? "qwen3.5:4b",
                 Models = MockModels.ToList()
             });
         }
@@ -931,7 +931,7 @@ namespace SON.Desktop.Tests
         };
         public List<ProviderConfigDto> MockProviders { get; } = new()
         {
-            new ProviderConfigDto { ProviderId = "ollama_local", Kind = "ollama", DisplayName = "Ollama (Local)", BaseUrl = "http://localhost:11434", DefaultModel = "llama3.2:latest", Enabled = true, IsPrimary = true, IsLocal = true }
+            new ProviderConfigDto { ProviderId = "ollama_local", Kind = "ollama", DisplayName = "Ollama (Local)", BaseUrl = "http://localhost:11434", DefaultModel = "qwen3.5:4b", Enabled = true, IsPrimary = true, IsLocal = true }
         };
         public List<ConnectorSummaryDto> MockConnectors { get; } = new()
         {
@@ -972,7 +972,7 @@ namespace SON.Desktop.Tests
                 baseRes.ExecutionMetadata["operating_mode"] = JsonSerializer.SerializeToElement(MockActiveProfile.OperatingMode);
                 baseRes.ExecutionMetadata["provider_id"] = JsonSerializer.SerializeToElement(providerId ?? "ollama_local");
                 baseRes.ExecutionMetadata["is_local"] = JsonSerializer.SerializeToElement(!cloudConfirmed);
-                baseRes.ExecutionMetadata["model"] = JsonSerializer.SerializeToElement("llama3.2:latest");
+                baseRes.ExecutionMetadata["model"] = JsonSerializer.SerializeToElement("qwen3.5:4b");
             }
             return baseRes;
         }
@@ -1855,7 +1855,7 @@ namespace SON.Desktop.Tests
             homeVm.OnNavigatedTo();
             Assert.True(homeVm.IsConnected);
             Assert.Equal("Connected", homeVm.ConnectionStatus);
-            Assert.Equal("llama3.2:latest", homeVm.ActiveModel);
+            Assert.Equal("qwen3.5:4b", homeVm.ActiveModel);
         }
 
         [Fact]
@@ -2318,6 +2318,32 @@ namespace SON.Desktop.Tests
             Assert.False(vm.ConfirmBundleExport);
             await vm.ExportSupportBundleAsync();
             Assert.Contains("inspect", vm.StatusBanner, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void SettingsViewModel_MigratesLegacyDefaultModels_AndPreservesCustomModels()
+        {
+            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_model_mig_{Guid.NewGuid():N}");
+            System.IO.Directory.CreateDirectory(tempDir);
+            try
+            {
+                string legacyPath = System.IO.Path.Combine(tempDir, "legacy_settings.json");
+                System.IO.File.WriteAllText(legacyPath, "{\"DefaultModel\":\"llama3.2:latest\"}");
+                var vmLegacy = new SettingsViewModel(new MockIpcClient(), null, null, null, null, legacyPath);
+                Assert.Equal("qwen3.5:4b", vmLegacy.SelectedModel);
+                Assert.Contains("qwen3.5:4b", vmLegacy.AvailableModels);
+                Assert.Contains("mimo-v2.6", vmLegacy.AvailableModels);
+                Assert.Contains("Qwen3:8b", vmLegacy.AvailableModels);
+
+                string customPath = System.IO.Path.Combine(tempDir, "custom_settings.json");
+                System.IO.File.WriteAllText(customPath, "{\"DefaultModel\":\"custom-finetune:7b\"}");
+                var vmCustom = new SettingsViewModel(new MockIpcClient(), null, null, null, null, customPath);
+                Assert.Equal("custom-finetune:7b", vmCustom.SelectedModel);
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(tempDir, true); } catch { }
+            }
         }
     }
 }

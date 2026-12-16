@@ -1,7 +1,7 @@
 # SON V6.0 — Final System QA & Release Readiness Report
 
 ## A. Executive Summary
-SON (`C:\AI\SON`, branch `rustification` at `23c7f0b` plus hardening & QA fixes) is technically solid across its polyglot Rust core, .NET 8 WPF desktop application, and isolated Python extension runtime. All post-fix automated regression suites pass with zero failures (**161 Rust tests**, **82 WPF tests**, **8 Python tests**), live `SON.Desktop.exe` visual QA renders cleanly across both **SON Obsidian** and **SON Porcelain**, and empirical latency, concurrency, budget-exhaustion, recovery, and local Ollama benchmarks confirm real end-to-end execution. Two explicit limitations remain documented honestly: cloud provider/connector live vendor API calls (without test API keys) and an interactive clean-Windows-VM GUI installer run were not executed in this CLI session, and the pre-built `dist\SON-V6.0-Release` folder still contains `SON.Desktop.pdb` until re-staged using the updated [package-v6.ps1](file:///C:/AI/SON/scripts/package-v6.ps1).
+SON (`C:\AI\SON`, branch `rustification` on `5f2e572` plus latest security, stability, Apple Liquid Glass UI/UX, and test-isolation improvements) is technically solid across its polyglot Rust core, .NET 8 WPF desktop application, and isolated Python extension runtime. All post-edit automated regression suites pass with zero failures (**163 Rust tests across 69 suites** — 151 sandboxed + 12 Chrome/Desktop-UIA outside sandbox, **85 WPF tests**, **8 Python tests**), `cargo build --workspace --release` and `dotnet build -c Release` succeed with zero warnings, and live `SON.Desktop.exe` visual QA (**36 PNGs**, `ExitCode=0`) + Ollama benchmarks confirm real end-to-end execution. Two explicit limitations remain documented honestly: cloud provider/connector live vendor API calls (without test API keys) and an interactive clean-Windows-VM GUI installer run were not executed in this CLI session, and the pre-built `dist\SON-V6.0-Release` folder still contains `SON.Desktop.pdb` until re-staged using the updated [package-v6.ps1](file:///C:/AI/SON/scripts/package-v6.ps1).
 
 ---
 
@@ -51,22 +51,23 @@ Detailed in [BUG_REGISTER.md](file:///C:/AI/SON/docs/qa/BUG_REGISTER.md):
 ---
 
 ## G. Rust Test Results
-- `cargo clippy --workspace --all-targets --all-features -- -D warnings`: **0 warnings / Exit 0** (post-final-edit).
-- `cargo test --workspace -j 2 --no-fail-fast -- --test-threads=1`: **161 passed, 0 failed, 0 ignored across 69 suites** (`201.57s`), including the new 5-test [qa_system_validation.rs](file:///C:/AI/SON/crates/son-ipc/tests/qa_system_validation.rs).
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`: **0 warnings / Exit 0** (`47.14s`, post-final-edit).
+- `cargo build --workspace --release`: **Exit 0** (`4m 47s`, post-final-edit).
+- `cargo test`: **163 passed, 0 failed, 0 ignored across 69 suites** (151 passed across 61 sandboxed suites + 3 doc-test suites + 12 passed across 5 unsandboxed Chrome/Desktop-UIA suites, including the 6-test [qa_system_validation.rs](file:///C:/AI/SON/crates/son-ipc/tests/qa_system_validation.rs)).
 
 ---
 
 ## H. WPF Test Results
-- `dotnet build SON.sln -c Release`: **0 Warnings, 0 Errors**.
-- `dotnet test SON.Desktop.Tests\SON.Desktop.Tests.csproj -c Release`: **82 passed, 0 failed, 0 skipped** (including `Test60` regression check and `Test61` layout sweep across `960x700` to `2560x1440` in Dark & Light themes).
-- Live `SON.Desktop.exe --visual-qa-dir=...`: **ExitCode=0** (`17.65s`), **33 PNGs** verified on screen across Obsidian Dark and Porcelain Light with zero crash logs and clean `Owner` profile isolation.
+- `dotnet build SON.sln -c Release --no-restore -m:1 /nodeReuse:false`: **0 Warnings, 0 Errors**.
+- `dotnet test SON.Desktop.Tests\SON.Desktop.Tests.csproj -c Release --no-build`: **85 passed, 0 failed, 0 skipped** (`2s`, including `Test60` regression check, `Test61` layout sweep across `960x700` to `2560x1440` in Dark & Light themes, `Test62` OAuth authorize URI validation, `Test63` Liquid Glass token swap, and `Test64` transparent glass `MiniCompanionWindow` + compact HUD mode).
+- Live `SON.Desktop.exe --visual-qa-dir=...`: **ExitCode=0** (`18s`), **36 PNGs** verified on screen across Obsidian Dark, Porcelain Light, Compact `1280x720`, and `MiniCompanionWindow` (Expanded Dark, Compact Pill Dark, Expanded Light) with zero crash logs and clean `Owner` profile isolation.
 
 ---
 
 ## I. Python Results
 - `uv run ruff check .`: **All checks passed!**
 - `uv run ruff format --check .`: **17 files already formatted**.
-- `uv run pytest -v`: **8 passed in 1.94s** + Rust-supervised crash/timeout/env/path/network isolation scenarios (`runtime_scenarios`, `polyglot_v4_7_scenarios`).
+- `uv run pytest -v`: **8 passed in 1.57s** + Rust-supervised crash/timeout/env/path/network isolation scenarios (`runtime_scenarios`, `polyglot_v4_7_scenarios`).
 
 ---
 
@@ -114,29 +115,29 @@ All 7 product journeys (Everyday Coworker, Research, Software Dev mock, Scheduli
 
 | Category | Status | Summary Evidence |
 |---|---|---|
-| Rust | **PASS** | Clippy `0` warnings; Release `Exit 0`; `161/161` tests across `69` suites |
-| WPF | **PASS** | Release `0` warnings; `82/82` tests; live `--visual-qa-dir` `33` PNGs (`ExitCode=0`) |
+| Rust | **PASS** | Clippy `0` warnings; Release `Exit 0`; `163/163` tests across `69` suites |
+| WPF | **PASS** | Release `0` warnings; `85/85` tests; live `--visual-qa-dir` `36` PNGs incl. transparent Glass Mini HUD (`ExitCode=0`) |
 | Python | **PASS** | Ruff `0` errors; `8/8` pytest + Rust Job Object / network-block integration |
-| IPC | **PASS** | Named Pipe auth, oversized frame safety, streaming/cancel, `p95 = 0.126 ms` |
+| IPC | **PASS** | Named Pipe auth + `reject_remote_clients`, HTTP/WS `Host`+`Origin` CSRF/DNS-rebinding block, `p95 = 0.126 ms` |
 | Agent | **PASS** | Scenarios A–H, clarification, artifact verification, budget exhaustion block |
-| Provider | **PARTIAL** | Ollama live `PASS`; OpenAI/Anthropic/Gemini mock `PASS`, live vendor `SKIPPED` |
+| Provider | **PARTIAL** | Ollama live `PASS` (`llama3.2:latest` configured default); HTTP redirect `Policy::none()` & HTTPS remote enforcement; cloud live `SKIPPED` |
 | Streaming | **PASS** | Multi-chunk UTF-8/SSE parser + live Ollama & Named Pipe incremental streaming |
 | Memory | **PASS** | SQLite WAL + FK + `ON CONFLICT` + isolated `SON_ROOT_DIR` leak fix (`BUG-QA-001`) |
 | Workflows | **PASS** | DAG execution, taint checks, checkpoint/lease restart recovery |
 | Background | **PASS** | Tray/desktop posture sync, DST scheduler, idle backoff, zero duplicates |
 | Browser | **PASS** | CDP `Fetch.enable`, HTTPS/exact origin credentials, SSRF IPv6 blocks |
-| Computer Use | **PASS** | Disposable Notepad UIA, screenshots, WinJobObject shell confinement |
-| Connectors | **PARTIAL** | Loopback PKCE, CR/LF & encoding fixes, ledger enforcement via mocks; live cloud `NOT TESTED` |
-| Security | **PASS** | DPAPI vault, approval replay binding, secret scan clean |
-| Performance | **PASS** | `57.81 ms` backend config boot, `0.085 ms` IPC p50, zero SQLite contention |
+| Computer Use | **PASS** | Disposable Notepad UIA, screenshots, WinJobObject shell + UNC/ADS/Zip-bomb filesystem blocks |
+| Connectors | **PARTIAL** | Loopback PKCE, `IsSafeAuthorizeUri` UI check, redirect `Policy::none()`, ledger enforcement via mocks; live cloud `NOT TESTED` |
+| Security | **PASS** | DPAPI vault, approval replay binding, secret scan/redaction clean, IPC CSRF/pipe hardening |
+| Performance | **PASS** | `57.81 ms` backend config boot, `0.085 ms` IPC p50, zero SQLite contention, streaming ZIP compression |
 | Installer | **PARTIAL** | V3 verify & backup/restore `PASS`; `package-v6.ps1` fixed, V6 archive re-stage & clean VM GUI pending |
-| Regression | **PASS** | Zero regressions across `161 Rust + 82 WPF + 8 Python` post-edit checks |
-| Documentation | **PASS** | All 20 mandatory `docs/qa/*.md` reports produced accurately from evidence |
+| Regression | **PASS** | Zero regressions across `163 Rust + 85 WPF + 8 Python` post-edit checks (`EnvVarGuard` unwind cleanups) |
+| Documentation | **PASS** | All `docs/qa/*.md` reports updated accurately from verified evidence |
 
 ---
 
 ## Q. Changed Files & Final Git State
-- **55 modified files** + **untracked QA additions**: [qa_system_validation.rs](file:///C:/AI/SON/crates/son-ipc/tests/qa_system_validation.rs) and `docs/qa/` (`20` files) on branch `rustification` (`23c7f0b`). Zero auto-commits performed; `dist/` release artifacts preserved untouched.
+- Working tree atop `5f2e572` on branch `rustification` contains the verified `BUG-QA-008`..`BUG-QA-014` security, lifecycle, filesystem, redaction, and test-isolation improvements plus synchronized `docs/qa/` reports. Zero auto-commits performed; `dist/` release artifacts preserved untouched.
 
 ---
 

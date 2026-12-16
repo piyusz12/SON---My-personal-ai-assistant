@@ -485,7 +485,32 @@ namespace SON.Desktop.Models
         public string DisplayLabel => IsDefault ? $"{Name} (Default)" : Name;
     }
 
-    /// <summary>Voice subsystem device inventory and Piper TTS availability.</summary>
+    /// <summary>Installed Windows OneCore/WinRT voice metadata.</summary>
+    public class WinRtVoiceDto
+    {
+        [JsonPropertyName("id")]
+        public string Id { get; set; } = string.Empty;
+
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonPropertyName("language")]
+        public string Language { get; set; } = string.Empty;
+    }
+
+    /// <summary>Result returned by voice capture + conversational reply turn.</summary>
+    public class VoiceListenOutcomeDto
+    {
+        public bool Success { get; set; }
+        public string Transcript { get; set; } = string.Empty;
+        public string Response { get; set; } = string.Empty;
+        public string Engine { get; set; } = string.Empty;
+        public string SpokenBackend { get; set; } = string.Empty;
+        public string? FallbackWarning { get; set; }
+        public double DurationMs { get; set; }
+    }
+
+    /// <summary>Voice subsystem device inventory and Piper/WinRT TTS availability.</summary>
     public class VoiceDevicesResultDto
     {
         [JsonPropertyName("status")]
@@ -493,6 +518,9 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("devices")]
         public List<AudioDeviceDto> Devices { get; set; } = new();
+
+        [JsonPropertyName("winrt_voices")]
+        public List<WinRtVoiceDto> WinRtVoices { get; set; } = new();
 
         [JsonPropertyName("state")]
         public string State { get; set; } = "Idle";

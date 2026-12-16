@@ -215,6 +215,25 @@ namespace SON.Desktop
                 await System.Threading.Tasks.Task.Delay(250);
                 await CaptureThemePassAsync(mainWindow, mainVm, themeSvc, "Obsidian Dark", "compact1280", 1280, 720,
                     new[] { NavigationPage.Home, NavigationPage.Chat, NavigationPage.Settings }, outDir);
+
+                // Pass 4: Transparent Apple Glass Mini Companion HUD (Dark Expanded, Dark Compact Pill, Light Expanded)
+                var miniWin = _serviceProvider!.GetRequiredService<MiniCompanionWindow>();
+                var miniVm = _serviceProvider!.GetRequiredService<MiniCompanionViewModel>();
+                var workArea = SystemParameters.WorkArea;
+                miniWin.Left = workArea.Right - miniWin.Width - 24;
+                miniWin.Top = Math.Max(workArea.Top + 16, workArea.Bottom - 300);
+                miniWin.Show();
+
+                themeSvc.SetTheme("Obsidian Dark");
+                miniVm.IsCompactGlassMode = false;
+                await CaptureSingleWindowPngAsync(miniWin, Path.Combine(outDir, "dark_MiniCompanion.png"));
+                miniVm.IsCompactGlassMode = true;
+                await CaptureSingleWindowPngAsync(miniWin, Path.Combine(outDir, "dark_MiniCompanionCompact.png"));
+
+                themeSvc.SetTheme("Porcelain Light");
+                miniVm.IsCompactGlassMode = false;
+                await CaptureSingleWindowPngAsync(miniWin, Path.Combine(outDir, "light_MiniCompanion.png"));
+                miniWin.Hide();
             }
             catch (Exception ex)
             {
@@ -270,6 +289,21 @@ namespace SON.Desktop
                 using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
                 encoder.Save(fs);
             }
+        }
+
+        private static async System.Threading.Tasks.Task CaptureSingleWindowPngAsync(Window window, string path)
+        {
+            await System.Threading.Tasks.Task.Delay(280);
+            window.UpdateLayout();
+            var dpi = VisualTreeHelper.GetDpi(window);
+            int pw = Math.Max(1, (int)Math.Round(window.ActualWidth * dpi.DpiScaleX));
+            int ph = Math.Max(1, (int)Math.Round(window.ActualHeight * dpi.DpiScaleY));
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(pw, ph, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+            rtb.Render(window);
+            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(rtb));
+            using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+            encoder.Save(fs);
         }
 
         /// <summary>

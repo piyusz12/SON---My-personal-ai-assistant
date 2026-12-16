@@ -60,6 +60,7 @@ Code execution must never fall back silently to unrestricted host shells."#;
 
 /// Tools that always require explicit human approval (`RiskTier::High`).
 pub const DESTRUCTIVE_TOOLS: &[&str] = &[
+    "power_control",
     "delete_path",
     "delete_file",
     "delete_directory",

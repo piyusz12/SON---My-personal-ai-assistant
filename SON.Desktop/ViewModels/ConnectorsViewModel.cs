@@ -149,6 +149,12 @@ namespace SON.Desktop.ViewModels
             PendingOauthState = pkce.State;
             AuthorizeUrl = pkce.AuthorizeUrl;
             RedirectUriInfo = pkce.RedirectUri;
+            if (!IsSafeAuthorizeUri(pkce.AuthorizeUrl))
+            {
+                IsAwaitingOAuthCallback = false;
+                StatusMessage = "Blocked unsafe OAuth authorization URL (only HTTPS or local loopback HTTP is permitted).";
+                return;
+            }
             StatusMessage = $"Listening on {pkce.RedirectUri}. Opening browser for consent...";
             try { Process.Start(new ProcessStartInfo(pkce.AuthorizeUrl) { UseShellExecute = true }); } catch { }
 
@@ -235,6 +241,14 @@ namespace SON.Desktop.ViewModels
                 StatusMessage = $"Disconnected '{res.DisplayName}' and wiped DPAPI OAuth tokens.";
                 await RefreshConnectorsAsync();
             }
+        }
+        public static bool IsSafeAuthorizeUri(string? rawUrl)
+        {
+            if (string.IsNullOrWhiteSpace(rawUrl) || !Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri))
+                return false;
+            if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) && uri.IsLoopback;
         }
     }
 }

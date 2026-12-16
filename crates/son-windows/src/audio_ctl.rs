@@ -88,6 +88,62 @@ impl AudioVolumeController {
             res
         }
     }
+
+    fn with_render_endpoint<T, F>(f: F) -> Result<T, AudioControlError>
+    where
+        F: FnOnce(&IAudioEndpointVolume) -> Result<T, AudioControlError>,
+    {
+        // SAFETY: Initializes CoreAudio COM apartment on this thread cleanly and balances CoUninitialize.
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let must_uninit = hr.is_ok();
+            let res = (|| {
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                        .map_err(|e| AudioControlError::Com(e.to_string()))?;
+                let device = enumerator
+                    .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                    .map_err(|e| AudioControlError::Com(e.to_string()))?;
+                let endpoint: IAudioEndpointVolume = device
+                    .Activate(CLSCTX_ALL, None)
+                    .map_err(|e| AudioControlError::Com(e.to_string()))?;
+                f(&endpoint)
+            })();
+            if must_uninit {
+                CoUninitialize();
+            }
+            res
+        }
+    }
+
+    /// Read current master mute state (`true` = muted).
+    pub fn get_mute() -> Result<bool, AudioControlError> {
+        Self::with_render_endpoint(|ep| {
+            // SAFETY: Valid COM interface pointer on active default render endpoint.
+            let muted = unsafe { ep.GetMute() }.map_err(|e| AudioControlError::Com(e.to_string()))?;
+            Ok(muted.as_bool())
+        })
+    }
+
+    /// Set master output mute state (`true` = mute, `false` = unmute).
+    pub fn set_mute(muted: bool) -> Result<bool, AudioControlError> {
+        Self::with_render_endpoint(|ep| {
+            // SAFETY: Valid COM interface pointer and event context GUID.
+            unsafe { ep.SetMute(muted, &GUID::zeroed()) }
+                .map_err(|e| AudioControlError::Com(e.to_string()))?;
+            Ok(muted)
+        })
+    }
+
+    /// Adjust master speaker volume relatively by `delta` (`-100..=100`), clamping to `0..=100`.
+    pub fn adjust_volume_percent(delta: i32) -> Result<u8, AudioControlError> {
+        let current = i32::from(Self::get_volume_percent()?);
+        let next = (current + delta).clamp(0, 100);
+        if delta > 0 {
+            let _ = Self::set_mute(false);
+        }
+        Self::set_volume_percent(next)
+    }
 }
 
 #[cfg(test)]

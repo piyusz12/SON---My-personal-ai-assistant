@@ -35,80 +35,88 @@
                                       HorizontalAlignment="Right" />
             </Grid>
 
-            <!-- 2. CENTRAL INTERACTION PROMPT CARD (VISUAL FOCUS) -->
-            <Border Style="{DynamicResource ElevatedCard}" Padding="20,18" Margin="0,0,0,24">
-                <StackPanel>
-                    <Border Style="{DynamicResource RecessedSurface}" Padding="12,8" Margin="0,0,0,14">
+            <!-- 2. APPLE SPOTLIGHT LIQUID GLASS HERO INTERACTION CARD -->
+            <Border Style="{DynamicResource ElevatedCard}" CornerRadius="18" Margin="0,0,0,24">
+                <Border CornerRadius="17" BorderBrush="{DynamicResource GlassTopSheenBrush}" BorderThickness="0,1.2,0,0" Padding="20,18">
+                    <StackPanel>
+                        <Border Background="{DynamicResource SubtleSurfaceBrush}"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="14"
+                                Padding="12,8"
+                                Margin="0,0,0,14">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Grid Grid.Column="0" VerticalAlignment="Center">
+                                    <TextBox Text="{Binding HeroPromptText, UpdateSourceTrigger=PropertyChanged}"
+                                             Background="Transparent"
+                                             BorderThickness="0"
+                                             Padding="4,6"
+                                             FontSize="{DynamicResource FontSizeBody}"
+                                             AcceptsReturn="False"
+                                             AutomationProperties.Name="Ask Assistant Input">
+                                        <TextBox.InputBindings>
+                                            <KeyBinding Key="Return" Command="{Binding SubmitHeroPromptCommand}" />
+                                        </TextBox.InputBindings>
+                                    </TextBox>
+                                    <TextBlock Text="Ask anything, start a task, or tell me what you need..."
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               FontSize="{DynamicResource FontSizeBody}"
+                                               Margin="8,0"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"
+                                               Visibility="{Binding HeroPromptText, Converter={StaticResource NullToVisibility}}" />
+                                </Grid>
+
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                    <Button Command="{Binding NavigateToVoiceCommand}"
+                                            Style="{DynamicResource AppleGlassPillChip}"
+                                            ToolTip="Voice Assistant"
+                                            AutomationProperties.Name="Voice Shortcut"
+                                            Padding="10,8"
+                                            Margin="0,0,8,0">
+                                        <Path Data="{StaticResource GeometryVoice}" Width="14" Height="14" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
+                                    </Button>
+                                    <Button Command="{Binding SubmitHeroPromptCommand}"
+                                            Style="{DynamicResource PrimaryButton}"
+                                            Padding="18,8.5"
+                                            AutomationProperties.Name="Send Prompt">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="Ask" FontWeight="SemiBold" Foreground="{DynamicResource TextOnAccentBrush}" />
+                                            <Path Data="{StaticResource GeometrySend}" Width="12" Height="12" Fill="{DynamicResource TextOnAccentBrush}" Stretch="Uniform" Margin="7,0,0,0" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
-                            <Grid Grid.Column="0" VerticalAlignment="Center">
-                                <TextBox Text="{Binding HeroPromptText, UpdateSourceTrigger=PropertyChanged}"
-                                         Background="Transparent"
-                                         BorderThickness="0"
-                                         Padding="4,6"
-                                         FontSize="{DynamicResource FontSizeBody}"
-                                         AcceptsReturn="False"
-                                         AutomationProperties.Name="Ask Assistant Input">
-                                    <TextBox.InputBindings>
-                                        <KeyBinding Key="Return" Command="{Binding SubmitHeroPromptCommand}" />
-                                    </TextBox.InputBindings>
-                                </TextBox>
-                                <TextBlock Text="Ask anything, start a task, or tell me what you need..."
-                                           Foreground="{DynamicResource TextMutedBrush}"
-                                           FontSize="{DynamicResource FontSizeBody}"
-                                           Margin="8,0"
-                                           VerticalAlignment="Center"
-                                           IsHitTestVisible="False"
-                                           Visibility="{Binding HeroPromptText, Converter={StaticResource NullToVisibility}}" />
-                            </Grid>
-
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
-                                <Button Command="{Binding NavigateToVoiceCommand}"
-                                        Style="{DynamicResource GhostButton}"
-                                        ToolTip="Voice Assistant"
-                                        AutomationProperties.Name="Voice Shortcut"
-                                        Margin="0,0,6,0">
-                                    <Path Data="{StaticResource GeometryVoice}" Width="15" Height="15" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
-                                </Button>
-                                <Button Command="{Binding SubmitHeroPromptCommand}"
-                                        Style="{DynamicResource PrimaryButton}"
-                                        Padding="16,8"
-                                        AutomationProperties.Name="Send Prompt">
+                            <WrapPanel Grid.Column="0" VerticalAlignment="Center">
+                                <Button Command="{Binding NavigateToProvidersCommand}" Style="{DynamicResource AppleGlassPillChip}" Padding="10,4.5" Margin="0,0,8,0">
                                     <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Ask" FontWeight="SemiBold" Foreground="{DynamicResource TextOnAccentBrush}" />
-                                        <Path Data="{StaticResource GeometrySend}" Width="12" Height="12" Fill="{DynamicResource TextOnAccentBrush}" Stretch="Uniform" Margin="7,0,0,0" VerticalAlignment="Center" />
+                                        <Ellipse Width="6" Height="6" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
+                                        <TextBlock Text="{Binding ActiveOperatingModeLabel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <TextBlock Text=" · " Style="{DynamicResource MetadataTextStyle}" />
+                                        <TextBlock Text="{Binding ActiveModel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
                                     </StackPanel>
                                 </Button>
+                            </WrapPanel>
+
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Command="{Binding StartNewChatCommand}" Style="{DynamicResource AppleGlassPillChip}" Content="+ New conversation" Padding="12,5" FontSize="11.5" />
                             </StackPanel>
                         </Grid>
-                    </Border>
-
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <WrapPanel Grid.Column="0" VerticalAlignment="Center">
-                            <Button Command="{Binding NavigateToProvidersCommand}" Style="{DynamicResource GhostButton}" Padding="8,4" Margin="0,0,8,0">
-                                <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="6" Height="6" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
-                                    <TextBlock Text="{Binding ActiveOperatingModeLabel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                    <TextBlock Text=" · " Style="{DynamicResource MetadataTextStyle}" />
-                                    <TextBlock Text="{Binding ActiveModel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
-                                </StackPanel>
-                            </Button>
-                        </WrapPanel>
-
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Command="{Binding StartNewChatCommand}" Style="{DynamicResource SecondaryButton}" Content="+ New conversation" Padding="10,5" FontSize="11.5" />
-                        </StackPanel>
-                    </Grid>
-                </StackPanel>
+                    </StackPanel>
+                </Border>
             </Border>
 
             <!-- 3. COMPACT QUICK ACTIONS (SUPPORTED CAPABILITIES ONLY) -->

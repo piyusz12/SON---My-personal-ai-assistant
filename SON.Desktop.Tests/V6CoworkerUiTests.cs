@@ -221,5 +221,187 @@ namespace SON.Desktop.Tests
                 }
             });
         }
+
+        [Fact]
+        public void Test62_ConnectorsViewModel_ValidatesOAuthAuthorizeUriSchemes()
+        {
+            Assert.True(ConnectorsViewModel.IsSafeAuthorizeUri("https://github.com/login/oauth/authorize?client_id=123"));
+            Assert.True(ConnectorsViewModel.IsSafeAuthorizeUri("http://127.0.0.1:49210/oauth"));
+            Assert.False(ConnectorsViewModel.IsSafeAuthorizeUri("http://evil.example.com/oauth"));
+            Assert.False(ConnectorsViewModel.IsSafeAuthorizeUri(@"file:///C:/Windows/System32/cmd.exe"));
+            Assert.False(ConnectorsViewModel.IsSafeAuthorizeUri("ms-msdt:/id%20PCWDiagnostic"));
+            Assert.False(ConnectorsViewModel.IsSafeAuthorizeUri("javascript:alert(1)"));
+            Assert.False(ConnectorsViewModel.IsSafeAuthorizeUri(""));
+        }
+
+        [Fact]
+        public void Test63_AppleLiquidGlassTokensAndThemeSwap()
+        {
+            V46UiTests.RunOnSta(() =>
+            {
+                V46UiTests.EnsureAppResourcesLoaded();
+                var app = System.Windows.Application.Current!;
+                var theme = new ThemeService(Path.Combine(Path.GetTempPath(), $"son_v61_glass_{Guid.NewGuid():N}.json"));
+
+                string[] glassKeys =
+                {
+                    "WindowShellBackdropBrush",
+                    "SidebarGlassBrush",
+                    "TopbarGlassBrush",
+                    "GlassCardSurfaceBrush",
+                    "GlassElevatedBrush",
+                    "GlassModalSurfaceBrush",
+                    "MiniGlassBackdropBrush",
+                    "MiniGlassWellBrush",
+                    "GlassSpecularBorderBrush",
+                    "GlassElevatedBorderBrush",
+                    "GlassTopSheenBrush",
+                    "AccentPillGradientBrush",
+                    "GlassHeroAuraBrush",
+                };
+
+                foreach (string mode in new[] { ThemeService.DarkThemeName, ThemeService.LightThemeName })
+                {
+                    theme.SetTheme(mode);
+                    theme.SetAccent("Violet");
+
+                    foreach (string key in glassKeys)
+                    {
+                        Assert.NotNull(app.Resources[key]);
+                    }
+
+                    var miniGlass = Assert.IsType<System.Windows.Media.LinearGradientBrush>(app.Resources["MiniGlassBackdropBrush"]);
+                    Assert.All(miniGlass.GradientStops, stop => Assert.True(stop.Color.A < 255, $"Expected translucent alpha for {mode} MiniGlassBackdropBrush"));
+
+                    var shellGlass = Assert.IsType<System.Windows.Media.LinearGradientBrush>(app.Resources["WindowShellBackdropBrush"]);
+                    Assert.All(shellGlass.GradientStops, stop => Assert.True(stop.Color.A < 255, $"Expected translucent alpha for {mode} WindowShellBackdropBrush"));
+
+                    var accentPill = Assert.IsType<System.Windows.Media.LinearGradientBrush>(app.Resources["AccentPillGradientBrush"]);
+                    Assert.True(accentPill.GradientStops.Count >= 2);
+                }
+            });
+        }
+
+        [Fact]
+        public async Task Test64_MiniCompanion_TransparentAppleGlassAndCompactHudMode()
+        {
+            var mockIpc = new MockIpcClient();
+            await mockIpc.ConnectAsync();
+            var mockCapture = new MockScreenCaptureService();
+            var vm = new MiniCompanionViewModel(mockIpc, mockCapture);
+
+            Assert.False(vm.IsCompactGlassMode);
+            vm.ToggleCompactGlassModeCommand.Execute(null);
+            Assert.True(vm.IsCompactGlassMode);
+
+            // Submitting a response automatically expands from compact pill so the reply is readable
+            vm.PromptText = "Summarize CPU headroom";
+            await vm.SubmitPromptCommand.ExecuteAsync(null);
+            Assert.True(vm.HasResponse);
+            Assert.False(vm.IsCompactGlassMode);
+
+            V46UiTests.RunOnSta(() =>
+            {
+                V46UiTests.EnsureAppResourcesLoaded();
+                var theme = new ThemeService(Path.Combine(Path.GetTempPath(), $"son_v61_mini_{Guid.NewGuid():N}.json"));
+                var win = new MiniCompanionWindow(vm, theme);
+                Assert.False(win.AllowsTransparency);
+                Assert.Equal(System.Windows.Media.Colors.Transparent, ((System.Windows.Media.SolidColorBrush)win.Background).Color);
+                var root = Assert.IsAssignableFrom<System.Windows.FrameworkElement>(win.Content);
+                var compactPanel = Assert.IsAssignableFrom<System.Windows.FrameworkElement>(win.FindName("CompactGlassPanel"));
+                var expandedPanel = Assert.IsAssignableFrom<System.Windows.FrameworkElement>(win.FindName("ExpandedGlassPanel"));
+
+                foreach (string mode in new[] { ThemeService.DarkThemeName, ThemeService.LightThemeName })
+                {
+                    theme.SetTheme(mode);
+                    win.SyncGlassTheme();
+
+                    vm.IsCompactGlassMode = false;
+                    root.Measure(new System.Windows.Size(440, 800));
+                    root.Arrange(new System.Windows.Rect(0, 0, 440, root.DesiredSize.Height));
+                    root.UpdateLayout();
+                    Assert.Equal(System.Windows.Visibility.Collapsed, compactPanel.Visibility);
+                    Assert.Equal(System.Windows.Visibility.Visible, expandedPanel.Visibility);
+                    Assert.True(root.DesiredSize.Width <= 441.0);
+                    Assert.True(expandedPanel.ActualHeight > 120, $"Expanded glass panel should exceed 120px (was {expandedPanel.ActualHeight})");
+
+                    vm.IsCompactGlassMode = true;
+                    root.InvalidateMeasure();
+                    root.Measure(new System.Windows.Size(440, 800));
+                    root.Arrange(new System.Windows.Rect(0, 0, 440, root.DesiredSize.Height));
+                    root.UpdateLayout();
+                    Assert.Equal(System.Windows.Visibility.Visible, compactPanel.Visibility);
+                    Assert.Equal(System.Windows.Visibility.Collapsed, expandedPanel.Visibility);
+                    Assert.True(compactPanel.ActualHeight > 25 && compactPanel.ActualHeight < 90,
+                        $"Compact glass pill should stay slim (compact={compactPanel.ActualHeight}, root={root.ActualHeight})");
+                }
+            });
+        }
+
+        [Fact]
+        public async Task Test65_TalkWithMe_TrilingualVoiceChatAndAutomationUx()
+        {
+            var mockIpc = new MockIpcClient { MockHindiAvailable = false };
+            await mockIpc.ConnectAsync();
+
+            // 1. ChatViewModel defaults to task automation mode & dispatches voice prompt cleanly
+            var chat = new ChatViewModel(mockIpc, null, null, Path.Combine(Path.GetTempPath(), $"son_v65_chat_{Guid.NewGuid():N}.json"));
+            Assert.Equal("task", chat.SelectedAgentMode);
+            await chat.ToggleVoicePromptCommand.ExecuteAsync(null);
+            Assert.Equal("task", mockIpc.LastChatAgentMode);
+
+            // 2. VoiceViewModel supports EN-IN / Hinglish output and continuous Talk With Me toggle without breaking Hindi STT honesty
+            var voice = new VoiceViewModel(mockIpc);
+            await voice.RefreshCapabilitiesAndDevicesAsync();
+            Assert.Contains("English (India / Hinglish Reply)", voice.LanguageChoices);
+            voice.SelectedLanguage = "English (India / Hinglish Reply)";
+
+            var holdTcs = new TaskCompletionSource<(bool, string, string)>();
+            mockIpc.VoiceHoldTcs = holdTcs;
+            var talkTask = voice.ToggleContinuousTalkCommand.ExecuteAsync(null);
+            await Task.Delay(50);
+            Assert.True(voice.IsContinuousConversation);
+
+            // Stopping Talk With Me cancels cleanly
+            await voice.ToggleContinuousTalkCommand.ExecuteAsync(null);
+            holdTcs.TrySetCanceled();
+            await talkTask;
+            Assert.False(voice.IsContinuousConversation);
+
+            await voice.RunQuickVoicePromptCommand.ExecuteAsync("Awaz 40% karo");
+            Assert.Equal("task", mockIpc.LastChatAgentMode);
+
+            // 3. AutomationViewModel creates durable AI routines from natural Hinglish/English text
+            var autoVm = new AutomationViewModel(mockIpc);
+            autoVm.NaturalRoutinePrompt = "Roz subah 9 baje CPU aur GPU check karo";
+            await autoVm.CreateNaturalRoutineCommand.ExecuteAsync(null);
+            Assert.Equal("automation", mockIpc.LastChatAgentMode);
+            Assert.Equal(string.Empty, autoVm.NaturalRoutinePrompt);
+
+            // 4. MiniCompanionViewModel enables AutoSpeakReplies for hands-free glass interaction
+            var miniVm = new MiniCompanionViewModel(mockIpc, new MockScreenCaptureService());
+            Assert.True(miniVm.AutoSpeakReplies);
+            mockIpc.VoiceHoldTcs = null;
+            await miniVm.ToggleVoiceCommand.ExecuteAsync(null);
+            Assert.True(miniVm.HasResponse);
+
+            // 5. STA visual layout integrity check for updated VoiceView & AutomationView
+            V46UiTests.RunOnSta(() =>
+            {
+                V46UiTests.EnsureAppResourcesLoaded();
+                foreach (var view in new System.Windows.FrameworkElement[]
+                {
+                    new VoiceView { DataContext = voice },
+                    new AutomationView { DataContext = autoVm },
+                })
+                {
+                    view.Measure(new System.Windows.Size(1280, 760));
+                    view.Arrange(new System.Windows.Rect(0, 0, 1280, 760));
+                    view.UpdateLayout();
+                    Assert.True(view.DesiredSize.Width <= 1281.0);
+                    Assert.True(view.ActualHeight > 0);
+                }
+            });
+        }
     }
 }

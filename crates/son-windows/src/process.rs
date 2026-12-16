@@ -160,12 +160,35 @@ impl NativeProcessManager {
                 },
             );
         }
+        // Merge dynamically discovered Start Menu `.lnk` applications (`Programs`) without
+        // overriding curated built-in aliases or allowing script/admin hosts.
+        for app in crate::app_discovery::discover_start_menu_apps() {
+            map.entry(app.key.clone()).or_insert(app);
+        }
         Self { allowlist: map }
     }
 
-    /// Look up an allowlisted application or URI alias case-insensitively.
+    /// Look up an allowlisted or installed Start Menu application alias case-insensitively.
     pub fn resolve(&self, name: &str) -> Option<&ExecutableEntry> {
-        self.allowlist.get(&name.trim().to_ascii_lowercase())
+        let norm = crate::app_discovery::normalize_app_key(name);
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(exact) = self.allowlist.get(&norm) {
+            return Some(exact);
+        }
+        if norm.len() >= 3 {
+            let matches: Vec<&ExecutableEntry> = self
+                .allowlist
+                .iter()
+                .filter(|(k, _)| k.starts_with(&norm) || k.split_whitespace().any(|w| w == norm))
+                .map(|(_, v)| v)
+                .collect();
+            if matches.len() == 1 {
+                return Some(matches[0]);
+            }
+        }
+        None
     }
 
     /// Return all allowlisted executable and URI entries sorted by key.

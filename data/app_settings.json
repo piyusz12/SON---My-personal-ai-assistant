@@ -1,5 +1,5 @@
 {
-  "DefaultModel": "llama3.2:latest",
+  "DefaultModel": "qwen3.5:4b",
   "Theme": "Midnight Dark (Default)",
   "OllamaHost": "http://localhost:11434",
   "LaunchOnStartup": false

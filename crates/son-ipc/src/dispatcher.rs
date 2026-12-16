@@ -797,12 +797,37 @@ impl ProtocolDispatcher {
                     "status": "SUCCESS",
                     "active_model": orch.active_model(),
                     "models": models,
+                    "role_defaults": {
+                        "main": orch.config.models.main_model,
+                        "coding": orch.config.models.coding_model,
+                        "planner": orch.config.models.planner_model,
+                        "vision": orch.config.models.vision_model,
+                        "embed": orch.config.models.embed_model,
+                    }
                 }))
             }
 
             "model_set" => {
-                let model =
-                    str_field(payload, "model").ok_or_else(|| "model is required".to_string())?;
+                let model = str_field(payload, "model")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "model is required".to_string())?;
+                if let Ok(installed) = orch.ollama.list_models().await {
+                    if !installed
+                        .iter()
+                        .any(|m| son_models::model_tag_matches(m, model))
+                    {
+                        return Err(format!(
+                            "Model '{}' is not installed in Ollama (installed: {}).",
+                            model,
+                            if installed.is_empty() {
+                                "none".to_string()
+                            } else {
+                                installed.join(", ")
+                            }
+                        ));
+                    }
+                }
                 orch.set_active_model(model);
                 Ok(json!({
                     "status": "SUCCESS",
@@ -813,6 +838,10 @@ impl ProtocolDispatcher {
             "voice_devices" => Ok(json!({
                 "status": "SUCCESS",
                 "devices": orch.voice.devices(),
+                "winrt_voices": son_voice::list_winrt_voices()
+                    .into_iter()
+                    .map(|v| json!({ "id": v.id, "name": v.display_name, "language": v.language }))
+                    .collect::<Vec<_>>(),
                 "state": orch.voice.state(),
                 "piper_available": orch.voice.tts.piper_exe.is_some() && orch.voice.tts.piper_model.is_some(),
             })),
@@ -822,22 +851,40 @@ impl ProtocolDispatcher {
                     .get("max_secs")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(8);
+                let language = str_field(payload, "language").map(ToOwned::to_owned);
+                let input_device = str_field(payload, "input_device").map(ToOwned::to_owned);
+                let output_device = str_field(payload, "output_device").map(ToOwned::to_owned);
+                let agent_mode = str_field(payload, "agent_mode")
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| "task".to_string());
+
+                let lang_for_stt = language.clone();
+                let dev_for_stt = input_device.clone();
                 let orch_clone = Arc::clone(orch);
                 let stt = tokio::task::spawn_blocking(move || {
-                    orch_clone.voice.capture_and_transcribe(max_secs)
+                    orch_clone.voice.capture_and_transcribe_with_options(
+                        max_secs,
+                        lang_for_stt.as_deref(),
+                        dev_for_stt.as_deref(),
+                    )
                 })
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
 
                 let mut chat_response = None;
+                let mut spoken_outcome = None;
                 let auto_chat = payload
                     .get("auto_chat")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
                 if auto_chat && !stt.text.trim().is_empty() {
-                    let req = InterfaceRequest::new("usr_primary", "voice", stt.text.clone())
+                    let mut req = InterfaceRequest::new("usr_primary", "voice", stt.text.clone())
                         .map_err(|e| e.to_string())?;
+                    req.metadata.insert("agent_mode".to_string(), json!(agent_mode));
+                    if let Some(ref lang) = language {
+                        req.metadata.insert("language".to_string(), json!(lang));
+                    }
                     let resp = self.host_agent.handle_request(req).await;
                     let text_out = resp.response_text.clone();
                     chat_response = Some(resp);
@@ -848,10 +895,19 @@ impl ProtocolDispatcher {
                         && !text_out.trim().is_empty()
                     {
                         let orch_tts = Arc::clone(orch);
-                        let _ = tokio::task::spawn_blocking(move || {
-                            orch_tts.voice.speak_interruptible(&text_out)
+                        let lang_tts = language.clone();
+                        let out_dev = output_device.clone();
+                        if let Ok(Ok(outcome)) = tokio::task::spawn_blocking(move || {
+                            orch_tts.voice.speak_conversational(
+                                &text_out,
+                                lang_tts.as_deref(),
+                                out_dev.as_deref(),
+                            )
                         })
-                        .await;
+                        .await
+                        {
+                            spoken_outcome = Some(outcome);
+                        }
                     }
                 }
                 Ok(json!({
@@ -860,6 +916,7 @@ impl ProtocolDispatcher {
                     "engine": stt.engine,
                     "stt_ms": stt.duration_ms,
                     "chat": chat_response,
+                    "spoken": spoken_outcome,
                 }))
             }
 
@@ -867,16 +924,25 @@ impl ProtocolDispatcher {
                 let text = str_field(payload, "text")
                     .ok_or_else(|| "text is required".to_string())?
                     .to_string();
+                let language = str_field(payload, "language").map(ToOwned::to_owned);
+                let output_device = str_field(payload, "output_device").map(ToOwned::to_owned);
                 let orch_tts = Arc::clone(orch);
-                let (backend, interrupted) =
-                    tokio::task::spawn_blocking(move || orch_tts.voice.speak_interruptible(&text))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| e.to_string())?;
+                let outcome = tokio::task::spawn_blocking(move || {
+                    orch_tts.voice.speak_conversational(
+                        &text,
+                        language.as_deref(),
+                        output_device.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
                 Ok(json!({
                     "status": "SUCCESS",
-                    "backend": backend,
-                    "interrupted": interrupted,
+                    "backend": outcome.backend,
+                    "interrupted": outcome.interrupted,
+                    "spoken_text": outcome.spoken_text,
+                    "fallback_warning": outcome.fallback_warning,
                 }))
             }
 

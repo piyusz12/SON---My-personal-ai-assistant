@@ -130,6 +130,7 @@ namespace SON.Desktop.Services
         /// </summary>
         public async Task<bool> ConnectAsync(CancellationToken cancellationToken = default)
         {
+            if (_disposed) return false;
             if (IsConnected) return true;
 
             var primary = _slots[0];
@@ -338,6 +339,7 @@ namespace SON.Desktop.Services
         /// </summary>
         private async Task<IpcResponseEnvelope?> SendRequestAsync(string action, object? payload, CancellationToken cancellationToken = default)
         {
+            if (_disposed) return null;
             bool isHandshake = string.Equals(action, "handshake", StringComparison.Ordinal);
             if (!IsConnected && !await ConnectAsync(cancellationToken))
             {
@@ -380,6 +382,11 @@ namespace SON.Desktop.Services
                             string.Equals(hsSt.GetString(), "AUTHENTICATED", StringComparison.Ordinal))
                         {
                             slot.Authenticated = true;
+                        }
+                        else
+                        {
+                            slot.ResetConnection();
+                            return null;
                         }
                     }
                     finally
@@ -616,15 +623,44 @@ namespace SON.Desktop.Services
 
         public async Task<(bool Success, string Transcript, string Response)> VoiceListenAsync(int maxSeconds = 8, CancellationToken cancellationToken = default)
         {
-            var resp = await SendRequestAsync("voice_listen", new { max_secs = maxSeconds, auto_chat = true, speak_response = true }, cancellationToken);
+            var res = await VoiceListenAdvancedAsync(maxSeconds, null, null, null, speakResponse: true, agentMode: "task", cancellationToken);
+            return (res.Success, res.Transcript, res.Response);
+        }
+
+        public async Task<VoiceListenOutcomeDto> VoiceListenAdvancedAsync(
+            int maxSeconds = 8,
+            string? language = null,
+            string? inputDevice = null,
+            string? outputDevice = null,
+            bool speakResponse = true,
+            string agentMode = "task",
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_listen", new
+            {
+                max_secs = maxSeconds,
+                auto_chat = true,
+                speak_response = speakResponse,
+                language,
+                input_device = inputDevice,
+                output_device = outputDevice,
+                agent_mode = agentMode,
+            }, cancellationToken);
+
             if (IsErrorEnvelope(resp, out var errMsg))
             {
-                return (false, string.Empty, errMsg ?? "Voice request failed.");
+                return new VoiceListenOutcomeDto
+                {
+                    Success = false,
+                    Response = errMsg ?? "Voice request failed.",
+                };
             }
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
                 string transcript = resp.Payload.TryGetProperty("transcript", out var tr) ? (tr.GetString() ?? string.Empty) : string.Empty;
+                string engine = resp.Payload.TryGetProperty("engine", out var eng) ? (eng.GetString() ?? string.Empty) : string.Empty;
+                double sttMs = resp.Payload.TryGetProperty("stt_ms", out var sm) && sm.TryGetDouble(out var d) ? d : 0;
                 string reply = string.Empty;
                 if (resp.Payload.TryGetProperty("chat", out var ch) && ch.ValueKind == JsonValueKind.Object && ch.TryGetProperty("response_text", out var rt))
                 {
@@ -634,9 +670,35 @@ namespace SON.Desktop.Services
                 {
                     reply = msg.GetString() ?? string.Empty;
                 }
-                return (ok, transcript, reply);
+                string spokenBackend = string.Empty;
+                string? fallbackWarning = null;
+                if (resp.Payload.TryGetProperty("spoken", out var sp) && sp.ValueKind == JsonValueKind.Object)
+                {
+                    if (sp.TryGetProperty("backend", out var sb))
+                    {
+                        spokenBackend = sb.GetString() ?? string.Empty;
+                    }
+                    if (sp.TryGetProperty("fallback_warning", out var fw) && fw.ValueKind == JsonValueKind.String)
+                    {
+                        fallbackWarning = fw.GetString();
+                    }
+                }
+                return new VoiceListenOutcomeDto
+                {
+                    Success = ok,
+                    Transcript = transcript,
+                    Response = reply,
+                    Engine = engine,
+                    SpokenBackend = spokenBackend,
+                    FallbackWarning = fallbackWarning,
+                    DurationMs = sttMs,
+                };
             }
-            return (false, string.Empty, resp?.Error ?? "Voice request failed.");
+            return new VoiceListenOutcomeDto
+            {
+                Success = false,
+                Response = resp?.Error ?? "Voice request failed.",
+            };
         }
 
         public async Task<bool> VoiceStopAsync(CancellationToken cancellationToken = default)
@@ -1107,15 +1169,33 @@ namespace SON.Desktop.Services
 
         public async Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default)
         {
-            var resp = await SendRequestAsync("voice_speak", new { text }, cancellationToken);
+            var (ok, backend, intr, _) = await VoiceSpeakWithOptionsAsync(text, null, null, cancellationToken);
+            return (ok, backend, intr);
+        }
+
+        public async Task<(bool Success, string Backend, bool Interrupted, string? FallbackWarning)> VoiceSpeakWithOptionsAsync(
+            string text,
+            string? language = null,
+            string? outputDevice = null,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_speak", new
+            {
+                text,
+                language,
+                output_device = outputDevice,
+            }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
                 string backend = resp.Payload.TryGetProperty("backend", out var b) ? (b.GetString() ?? "local") : "local";
                 bool interrupted = resp.Payload.TryGetProperty("interrupted", out var intr) && intr.GetBoolean();
-                return (ok, backend, interrupted);
+                string? warning = resp.Payload.TryGetProperty("fallback_warning", out var fw) && fw.ValueKind == JsonValueKind.String
+                    ? fw.GetString()
+                    : null;
+                return (ok, backend, interrupted, warning);
             }
-            return (false, resp?.Error ?? "unavailable", false);
+            return (false, resp?.Error ?? "unavailable", false, null);
         }
 
         public async Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default)

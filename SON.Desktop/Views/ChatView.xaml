@@ -12,10 +12,10 @@
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
 
-        <!-- LEFT: COLLAPSIBLE CONVERSATION SIDEBAR -->
+        <!-- LEFT: FROSTED TRANSLUCENT CONVERSATION SIDEBAR -->
         <Border Grid.Column="0"
                 Width="248"
-                Background="{DynamicResource SidebarBackgroundBrush}"
+                Background="{DynamicResource SidebarGlassBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="0,0,1,0"
                 Padding="12"
@@ -93,8 +93,8 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Compact Header Bar -->
-            <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="18,10">
+            <!-- Frosted Glass Chat Header Bar -->
+            <Border Grid.Row="0" Background="{DynamicResource TopbarGlassBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="18,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
@@ -122,6 +122,25 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Command="{Binding ToggleAutoSpeakCommand}"
+                                Margin="0,0,8,0" Padding="10,4"
+                                ToolTip="Automatically speak assistant replies aloud (English / Hindi / Hinglish)"
+                                AutomationProperties.Name="Auto Speak Replies">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource AppleGlassPillChip}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding AutoSpeakReplies}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Data="{StaticResource GeometryVoice}" Width="11" Height="11" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" Margin="0,0,5,0" />
+                                <TextBlock Text="Auto-Voice" FontSize="11.5" />
+                            </StackPanel>
+                        </Button>
                         <ComboBox ItemsSource="{Binding AgentModes}" SelectedItem="{Binding SelectedAgentMode, Mode=TwoWay}"
                                   Width="110" Margin="0,0,8,0" ToolTip="Agent mode" AutomationProperties.Name="Select Agent Mode" />
                         <ComboBox ItemsSource="{Binding AvailableModels}" SelectedItem="{Binding SelectedModel, Mode=TwoWay}"
@@ -149,12 +168,15 @@
                             <DataTemplate DataType="{x:Type models:ChatMessage}">
                                 <Grid Margin="0,12">
 
-                                    <!-- USER MESSAGE: Clean High-Contrast Pill -->
+                                    <!-- USER MESSAGE: Luminous Apple Liquid Glass Bubble -->
                                     <Border HorizontalAlignment="Right" MaxWidth="620"
                                             Background="{DynamicResource UserBubbleBgBrush}"
                                             BorderBrush="{DynamicResource UserBubbleBorderBrush}"
-                                            BorderThickness="1" CornerRadius="16,16,4,16" Padding="15,11"
+                                            BorderThickness="1" CornerRadius="18,18,5,18" Padding="15,11"
                                             Visibility="{Binding IsUser, Converter={StaticResource BoolToVisibility}}">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.18" Color="#000000" />
+                                        </Border.Effect>
                                         <StackPanel>
                                             <TextBox Text="{Binding Text, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
                                                      Background="Transparent" BorderThickness="0" Padding="0" Foreground="#FFFFFF"
@@ -194,10 +216,15 @@
                                                     <TextBlock Text="{Binding DurationLabel}" Style="{DynamicResource MetadataTextStyle}" Margin="0,0,8,0" VerticalAlignment="Center" />
                                                     <TextBlock Text="{Binding FormattedTime}" Style="{DynamicResource MetadataTextStyle}" VerticalAlignment="Center" />
                                                 </StackPanel>
-                                                <Button Command="{Binding DataContext.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                        CommandParameter="{Binding Text}" Style="{StaticResource GhostButton}" Content="Copy"
-                                                        FontSize="11" Padding="6,2" HorizontalAlignment="Right"
-                                                        Visibility="{Binding IsLoading, Converter={StaticResource InverseBoolToVisibility}}" />
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                                                            Visibility="{Binding IsLoading, Converter={StaticResource InverseBoolToVisibility}}">
+                                                    <Button Command="{Binding DataContext.SpeakTextSafeCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding Text}" Style="{StaticResource GhostButton}" Content="Speak"
+                                                            FontSize="11" Padding="6,2" Margin="0,0,4,0" ToolTip="Read this reply aloud" />
+                                                    <Button Command="{Binding DataContext.CopyMessageTextCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding Text}" Style="{StaticResource GhostButton}" Content="Copy"
+                                                            FontSize="11" Padding="6,2" />
+                                                </StackPanel>
                                             </Grid>
 
                                             <!-- Live Streaming / Generating Indicator -->
@@ -365,9 +392,10 @@
                 <TextBlock Text="{Binding ErrorMessage}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ErrorBrush}" />
             </Border>
 
-            <!-- Comfortable Auto-Expanding Composer -->
+            <!-- Floating Apple Liquid Glass Composer Dock -->
             <Border Grid.Row="3" Background="Transparent" Padding="24,10,24,18">
-                <Border Style="{DynamicResource ElevatedCard}" MaxWidth="820" Padding="12,8">
+                <Border Style="{DynamicResource ElevatedCard}" CornerRadius="18" MaxWidth="820">
+                    <Border CornerRadius="17" BorderBrush="{DynamicResource GlassTopSheenBrush}" BorderThickness="0,1.2,0,0" Padding="13,9">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -390,6 +418,13 @@
                                        Visibility="{Binding InputText, Converter={StaticResource NullToVisibility}}" />
                         </Grid>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
+                            <Button Command="{Binding ToggleVoicePromptCommand}"
+                                    Style="{DynamicResource SecondaryButton}"
+                                    Height="36" Width="38" Padding="0" Margin="0,0,6,0"
+                                    ToolTip="Talk via microphone (English, Hindi, or Hinglish)"
+                                    AutomationProperties.Name="Voice Input">
+                                <Path Data="{StaticResource GeometryVoice}" Width="14" Height="14" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
+                            </Button>
                             <Button Command="{Binding StopGenerationCommand}"
                                     Visibility="{Binding IsSending, Converter={StaticResource BoolToVisibility}}"
                                     Style="{DynamicResource DangerButton}" Content="Stop" Height="36" Margin="0,0,6,0"
@@ -405,6 +440,7 @@
                             </Button>
                         </StackPanel>
                     </Grid>
+                    </Border>
                 </Border>
             </Border>
         </Grid>

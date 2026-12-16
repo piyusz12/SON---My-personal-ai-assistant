@@ -53,16 +53,25 @@ async fn call_ipc(disp: &ProtocolDispatcher, action: &str, payload: Value) -> Va
     resp.payload
 }
 
+static QA_ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 struct EnvGuard {
+    _lock: tokio::sync::MutexGuard<'static, ()>,
     key: &'static str,
     prev: Option<String>,
 }
 
 impl EnvGuard {
-    fn set(key: &'static str, val: &str) -> Self {
+    async fn set(key: &'static str, val: &str) -> Self {
+        let lock = QA_ENV_LOCK.lock().await;
         let prev = std::env::var(key).ok();
         std::env::set_var(key, val);
-        Self { key, prev }
+        Self {
+            _lock: lock,
+            key,
+            prev,
+        }
     }
 }
 
@@ -164,7 +173,7 @@ async fn qa_concurrency_profile_isolation_and_sqlite_contention() {
 async fn qa_named_pipe_auth_rejection_oversized_frame_and_latency_benchmark() {
     let dir = tempfile::tempdir().unwrap();
     let (_orch, disp) = mk_orch(dir.path());
-    let _tok_guard = EnvGuard::set("SON_IPC_TOKEN", "qa_pipe_secret_tok_64");
+    let _tok_guard = EnvGuard::set("SON_IPC_TOKEN", "qa_pipe_secret_tok_64").await;
 
     let test_pipe = format!(r"\\.\pipe\son_qa_perf_{}", std::process::id());
     let cancel = CancellationToken::new();
@@ -375,7 +384,7 @@ async fn qa_live_ollama_streaming_and_ttft_benchmark_if_running() {
     let chosen = models
         .iter()
         .filter_map(|m| m["name"].as_str())
-        .find(|n| n.starts_with("llama3.2"))
+        .find(|n| n.starts_with("qwen3.5"))
         .or_else(|| models.first().and_then(|m| m["name"].as_str()))
         .map(str::to_string);
     let Some(model) = chosen else {
@@ -416,4 +425,84 @@ async fn qa_live_ollama_streaming_and_ttft_benchmark_if_running() {
         first_token_ms.unwrap_or(total_ms)
     );
     assert!(chunks >= 1 && bytes_total > 0);
+}
+
+#[tokio::test]
+async fn qa_http_and_websocket_block_dns_rebinding_and_cross_origin_csrf() {
+    use son_ipc::{serve_http_listener, serve_websocket};
+    use son_runtime::HealthMonitor;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (orch, disp) = mk_orch(dir.path());
+    let _tok = EnvGuard::set("SON_IPC_TOKEN", "csrf_sec_tok_88").await;
+
+    let http_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let ws_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_addr = ws_listener.local_addr().unwrap();
+    drop(ws_listener);
+
+    let cancel = CancellationToken::new();
+    let h_srv = tokio::spawn(serve_http_listener(
+        http_listener,
+        Arc::clone(&disp),
+        Arc::new(HealthMonitor::new()),
+        cancel.clone(),
+    ));
+    let w_srv = tokio::spawn(serve_websocket(
+        ws_addr.to_string(),
+        Arc::clone(&disp),
+        Arc::clone(&orch.events),
+        cancel.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let client = reqwest::Client::new();
+    // 1. Cross-site browser Origin rejected on POST /ipc and GET /health with security headers
+    let csrf_ipc = client
+        .post(format!("http://{http_addr}/ipc"))
+        .header("Origin", "https://evil.example")
+        .header("Authorization", "Bearer csrf_sec_tok_88")
+        .json(&json!({ "action": "ping", "request_id": "r1", "payload": {} }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(csrf_ipc.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        csrf_ipc
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    // 2. Spoofed Host header (DNS rebinding) rejected on HTTP & WebSocket handshake
+    let mut raw_http = tokio::net::TcpStream::connect(http_addr).await.unwrap();
+    raw_http
+        .write_all(b"GET /health HTTP/1.1\r\nHost: rebind.attacker.example\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut http_buf = String::new();
+    raw_http.read_to_string(&mut http_buf).await.unwrap();
+    assert!(http_buf.contains("403 Forbidden"), "got: {http_buf}");
+
+    let mut raw_ws = tokio::net::TcpStream::connect(ws_addr).await.unwrap();
+    raw_ws
+        .write_all(
+            format!(
+                "GET / HTTP/1.1\r\nHost: {ws_addr}\r\nOrigin: https://evil.example\r\n\
+                 Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut ws_buf = vec![0u8; 512];
+    let n = raw_ws.read(&mut ws_buf).await.unwrap();
+    let ws_head = String::from_utf8_lossy(&ws_buf[..n]);
+    assert!(ws_head.contains("403 Forbidden"), "got: {ws_head}");
+
+    cancel.cancel();
+    let _ = tokio::join!(h_srv, w_srv);
 }

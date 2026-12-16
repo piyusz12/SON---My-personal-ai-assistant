@@ -18,6 +18,28 @@ use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::windows::named_pipe::ClientOptions;
 
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, val);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
 #[tokio::test]
 async fn adversarial_security_hardening_suite() {
     let dir = tempfile::tempdir().unwrap();
@@ -154,7 +176,7 @@ async fn named_pipe_rejects_unauthenticated_actions_when_token_set() {
     let disp = Arc::new(ProtocolDispatcher::new(Arc::new(HostAgent::new(orch))));
 
     // Set ephemeral IPC token cleanly for handshake gate test
-    std::env::set_var("SON_IPC_TOKEN", "audit_secret_token_42");
+    let _ipc_token_guard = EnvVarGuard::set("SON_IPC_TOKEN", "audit_secret_token_42");
     let pipe_name = format!(r"\\.\pipe\son_sec_test_{}", std::process::id());
     let cancel = tokio_util::sync::CancellationToken::new();
     let srv_cancel = cancel.clone();
@@ -205,6 +227,6 @@ async fn named_pipe_rejects_unauthenticated_actions_when_token_set() {
     assert_eq!(hs_resp["payload"]["status"], "AUTHENTICATED");
 
     cancel.cancel();
-    std::env::remove_var("SON_IPC_TOKEN");
+    drop(_ipc_token_guard);
     let _ = srv.await;
 }

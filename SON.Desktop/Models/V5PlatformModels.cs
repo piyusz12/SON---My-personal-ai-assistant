@@ -226,7 +226,7 @@ namespace SON.Desktop.Models
         public int Priority { get; set; } = 1;
 
         [JsonPropertyName("default_model")]
-        public string DefaultModel { get; set; } = "llama3.2:latest";
+        public string DefaultModel { get; set; } = "qwen3.5:4b";
 
         [JsonPropertyName("fallback_provider_id")]
         public string? FallbackProviderId { get; set; }

@@ -50,10 +50,16 @@ namespace SON.Desktop.ViewModels
         private string assistantActivityText = "Ready";
 
         [ObservableProperty]
-        private string selectedModel = "llama3.2:latest";
+        private string selectedModel = "qwen3.5:4b";
 
         [ObservableProperty]
-        private string selectedAgentMode = "ask";
+        private string selectedAgentMode = "task";
+
+        [ObservableProperty]
+        private bool autoSpeakReplies = false;
+
+        [ObservableProperty]
+        private bool isVoiceListening = false;
 
         [ObservableProperty]
         private string activeAssistantName = "Assistant";
@@ -566,6 +572,10 @@ namespace SON.Desktop.ViewModels
                     {
                         assistantMsg.ActivityPhase = result.ToolResults?.Count > 0 ? "Executed tool(s) & verified" : "Completed";
                         AssistantActivityText = $"Completed ({result.DurationMs:F0} ms)";
+                        if (AutoSpeakReplies && !string.IsNullOrWhiteSpace(assistantMsg.Text))
+                        {
+                            _ = SpeakTextSafeAsync(assistantMsg.Text);
+                        }
                     }
 
                     ActiveConversation.LastPreview = assistantMsg.Text.Length > 60
@@ -727,6 +737,83 @@ namespace SON.Desktop.ViewModels
 
         [RelayCommand]
         private void ToggleConversationSidebar() => IsConversationSidebarOpen = !IsConversationSidebarOpen;
+
+        [RelayCommand]
+        private void ToggleAutoSpeak() => AutoSpeakReplies = !AutoSpeakReplies;
+
+        [RelayCommand]
+        private async Task SpeakTextSafeAsync(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !_ipcClient.IsConnected) return;
+            try
+            {
+                await _ipcClient.VoiceSpeakWithOptionsAsync(text, "auto", null);
+            }
+            catch { }
+        }
+
+        /// <summary>Captures a voice prompt via WASAPI microphone and executes it in active chat mode.</summary>
+        [RelayCommand(AllowConcurrentExecutions = true)]
+        private async Task ToggleVoicePromptAsync()
+        {
+            if (IsVoiceListening)
+            {
+                await _ipcClient.VoiceStopAsync();
+                IsVoiceListening = false;
+                AssistantActivityText = "Voice stopped";
+                return;
+            }
+            if (IsSending) return;
+            if (!_ipcClient.IsConnected && !await _ipcClient.ConnectAsync())
+            {
+                ErrorMessage = "Connect the SON Rust backend first to use voice.";
+                return;
+            }
+
+            IsVoiceListening = true;
+            AssistantActivityText = "Listening on microphone...";
+            try
+            {
+                var caps = await _ipcClient.GetSttCapabilitiesAsync();
+                string sttLang = caps?.Capabilities.HindiHinglishOfflineAvailable == true ? "auto" : "en-IN";
+                var outcome = await _ipcClient.VoiceListenAdvancedAsync(
+                    8,
+                    sttLang,
+                    null,
+                    null,
+                    speakResponse: false,
+                    agentMode: SelectedAgentMode);
+                if (!string.IsNullOrWhiteSpace(outcome.Transcript))
+                {
+                    InputText = outcome.Transcript;
+                    IsVoiceListening = false;
+                    bool prevSpeak = AutoSpeakReplies;
+                    AutoSpeakReplies = true;
+                    try
+                    {
+                        await SendMessageAsync();
+                    }
+                    finally
+                    {
+                        AutoSpeakReplies = prevSpeak;
+                    }
+                }
+                else
+                {
+                    AssistantActivityText = outcome.Success
+                        ? "No speech heard — try speaking again"
+                        : (string.IsNullOrWhiteSpace(outcome.Response) ? "Voice capture failed" : outcome.Response);
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorMessage = $"Voice input failed: {ex.Message}";
+            }
+            finally
+            {
+                IsVoiceListening = false;
+            }
+        }
 
         [RelayCommand]
         private async Task RetryMessageAsync(ChatMessage? failedMsg)

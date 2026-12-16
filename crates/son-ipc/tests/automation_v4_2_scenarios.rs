@@ -28,6 +28,28 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
+
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, val);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
 use tokio_util::sync::CancellationToken;
 
 fn test_config(root: &std::path::Path) -> Arc<SonConfig> {
@@ -860,7 +882,7 @@ async fn demo_d_and_security_recovery_ipc_tests_26_to_43() {
     assert_eq!(recovered_run.state, RoutineRunState::RecoveryRequired);
 
     // #35 Unauthenticated HTTP IPC request rejected cleanly
-    std::env::set_var("SON_IPC_TOKEN", "v42_ipc_token_secret");
+    let _ipc_token_guard = EnvVarGuard::set("SON_IPC_TOKEN", "v42_ipc_token_secret");
     let agent = Arc::new(HostAgent::new(Arc::clone(&orch)));
     let disp = Arc::new(ProtocolDispatcher::new(agent));
     let health = Arc::new(HealthMonitor::default());
@@ -911,7 +933,7 @@ async fn demo_d_and_security_recovery_ipc_tests_26_to_43() {
         .unwrap();
     assert_eq!(authed_status.payload["status"], "SUCCESS");
 
-    std::env::remove_var("SON_IPC_TOKEN");
+    drop(_ipc_token_guard);
     cancel_http.cancel();
     portal_task.abort();
 }

@@ -1121,4 +1121,27 @@ mod tests {
         assert!(matches!(opened, ProviderError::CircuitOpen(_)));
         assert_eq!(st.calls.load(Ordering::SeqCst), calls_before + 3);
     }
+
+    #[test]
+    fn rejects_plaintext_http_for_remote_cloud_provider_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = DpapiSecretVault::open(dir.path().join("vault.dpapi"), "prof_default");
+        vault.set_secret("provider:openai_remote:api_key", "sk-test-123456").unwrap();
+        let remote_http = ProviderConfig {
+            provider_id: "openai_remote".to_string(),
+            kind: ProviderKind::OpenAi,
+            display_name: "OpenAI".to_string(),
+            base_url: Some("http://api.untrusted-example.invalid/v1".to_string()),
+            enabled: true,
+            is_primary: true,
+            priority: 1,
+            default_model: "gpt-4o-mini".to_string(),
+            ..Default::default()
+        };
+        let res = build_adapter(&remote_http, Some(&vault));
+        assert!(matches!(
+            res,
+            Err(ref e) if e.to_string().contains("https://")
+        ));
+    }
 }

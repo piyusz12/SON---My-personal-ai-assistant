@@ -107,6 +107,34 @@ namespace SON.Desktop.Services
         Task<VoiceDevicesResultDto?> GetVoiceDevicesAsync(CancellationToken cancellationToken = default);
         Task<SttCapabilitiesResultDto?> GetSttCapabilitiesAsync(CancellationToken cancellationToken = default);
         Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default);
+
+        async Task<VoiceListenOutcomeDto> VoiceListenAdvancedAsync(
+            int maxSeconds = 8,
+            string? language = null,
+            string? inputDevice = null,
+            string? outputDevice = null,
+            bool speakResponse = true,
+            string agentMode = "task",
+            CancellationToken cancellationToken = default)
+        {
+            var (ok, tr, rep) = await VoiceListenAsync(maxSeconds, cancellationToken);
+            return new VoiceListenOutcomeDto
+            {
+                Success = ok,
+                Transcript = tr,
+                Response = rep,
+            };
+        }
+
+        async Task<(bool Success, string Backend, bool Interrupted, string? FallbackWarning)> VoiceSpeakWithOptionsAsync(
+            string text,
+            string? language = null,
+            string? outputDevice = null,
+            CancellationToken cancellationToken = default)
+        {
+            var (ok, backend, intr) = await VoiceSpeakAsync(text, cancellationToken);
+            return (ok, backend, intr, null);
+        }
         Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default);
 
         // SON V4.7 Managed Python Extensions IPC Operations

@@ -8,8 +8,9 @@
 //!   `X-Son-Token`, or payload `auth_token`.
 
 use crate::dispatcher::ProtocolDispatcher;
+use crate::validate_local_http_headers;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
@@ -65,9 +66,44 @@ pub async fn serve_http_listener(
         .await
 }
 
-/// `GET /health` — returns the latest component health snapshot without requiring IPC auth.
-async fn health_handler(State(state): State<ApiState>) -> Json<Value> {
-    Json(json!(state.health.snapshot()))
+/// `GET /health` — returns the latest component health snapshot after DNS-rebinding & Origin checks.
+async fn health_handler(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+) -> (StatusCode, HeaderMap, Json<Value>) {
+    let sec_headers = security_response_headers();
+    if let Err(msg) = check_http_origin_and_host(&headers) {
+        return (
+            StatusCode::FORBIDDEN,
+            sec_headers,
+            Json(json!({ "status": "FORBIDDEN", "message": msg })),
+        );
+    }
+    (
+        StatusCode::OK,
+        sec_headers,
+        Json(json!(state.health.snapshot())),
+    )
+}
+
+fn check_http_origin_and_host(headers: &HeaderMap) -> Result<(), &'static str> {
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    validate_local_http_headers(host, origin)
+}
+
+fn security_response_headers() -> HeaderMap {
+    let mut h = HeaderMap::new();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        HeaderValue::from_static("DENY"),
+    );
+    h
 }
 
 /// Extracts the IPC auth token from `Authorization: Bearer ...`, `x-son-token`, or JSON `payload.auth_token`.
@@ -89,12 +125,25 @@ fn extract_http_token<'a>(headers: &'a HeaderMap, env: &'a IpcMessageEnvelope) -
         .and_then(|v| v.as_str())
 }
 
-/// `POST /ipc` — verifies `SON_IPC_TOKEN` (if configured) and dispatches the envelope.
+/// `POST /ipc` — enforces Host/Origin DNS-rebinding & CSRF checks plus `SON_IPC_TOKEN` auth.
 async fn ipc_handler(
     State(state): State<ApiState>,
     headers: HeaderMap,
     Json(env): Json<IpcMessageEnvelope>,
-) -> (StatusCode, Json<Value>) {
+) -> (StatusCode, HeaderMap, Json<Value>) {
+    let sec_headers = security_response_headers();
+    if let Err(msg) = check_http_origin_and_host(&headers) {
+        let mut resp = IpcResponseEnvelope::ok(
+            &env.request_id,
+            &env.action,
+            json!({
+                "status": "FORBIDDEN",
+                "message": msg,
+            }),
+        );
+        resp.error = Some(msg.to_string());
+        return (StatusCode::FORBIDDEN, sec_headers, Json(json!(resp)));
+    }
     // Constant-time token check happens per request since HTTP is stateless.
     if !ProtocolDispatcher::verify_ipc_token(extract_http_token(&headers, &env)) {
         let mut resp = IpcResponseEnvelope::ok(
@@ -106,8 +155,8 @@ async fn ipc_handler(
             }),
         );
         resp.error = Some("UNAUTHORIZED".to_string());
-        return (StatusCode::UNAUTHORIZED, Json(json!(resp)));
+        return (StatusCode::UNAUTHORIZED, sec_headers, Json(json!(resp)));
     }
     let resp = state.dispatcher.dispatch_envelope(env).await;
-    (StatusCode::OK, Json(json!(resp)))
+    (StatusCode::OK, sec_headers, Json(json!(resp)))
 }

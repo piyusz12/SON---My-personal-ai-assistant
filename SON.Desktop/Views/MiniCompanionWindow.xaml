@@ -6,10 +6,11 @@
         mc:Ignorable="d"
         Title="SON Companion"
         Icon="pack://application:,,,/SON.Desktop;component/Resources/son_icon.ico"
-        Width="420"
+        Width="440"
         SizeToContent="Height"
-        WindowStyle="None"
-        AllowsTransparency="True"
+        WindowStyle="SingleBorderWindow"
+        ResizeMode="NoResize"
+        AllowsTransparency="False"
         Background="Transparent"
         Foreground="{DynamicResource TextPrimaryBrush}"
         Topmost="True"
@@ -21,96 +22,285 @@
         TextOptions.TextRenderingMode="ClearType"
         MouseLeftButtonDown="Window_MouseLeftButtonDown">
 
-    <Border Margin="8" CornerRadius="14"
-            Background="{DynamicResource ElevatedSurfaceBrush}"
-            BorderBrush="{DynamicResource BorderStrongBrush}" BorderThickness="1">
-        <StackPanel Margin="14,12">
-            <!-- Header Row -->
-            <Grid Margin="0,0,0,10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0"
+                      CornerRadius="0"
+                      GlassFrameThickness="-1"
+                      NonClientFrameEdges="None"
+                      ResizeBorderThickness="0"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
 
-                <Border Grid.Column="0" Width="30" Height="30" CornerRadius="8" BorderBrush="{DynamicResource BorderStrongBrush}" BorderThickness="1" Margin="0,0,10,0">
-                    <Border.Background>
-                        <ImageBrush ImageSource="pack://application:,,,/SON.Desktop;component/Resources/son_icon.jpg" Stretch="UniformToFill" />
-                    </Border.Background>
-                </Border>
+    <!-- Frosted Apple Liquid Glass Outer Shell (sits directly atop native Win11 DWM Acrylic blur) -->
+    <Border x:Name="GlassShellRoot"
+            CornerRadius="16"
+            Background="{DynamicResource MiniGlassBackdropBrush}"
+            BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+            BorderThickness="1">
+        <Border.RenderTransform>
+            <TranslateTransform x:Name="MiniSlideTransform" Y="0" />
+        </Border.RenderTransform>
 
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="SON Companion" FontSize="13" FontWeight="SemiBold" />
-                        <Border Background="{DynamicResource AccentSubtleBrush}" CornerRadius="4" Padding="5,1" Margin="6,0,0,0">
-                            <TextBlock Text="{Binding ActiveModel}" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+        <Grid ClipToBounds="True">
+            <!-- Subtle Ambient Accent Refraction Layer -->
+            <Border Background="{DynamicResource GlassHeroAuraBrush}"
+                    Opacity="0.6"
+                    CornerRadius="16"
+                    IsHitTestVisible="False" />
+
+            <!-- Top Inner Crystal Specular Gloss Hairline -->
+            <Border CornerRadius="15"
+                    BorderBrush="{DynamicResource GlassTopSheenBrush}"
+                    BorderThickness="0,1.2,0,0"
+                    Padding="14,12">
+                <StackPanel>
+
+                    <!-- ════════════════════════════════════════════════════════════════ -->
+                    <!-- COMPACT APPLE DYNAMIC-ISLAND GLASS PILL MODE                     -->
+                    <!-- ════════════════════════════════════════════════════════════════ -->
+                    <Grid x:Name="CompactGlassPanel"
+                          Visibility="{Binding IsCompactGlassMode, Converter={StaticResource BoolToVisibility}}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Brand Orb + Live Status Dot -->
+                        <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
+                            <Border Width="30" Height="30" CornerRadius="15" BorderThickness="1.3">
+                                <Border.BorderBrush>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="{DynamicResource AccentColor}" Offset="0" />
+                                        <GradientStop Color="{DynamicResource SecondaryAccentColor}" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Border.BorderBrush>
+                                <Border.Background>
+                                    <ImageBrush ImageSource="pack://application:,,,/SON.Desktop;component/Resources/son_icon.jpg" Stretch="UniformToFill" />
+                                </Border.Background>
+                            </Border>
+                            <Ellipse Width="8" Height="8" Fill="{DynamicResource AccentBrush}" Stroke="{DynamicResource SurfaceBrush}" StrokeThickness="1.2"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-1,-1" />
+                        </Grid>
+
+                        <!-- Translucent Glass Pill Input -->
+                        <Border Grid.Column="1"
+                                Background="{DynamicResource MiniGlassWellBrush}"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="16"
+                                Padding="10,4"
+                                Margin="0,0,8,0">
+                            <Grid>
+                                <TextBox Text="{Binding PromptText, UpdateSourceTrigger=PropertyChanged}"
+                                         PreviewKeyDown="MiniInputBox_PreviewKeyDown"
+                                         Background="Transparent" BorderThickness="0" Padding="2,4" FontSize="12.5"
+                                         AutomationProperties.Name="Compact Glass Input" />
+                                <TextBlock Text="Ask SON..."
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           FontSize="12.5"
+                                           Margin="4,0"
+                                           VerticalAlignment="Center"
+                                           IsHitTestVisible="False"
+                                           Visibility="{Binding PromptText, Converter={StaticResource NullToVisibility}}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Compact Action Capsule -->
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Command="{Binding ToggleVoiceCommand}" Style="{DynamicResource AppleGlassPillChip}" Width="30" Height="30" Padding="0" Margin="0,0,5,0"
+                                    ToolTip="Voice Assistant" AutomationProperties.Name="Compact Voice">
+                                <Path Data="{StaticResource GeometryVoice}" Width="12" Height="12" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
+                            </Button>
+                            <Button Command="{Binding SubmitPromptCommand}" Style="{DynamicResource PrimaryButton}" Content="Ask" Padding="11,5" FontSize="11.5" Margin="0,0,6,0" />
+                            <Border Background="{DynamicResource MiniGlassWellBrush}"
+                                    BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="3,2">
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Command="{Binding ToggleCompactGlassModeCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26"
+                                            ToolTip="Expand Apple Glass Card" AutomationProperties.Name="Expand Glass Companion">
+                                        <Path Data="{StaticResource GeometryRestore}" Width="10" Height="10" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
+                                    </Button>
+                                    <Button Command="{Binding RestoreMainWindowCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26"
+                                            ToolTip="Restore Full Window (Ctrl+M)" AutomationProperties.Name="Restore Main Window From Compact">
+                                        <Path Data="{StaticResource GeometryMaximize}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- ════════════════════════════════════════════════════════════════ -->
+                    <!-- FULL TRANSPARENT APPLE GLASS COMPANION HUD                       -->
+                    <!-- ════════════════════════════════════════════════════════════════ -->
+                    <StackPanel x:Name="ExpandedGlassPanel"
+                                Visibility="{Binding IsCompactGlassMode, Converter={StaticResource InverseBoolToVisibility}}">
+                        <!-- Header Row -->
+                        <Grid Margin="0,0,0,11">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <Grid Grid.Column="0" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <Border Width="34" Height="34" CornerRadius="10" BorderThickness="1.3">
+                                    <Border.BorderBrush>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                            <GradientStop Color="{DynamicResource AccentColor}" Offset="0" />
+                                            <GradientStop Color="{DynamicResource SecondaryAccentColor}" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Border.BorderBrush>
+                                    <Border.Background>
+                                        <ImageBrush ImageSource="pack://application:,,,/SON.Desktop;component/Resources/son_icon.jpg" Stretch="UniformToFill" />
+                                    </Border.Background>
+                                </Border>
+                            </Grid>
+
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="SON Glass" FontSize="13.5" FontWeight="SemiBold" />
+                                    <Border Background="{DynamicResource AccentSubtleBrush}"
+                                            BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="10" Padding="7,1.5" Margin="7,0,0,0">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse Width="5.5" Height="5.5" Fill="{DynamicResource AccentBrush}" Margin="0,0,5,0" />
+                                            <TextBlock Text="{Binding ActiveModel}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding StatusText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
+                            </StackPanel>
+
+                            <Border Grid.Column="2"
+                                    Background="{DynamicResource MiniGlassWellBrush}"
+                                    BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12"
+                                    Padding="3,2"
+                                    VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Command="{Binding ToggleAutoSpeakCommand}"
+                                            Height="24" Padding="7,2" Margin="0,0,4,0"
+                                            ToolTip="Auto-speak replies aloud"
+                                            AutomationProperties.Name="Auto Speak">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource AppleGlassPillChip}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding AutoSpeakReplies}" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <TextBlock Text="Speak" FontSize="10" />
+                                    </Button>
+                                    <Button Command="{Binding ToggleCompactGlassModeCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26"
+                                            ToolTip="Collapse to Compact Glass Pill" AutomationProperties.Name="Compact Glass Pill">
+                                        <Path Data="{StaticResource GeometryRestore}" Width="10" Height="10" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" />
+                                    </Button>
+                                    <Button Command="{Binding MinimizeToTaskbarCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26"
+                                            ToolTip="Minimize to Taskbar" AutomationProperties.Name="Minimize Companion">
+                                        <Path Data="{StaticResource GeometryMinimize}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                    </Button>
+                                    <Button Command="{Binding RestoreMainWindowCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26"
+                                            ToolTip="Restore Full Window (Ctrl+M)" AutomationProperties.Name="Restore Main Window">
+                                        <Path Data="{StaticResource GeometryMaximize}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                    </Button>
+                                    <Button Command="{Binding CloseMiniCommand}" Style="{DynamicResource CloseCaptionButton}" Width="26" Height="26"
+                                            ToolTip="Restore Main Window" AutomationProperties.Name="Close Companion">
+                                        <Path Data="{StaticResource GeometryClose}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- Apple Liquid Glass Segmented Quick-Actions -->
+                        <UniformGrid Columns="4" Margin="0,0,0,10">
+                            <Button Command="{Binding ToggleVoiceCommand}" Style="{DynamicResource AppleGlassPillChip}" Margin="0,0,5,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{StaticResource GeometryVoice}" Width="11" Height="11" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" Margin="0,0,5,0" />
+                                    <TextBlock Text="Voice" />
+                                </StackPanel>
+                            </Button>
+                            <Button Command="{Binding SnapAndAnalyzeScreenCommand}" Style="{DynamicResource AppleGlassPillChip}" Margin="0,0,5,0">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path Data="{StaticResource GeometryVision}" Width="11" Height="11" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" Margin="0,0,5,0" />
+                                    <TextBlock Text="Vision" />
+                                </StackPanel>
+                            </Button>
+                            <Button Command="{Binding ExecuteQuickActionCommand}" CommandParameter="FixError" Style="{DynamicResource AppleGlassPillChip}" Margin="0,0,5,0" Content="Find Errors" />
+                            <Button Command="{Binding ExecuteQuickActionCommand}" CommandParameter="Summarize" Style="{DynamicResource AppleGlassPillChip}" Content="Brief" />
+                        </UniformGrid>
+
+                        <!-- Active Audio / Busy Indicator -->
+                        <ProgressBar IsIndeterminate="True" Height="4" Margin="0,0,0,8"
+                                     Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
+                        <Border Background="{DynamicResource ErrorSubtleBrush}" BorderBrush="{DynamicResource ErrorBrush}" BorderThickness="1"
+                                CornerRadius="10" Padding="8,5" Margin="0,0,0,8"
+                                Visibility="{Binding IsRecording, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="Listening via WASAPI microphone..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ErrorBrush}" HorizontalAlignment="Center" />
+                        </Border>
+
+                        <!-- Frosted Glass Response Well -->
+                        <Border Background="{DynamicResource MiniGlassWellBrush}"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="12"
+                                Padding="11,9"
+                                Margin="0,0,0,10"
+                                Visibility="{Binding HasResponse, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel>
+                                <TextBlock Text="{Binding LastSubmittedPrompt}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"
+                                           Visibility="{Binding HasPrompt, Converter={StaticResource BoolToVisibility}}" />
+                                <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto">
+                                    <TextBox Text="{Binding LatestResponse, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
+                                             Background="Transparent" BorderThickness="0" Padding="0" FontSize="12.5" />
+                                </ScrollViewer>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                                    <Button Command="{Binding CopyPromptCommand}" Style="{DynamicResource GhostButton}" Content="Copy Prompt" FontSize="10.5" Padding="7,3"
+                                            Visibility="{Binding HasPrompt, Converter={StaticResource BoolToVisibility}}" />
+                                    <Button Command="{Binding CopyResponseCommand}" Style="{DynamicResource GhostButton}" Content="Copy Reply" FontSize="10.5" Padding="7,3" />
+                                    <Button Command="{Binding ClearResponseCommand}" Style="{DynamicResource GhostButton}" Content="Dismiss" FontSize="10.5" Padding="7,3" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Floating Frosted Glass Quick Input -->
+                        <Border Background="{DynamicResource MiniGlassWellBrush}"
+                                BorderBrush="{DynamicResource GlassElevatedBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="14"
+                                Padding="8,5">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid Grid.Column="0" VerticalAlignment="Center" Margin="2,0,8,0">
+                                    <TextBox x:Name="MiniInputBox"
+                                             Text="{Binding PromptText, UpdateSourceTrigger=PropertyChanged}"
+                                             PreviewKeyDown="MiniInputBox_PreviewKeyDown"
+                                             Background="Transparent" BorderThickness="0" Padding="4,5" FontSize="12.5"
+                                             AutomationProperties.Name="Mini Companion Input" />
+                                    <TextBlock Text="Ask anything from anywhere (Enter to send)..."
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               FontSize="12"
+                                               Margin="6,0"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"
+                                               Visibility="{Binding PromptText, Converter={StaticResource NullToVisibility}}" />
+                                </Grid>
+                                <Button Grid.Column="1" Command="{Binding SubmitPromptCommand}" Style="{DynamicResource PrimaryButton}" Content="Ask" Padding="14,6" FontSize="11.5" />
+                            </Grid>
                         </Border>
                     </StackPanel>
-                    <TextBlock Text="{Binding StatusText}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-
-                <StackPanel Grid.Column="2" Orientation="Horizontal">
-                    <Button Command="{Binding MinimizeToTaskbarCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26" ToolTip="Minimize to Taskbar" AutomationProperties.Name="Minimize Companion">
-                        <Path Data="{StaticResource GeometryMinimize}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
-                    </Button>
-                    <Button Command="{Binding RestoreMainWindowCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26" ToolTip="Restore Full Window (Ctrl+M)" AutomationProperties.Name="Restore Main Window">
-                        <Path Data="{StaticResource GeometryMaximize}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
-                    </Button>
-                    <Button Command="{Binding CloseMiniCommand}" Style="{DynamicResource IconButton}" Width="26" Height="26" ToolTip="Restore Main Window" AutomationProperties.Name="Close Companion">
-                        <Path Data="{StaticResource GeometryClose}" Width="10" Height="10" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
-                    </Button>
-                </StackPanel>
-            </Grid>
-
-            <!-- Quick Actions Row -->
-            <UniformGrid Columns="4" Margin="0,0,0,10">
-                <Button Command="{Binding ToggleVoiceCommand}" Style="{DynamicResource SecondaryButton}" Content="Voice" Padding="6,5" FontSize="11.5" Margin="0,0,4,0" />
-                <Button Command="{Binding SnapAndAnalyzeScreenCommand}" Style="{DynamicResource SecondaryButton}" Content="Vision" Padding="6,5" FontSize="11.5" Margin="0,0,4,0" />
-                <Button Command="{Binding ExecuteQuickActionCommand}" CommandParameter="FixError" Style="{DynamicResource SecondaryButton}" Content="Find Errors" Padding="6,5" FontSize="11.5" Margin="0,0,4,0" />
-                <Button Command="{Binding ExecuteQuickActionCommand}" CommandParameter="Summarize" Style="{DynamicResource SecondaryButton}" Content="Brief" Padding="6,5" FontSize="11.5" />
-            </UniformGrid>
-
-            <!-- Active Audio / Busy Indicator (Only shown when active) -->
-            <ProgressBar IsIndeterminate="True" Height="4" Margin="0,0,0,8"
-                         Visibility="{Binding IsBusy, Converter={StaticResource BoolToVisibility}}" />
-            <Border Style="{DynamicResource RecessedSurface}" Padding="8,4" Margin="0,0,0,8"
-                    Visibility="{Binding IsRecording, Converter={StaticResource BoolToVisibility}}">
-                <TextBlock Text="Listening via WASAPI microphone..." FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource ErrorBrush}" HorizontalAlignment="Center" />
-            </Border>
-
-            <!-- Response Card -->
-            <Border Style="{DynamicResource RecessedSurface}" Padding="10,8" Margin="0,0,0,10"
-                    Visibility="{Binding HasResponse, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel>
-                    <TextBlock Text="{Binding LastSubmittedPrompt}" Style="{DynamicResource MetadataTextStyle}" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"
-                               Visibility="{Binding HasPrompt, Converter={StaticResource BoolToVisibility}}" />
-                    <ScrollViewer MaxHeight="130" VerticalScrollBarVisibility="Auto">
-                        <TextBox Text="{Binding LatestResponse, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0" Padding="0" FontSize="12.5" />
-                    </ScrollViewer>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
-                        <Button Command="{Binding CopyPromptCommand}" Style="{DynamicResource GhostButton}" Content="Copy Prompt" FontSize="10.5" Padding="6,2"
-                                Visibility="{Binding HasPrompt, Converter={StaticResource BoolToVisibility}}" />
-                        <Button Command="{Binding CopyResponseCommand}" Style="{DynamicResource GhostButton}" Content="Copy Reply" FontSize="10.5" Padding="6,2" />
-                        <Button Command="{Binding ClearResponseCommand}" Style="{DynamicResource GhostButton}" Content="Dismiss" FontSize="10.5" Padding="6,2" />
-                    </StackPanel>
                 </StackPanel>
             </Border>
-
-            <!-- Quick Input -->
-            <Border Style="{DynamicResource RecessedSurface}" Padding="6,4">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBox x:Name="MiniInputBox" Grid.Column="0"
-                             Text="{Binding PromptText, UpdateSourceTrigger=PropertyChanged}"
-                             PreviewKeyDown="MiniInputBox_PreviewKeyDown"
-                             Background="Transparent" BorderThickness="0" Padding="6,5" FontSize="12.5"
-                             AutomationProperties.Name="Mini Companion Input" />
-                    <Button Grid.Column="1" Command="{Binding SubmitPromptCommand}" Style="{DynamicResource PrimaryButton}" Content="Ask" Padding="12,5" FontSize="11.5" />
-                </Grid>
-            </Border>
-        </StackPanel>
+        </Grid>
     </Border>
 </Window>

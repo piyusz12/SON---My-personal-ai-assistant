@@ -240,6 +240,7 @@ impl OllamaClient {
         let http = Client::builder()
             .connect_timeout(Duration::from_millis(600))
             .timeout(Duration::from_secs(120))
+            .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
             .pool_max_idle_per_host(8)
             .pool_idle_timeout(Duration::from_secs(90))

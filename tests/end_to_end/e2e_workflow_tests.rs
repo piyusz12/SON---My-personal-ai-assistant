@@ -53,10 +53,10 @@ async fn end_to_end_ipc_host_agent_automations_and_routines() {
     let sw = disp
         .dispatch_envelope(msg(
             "model_set",
-            Some(json!({ "model": "qwen2.5-coder:7b" })),
+            Some(json!({ "model": "mimo-v2.6" })),
         ))
         .await;
-    assert_eq!(sw.payload["active_model"], "qwen2.5-coder:7b");
+    assert_eq!(sw.payload["active_model"], "mimo-v2.6");
 
     // 5. Desktop automation CRUD + safe execution via IPC
     let created = disp

@@ -54,6 +54,8 @@ pub struct SafeFilesystem;
 
 impl SafeFilesystem {
     const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_ZIP_ENTRIES: usize = 4096;
+    const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 
     const FORBIDDEN_PREFIXES: &[&str] = &[
         "c:\\windows",
@@ -79,6 +81,78 @@ impl SafeFilesystem {
             return Err(FsError::SecurityBlocked(
                 "Null byte detected in path.".to_string(),
             ));
+        }
+
+        // Reject Windows UNC network shares (`\\server\share`), device paths (`\\.\C:`),
+        // and `//server/share` BEFORE calling `.exists()` or `canonicalize()` so SMB cannot
+        // leak Net-NTLMv2 hashes or probe raw disk devices. Allow only normalized `\\?\<drive>:\`.
+        if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+            let safe_extended = trimmed.strip_prefix(r"\\?\").is_some_and(|rest| {
+                let bytes = rest.as_bytes();
+                bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && (bytes[2] == b'\\' || bytes[2] == b'/')
+            });
+            if !safe_extended {
+                return Err(FsError::SecurityBlocked(format!(
+                    "UNC network share or Windows device namespace path rejected: '{trimmed}'"
+                )));
+            }
+        }
+
+        // Reject NTFS Alternate Data Streams (`file.txt:stream`) after optional `C:` drive prefix.
+        let ads_check = trimmed
+            .strip_prefix(r"\\?\")
+            .unwrap_or(trimmed);
+        let tail_after_drive = if ads_check.as_bytes().get(1) == Some(&b':')
+            && ads_check.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        {
+            &ads_check[2..]
+        } else {
+            ads_check
+        };
+        if tail_after_drive.contains(':') {
+            return Err(FsError::SecurityBlocked(format!(
+                "NTFS alternate data stream path rejected: '{trimmed}'"
+            )));
+        }
+
+        // Reject reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`).
+        for part in ads_check.split(['\\', '/']) {
+            if part.is_empty() {
+                continue;
+            }
+            let stem = part.split('.').next().unwrap_or(part).to_ascii_uppercase();
+            if matches!(
+                stem.as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            ) {
+                return Err(FsError::SecurityBlocked(format!(
+                    "Reserved Windows device filename rejected: '{part}'"
+                )));
+            }
         }
 
         let input_path = Path::new(trimmed);
@@ -307,8 +381,8 @@ impl SafeFilesystem {
                 let rel_str = rel.to_string_lossy().replace('\\', "/");
                 if p.is_file() {
                     zip.start_file(rel_str, options)?;
-                    let bytes = fs::read(p)?;
-                    zip.write_all(&bytes)?;
+                    let mut f = File::open(p)?;
+                    std::io::copy(&mut f, &mut zip)?;
                 } else if p.is_dir() {
                     zip.add_directory(rel_str, options)?;
                 }
@@ -327,7 +401,15 @@ impl SafeFilesystem {
 
         let file = File::open(&z_path)?;
         let mut archive = ZipArchive::new(file)?;
+        if archive.len() > Self::MAX_ZIP_ENTRIES {
+            return Err(FsError::SecurityBlocked(format!(
+                "Archive entry count {} exceeds limit ({}).",
+                archive.len(),
+                Self::MAX_ZIP_ENTRIES
+            )));
+        }
         let mut extracted = Vec::new();
+        let mut cumulative_bytes: u64 = 0;
 
         for i in 0..archive.len() {
             let mut item = archive.by_index(i)?;
@@ -335,6 +417,11 @@ impl SafeFilesystem {
                 .name()
                 .map(|s| s.into_owned())
                 .unwrap_or_else(|_| format!("index_{i}"));
+            if item.is_symlink() {
+                return Err(FsError::SecurityBlocked(format!(
+                    "Symlink entry blocked inside archive: '{entry_name}'"
+                )));
+            }
             // Double-check Zip-Slip containment via `enclosed_name()` and canonical prefix match.
             let enclosed = item.enclosed_name().ok_or_else(|| {
                 FsError::SecurityBlocked(format!(
@@ -350,11 +437,25 @@ impl SafeFilesystem {
             if item.is_dir() {
                 fs::create_dir_all(&out_path)?;
             } else {
+                let remaining = Self::MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(cumulative_bytes);
+                if remaining == 0 {
+                    return Err(FsError::SecurityBlocked(
+                        "ZIP archive exceeded maximum decompressed byte budget.".to_string(),
+                    ));
+                }
                 if let Some(parent) = out_path.parent() {
                     fs::create_dir_all(parent)?;
                 }
                 let mut out_file = File::create(&out_path)?;
-                std::io::copy(&mut item, &mut out_file)?;
+                let written = std::io::copy(&mut (&mut item).take(remaining + 1), &mut out_file)?;
+                if written > remaining {
+                    drop(out_file);
+                    let _ = fs::remove_file(&out_path);
+                    return Err(FsError::SecurityBlocked(format!(
+                        "ZIP bomb / oversized decompression blocked on entry '{entry_name}'."
+                    )));
+                }
+                cumulative_bytes = cumulative_bytes.saturating_add(written);
                 extracted.push(out_path.display().to_string());
             }
         }
@@ -602,6 +703,11 @@ mod tests {
         assert!(SafeFilesystem::validate_path(r"C:\Windows\System32\cmd.exe", false).is_err());
         assert!(SafeFilesystem::validate_path(r"C:\AI\SON\.env", false).is_err());
         assert!(SafeFilesystem::validate_path(r"..\secret.txt", false).is_err());
+        assert!(SafeFilesystem::validate_path(r"\\attacker.example\share\leak.txt", false).is_err());
+        assert!(SafeFilesystem::validate_path(r"//attacker.example/share/leak.txt", false).is_err());
+        assert!(SafeFilesystem::validate_path(r"\\.\PhysicalDrive0", false).is_err());
+        assert!(SafeFilesystem::validate_path(r"C:\Temp\note.txt:hidden_stream", false).is_err());
+        assert!(SafeFilesystem::validate_path(r"C:\Temp\CON.txt", false).is_err());
     }
 
     #[test]

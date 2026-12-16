@@ -32,6 +32,7 @@ use std::path::PathBuf;
 /// Tools never authorized for autonomous routine execution under any autonomy profile.
 const PROHIBITED_ROUTINE_TOOLS: &[&str] = &[
     "delete_path",
+    "power_control",
     "confirm_whatsapp_draft",
     "run_powershell",
     "powershell",
@@ -64,7 +65,21 @@ fn is_mutating_tool(tool: &str) -> bool {
             | "create_powerpoint_presentation"
             | "open_application"
             | "close_application"
+            | "restore_window"
+            | "activate_window"
+            | "minimize_window"
+            | "maximize_window"
+            | "snap_window"
             | "set_volume"
+            | "set_mute"
+            | "adjust_volume"
+            | "media_control"
+            | "set_brightness"
+            | "lock_pc"
+            | "power_control"
+            | "send_hotkey"
+            | "click_screen"
+            | "scroll_screen"
             | "set_clipboard"
             | "open_website"
             | "uia_invoke_element"

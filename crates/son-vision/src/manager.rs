@@ -641,7 +641,7 @@ mod tests {
             std::env::temp_dir().join(format!("son_vision_ocr_cache_{}.jsonl", std::process::id()));
         let mgr = VisionManager::new(
             Arc::new(OllamaClient::new("http://127.0.0.1:11434")),
-            "qwen2.5vl:3b",
+            "qwen3-vl:8b",
             Arc::new(SecurityAuditLogger::new(&audit_path)),
         );
         let img = RgbImage::from_pixel(64, 32, Rgb([255, 255, 255]));

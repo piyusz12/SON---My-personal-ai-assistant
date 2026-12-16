@@ -186,6 +186,144 @@ impl VoiceManager {
         self.set_state(VoiceState::Idle);
         res
     }
+
+    /// Capture one VAD-endpointed utterance using optional preferred `input_device` and `language`.
+    pub fn capture_and_transcribe_with_options(
+        &self,
+        max_secs: u64,
+        language: Option<&str>,
+        input_device: Option<&str>,
+    ) -> Result<crate::stt::SttResult, SttError> {
+        self.listen_stop_requested.store(false, Ordering::SeqCst);
+        self.set_state(VoiceState::Listening);
+        let cap = crate::audio::record_utterance_pcm_i16_on_device(
+            input_device.map(str::trim).filter(|s| !s.is_empty()),
+            Duration::from_secs(max_secs.clamp(1, 30)),
+            Duration::from_millis(1100),
+            self.config.vad_threshold,
+            &self.listen_stop_requested,
+        );
+        self.set_state(VoiceState::Processing);
+
+        let (samples, _) = cap.map_err(|e| {
+            self.set_state(VoiceState::Idle);
+            SttError::RecognitionFailed(e.to_string())
+        })?;
+        let eff_lang = language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.config.language);
+        let res = self.stt.transcribe_pcm16_cancellable(
+            &samples,
+            eff_lang,
+            &self.listen_stop_requested,
+        );
+        self.set_state(VoiceState::Idle);
+        res
+    }
+
+    /// Speak conversational text aloud in English, Hindi, or Hinglish using WinRT OneCore / Piper / SAPI.
+    /// Cleans Markdown syntax automatically and uses honest phonetic Hinglish fallback for Devanagari
+    /// when no native `hi-IN` voice pack is provisioned on the host.
+    pub fn speak_conversational(
+        &self,
+        text: &str,
+        language: Option<&str>,
+        output_device: Option<&str>,
+    ) -> Result<VoiceSpeakOutcome, TtsError> {
+        let mut clean = crate::speech_ext::prepare_speech_text(text);
+        if clean.is_empty() {
+            return Err(TtsError::SynthesisFailed(
+                "No speakable text after formatting.".to_string(),
+            ));
+        }
+
+        let eff_lang = language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.config.language);
+        let eff_lower = eff_lang.to_ascii_lowercase();
+        let out_dev = output_device.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut warning: Option<String> = None;
+        let has_devanagari = crate::speech_ext::contains_devanagari(&clean);
+        let wants_hi = matches!(eff_lower.as_str(), "hi" | "hi-in" | "hindi");
+        let native_hi_available = crate::speech_ext::has_native_winrt_voice("hi")
+            || LocalTtsEngine::list_sapi_voices()
+                .iter()
+                .any(|v| v.to_ascii_lowercase().starts_with("hi"));
+
+        let mut target_lang = eff_lang.to_string();
+        if (has_devanagari || wants_hi) && !native_hi_available {
+            if has_devanagari {
+                clean = crate::speech_ext::devanagari_to_hinglish(&clean);
+            }
+            target_lang = "hinglish".to_string();
+            warning = Some(
+                "No native hi-IN voice pack installed; speaking with English-India Hinglish voice."
+                    .to_string(),
+            );
+        } else if has_devanagari && !wants_hi {
+            target_lang = "hi-IN".to_string();
+        }
+
+        self.barge_in_requested.store(false, Ordering::SeqCst);
+        self.set_state(VoiceState::Speaking);
+
+        // Prefer sub-20ms in-process WinRT OneCore voices (`Microsoft Heera - English (India)` / Zira)
+        // when Piper neural ONNX isn't explicitly configured.
+        let res = if let Ok((pcm, sr, voice_name)) =
+            crate::speech_ext::synthesize_winrt_pcm_for_language(&clean, &target_lang, None)
+        {
+            let interrupted = crate::audio::play_pcm_i16_interruptible_on_device(
+                out_dev,
+                &pcm,
+                sr,
+                &self.barge_in_requested,
+            )
+            .map_err(|e| TtsError::SynthesisFailed(e.to_string()))?;
+            let label = if voice_name.is_empty() {
+                "Windows WinRT Neural Voice".to_string()
+            } else {
+                format!("WinRT ({voice_name})")
+            };
+            Ok(VoiceSpeakOutcome {
+                spoken: !interrupted,
+                backend: label,
+                interrupted,
+                spoken_text: clean,
+                fallback_warning: warning,
+            })
+        } else {
+            let (backend, interrupted) = self
+                .tts
+                .speak_interruptible_on_device(&clean, out_dev, &self.barge_in_requested)?;
+            let label = match backend {
+                TtsBackendUsed::PiperOnnx => "Piper ONNX".to_string(),
+                TtsBackendUsed::WindowsSapi => "Windows SAPI5".to_string(),
+            };
+            Ok(VoiceSpeakOutcome {
+                spoken: !interrupted,
+                backend: label,
+                interrupted,
+                spoken_text: clean,
+                fallback_warning: warning,
+            })
+        };
+
+        self.set_state(VoiceState::Idle);
+        res
+    }
+}
+
+/// Outcome metadata produced by conversational trilingual speech playback.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VoiceSpeakOutcome {
+    pub spoken: bool,
+    pub backend: String,
+    pub interrupted: bool,
+    pub spoken_text: String,
+    pub fallback_warning: Option<String>,
 }
 
 #[cfg(test)]

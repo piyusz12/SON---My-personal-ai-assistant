@@ -33,10 +33,14 @@ pub struct ProvidersCatalog {
 
 impl Default for ProvidersCatalog {
     fn default() -> Self {
+        let ollama = ProviderConfig {
+            task_models: crate::types::default_ollama_task_models(),
+            ..ProviderConfig::default()
+        };
         Self {
             active_provider_id: "ollama_local".to_string(),
             task_routing: BTreeMap::new(),
-            providers: vec![ProviderConfig::default()],
+            providers: vec![ollama],
         }
     }
 }
@@ -80,7 +84,10 @@ impl ProviderRouter {
         };
 
         if catalog.providers.is_empty() {
-            catalog.providers.push(ProviderConfig::default());
+            catalog.providers.push(ProviderConfig {
+                task_models: crate::types::default_ollama_task_models(),
+                ..ProviderConfig::default()
+            });
         }
         if !catalog
             .providers
@@ -88,6 +95,9 @@ impl ProviderRouter {
             .any(|p| p.provider_id == catalog.active_provider_id)
         {
             catalog.active_provider_id = catalog.providers[0].provider_id.clone();
+        }
+        if migrate_legacy_ollama_providers(&mut catalog) {
+            persist_catalog(&catalog_path, &catalog);
         }
 
         let breakers = CircuitBreakerRegistry::new();
@@ -784,6 +794,115 @@ impl ProviderRouter {
         let _ = fwd.await;
         self.finalize_result(cfg, &breaker_key, fallback_used, preview, res)
     }
+
+    /// Synchronizes local Ollama defaults (`SonConfig.models`) into `ollama_local` when it still
+    /// points at baseline or legacy defaults, preserving explicit custom user model overrides.
+    pub fn sync_ollama_defaults(
+        &self,
+        ollama_host: &str,
+        main_model: &str,
+        coding_model: &str,
+        planner_model: &str,
+        vision_model: &str,
+        embed_model: &str,
+    ) {
+        let mut guard = self.catalog.lock();
+        let mut changed = false;
+        for p in &mut guard.providers {
+            if p.provider_id != "ollama_local" || p.kind != ProviderKind::Ollama {
+                continue;
+            }
+            if !ollama_host.trim().is_empty()
+                && p.base_url.as_deref() == Some("http://localhost:11434")
+                && p.base_url.as_deref() != Some(ollama_host)
+            {
+                p.base_url = Some(ollama_host.to_string());
+                changed = true;
+            }
+            let migrated_def = crate::types::migrate_legacy_ollama_model_name(&p.default_model);
+            let desired_def = if migrated_def.is_empty()
+                || migrated_def.eq_ignore_ascii_case("qwen3.5:4b")
+            {
+                main_model.to_string()
+            } else {
+                migrated_def
+            };
+            if desired_def != p.default_model {
+                p.default_model = desired_def;
+                changed = true;
+            }
+
+            let desired_roles = [
+                (TaskRole::DefaultChat, main_model, p.default_model.eq_ignore_ascii_case(main_model)),
+                (TaskRole::FastResponse, main_model, p.default_model.eq_ignore_ascii_case(main_model)),
+                (TaskRole::Summarization, main_model, p.default_model.eq_ignore_ascii_case(main_model)),
+                (TaskRole::Coding, coding_model, true),
+                (TaskRole::Planning, planner_model, true),
+                (TaskRole::Vision, vision_model, true),
+                (TaskRole::Embedding, embed_model, true),
+            ];
+            for (role, target, allow_seed) in desired_roles {
+                match p.task_models.get_mut(&role) {
+                    Some(existing) => {
+                        let migrated = crate::types::migrate_legacy_ollama_model_name(existing);
+                        if migrated != *existing && !migrated.is_empty() {
+                            *existing = migrated;
+                            changed = true;
+                        }
+                    }
+                    None if allow_seed && !target.trim().is_empty() => {
+                        p.task_models.insert(role, target.to_string());
+                        changed = true;
+                    }
+                    None => {}
+                }
+            }
+        }
+        if changed {
+            persist_catalog(&self.catalog_path, &guard);
+        }
+    }
+}
+
+fn migrate_legacy_ollama_providers(catalog: &mut ProvidersCatalog) -> bool {
+    let mut changed = false;
+    let defaults = crate::types::default_ollama_task_models();
+    for p in &mut catalog.providers {
+        if p.kind != ProviderKind::Ollama {
+            continue;
+        }
+        let migrated_def = crate::types::migrate_legacy_ollama_model_name(&p.default_model);
+        if migrated_def != p.default_model && !migrated_def.is_empty() {
+            p.default_model = migrated_def;
+            changed = true;
+        }
+        for model in p.task_models.values_mut() {
+            let migrated = crate::types::migrate_legacy_ollama_model_name(model);
+            if migrated != *model && !migrated.is_empty() {
+                *model = migrated;
+                changed = true;
+            }
+        }
+        let using_default_main = p.default_model.eq_ignore_ascii_case("qwen3.5:4b");
+        for (role, def_model) in &defaults {
+            if p.task_models.contains_key(role) {
+                continue;
+            }
+            let should_seed = match role {
+                TaskRole::Coding | TaskRole::Planning | TaskRole::Vision | TaskRole::Embedding => {
+                    true
+                }
+                TaskRole::DefaultChat | TaskRole::Summarization | TaskRole::FastResponse => {
+                    using_default_main
+                }
+            };
+            if should_seed {
+                p.task_models.insert(*role, def_model.clone());
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 fn is_config_local(cfg: &ProviderConfig) -> bool {
@@ -809,5 +928,67 @@ fn persist_catalog(path: &Path, cat: &ProvidersCatalog) {
     }
     if let Ok(json) = serde_json::to_string_pretty(cat) {
         let _ = fs::write(path, json);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn migrates_legacy_ollama_catalog_and_preserves_custom_models() {
+        let dir = TempDir::new().unwrap();
+        let pdir = dir.path().join("providers");
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("providers.json"),
+            r#"{
+  "active_provider_id": "ollama_local",
+  "task_routing": {},
+  "providers": [
+    {
+      "provider_id": "ollama_local",
+      "kind": "ollama",
+      "display_name": "Ollama (Local)",
+      "base_url": "http://localhost:11434",
+      "enabled": true,
+      "is_primary": true,
+      "priority": 1,
+      "default_model": "llama3.2:latest",
+      "task_models": {
+        "coding": "qwen2.5-coder:7b",
+        "planning": "custom-planner:14b"
+      }
+    }
+  ]
+}"#,
+        )
+        .unwrap();
+
+        let vault = Arc::new(DpapiSecretVault::open(
+            dir.path().join("vault.json"),
+            "prof_mig",
+        ));
+        let router = ProviderRouter::open(dir.path(), vault);
+        let cfg = router.get_provider_config("ollama_local").unwrap();
+        assert_eq!(cfg.default_model, "qwen3.5:4b");
+        assert_eq!(
+            cfg.task_models.get(&TaskRole::Coding).map(String::as_str),
+            Some("mimo-v2.6")
+        );
+        assert_eq!(
+            cfg.task_models.get(&TaskRole::Planning).map(String::as_str),
+            Some("custom-planner:14b")
+        );
+        assert_eq!(
+            cfg.task_models.get(&TaskRole::Vision).map(String::as_str),
+            Some("qwen3-vl:8b")
+        );
+        assert_eq!(
+            cfg.task_models.get(&TaskRole::Embedding).map(String::as_str),
+            Some("nomic-embed-text:latest")
+        );
     }
 }

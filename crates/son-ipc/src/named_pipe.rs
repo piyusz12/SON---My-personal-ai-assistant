@@ -58,6 +58,8 @@ pub async fn serve_named_pipe(
     let mut is_first = true;
     loop {
         let mut opts = ServerOptions::new();
+        // Enforce kernel-level PIPE_REJECT_REMOTE_CLIENTS so SMB/network clients cannot connect.
+        opts.reject_remote_clients(true);
         if is_first {
             opts.first_pipe_instance(true);
             is_first = false;
