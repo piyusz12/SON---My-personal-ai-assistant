@@ -31,7 +31,6 @@ son-vision = { path = "../son-vision" }
 son-voice = { path = "../son-voice" }
 son-windows = { path = "../son-windows" }
 son-workflow = { path = "../son-workflow" }
-sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

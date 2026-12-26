@@ -159,7 +159,6 @@ pub struct SqliteHealthReport {
 /// L2 SQLite structured persistence compatible with existing `memory/son_structured.db`.
 #[derive(Debug)]
 pub struct StructuredMemory {
-    #[allow(dead_code)]
     db_path: PathBuf,
     conn: Mutex<Connection>,
 }

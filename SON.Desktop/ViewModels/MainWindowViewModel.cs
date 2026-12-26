@@ -35,7 +35,7 @@ namespace SON.Desktop.ViewModels
         private CancellationTokenSource? _shellMonitorCts;
 
         [ObservableProperty]
-        private string windowTitle = "SON Desktop — Personal AI Workspace";
+        private string windowTitle = "SON — Sentient Operating Nexus";
 
         [ObservableProperty]
         private NavigationPage activePage = NavigationPage.Home;
@@ -86,7 +86,7 @@ namespace SON.Desktop.ViewModels
         private string contextSummaryNote = "Local Named Pipe IPC · Zero-Trust PolicyEngine active";
 
         [ObservableProperty]
-        private string statusMessage = "SON Desktop Ready";
+        private string statusMessage = "Your Personal AI. Your Digital Intelligence. Your Control.";
 
         [ObservableProperty]
         private bool isSidebarCollapsed = false;
@@ -261,7 +261,7 @@ namespace SON.Desktop.ViewModels
                 NavigationPage.Files => ("Files", "Inspect and summarize project files locally"),
                 NavigationPage.Code => ("Code Studio", "Local source review and policy-gated commands"),
                 NavigationPage.Tasks => ("Agent Tasks", "Quick task execution view"),
-                _ => ("SON Desktop", "Personal AI Workspace")
+                _ => ("SON — Sentient Operating Nexus", "Your Personal AI. Your Digital Intelligence. Your Control.")
             };
         }
 

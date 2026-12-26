@@ -4,15 +4,15 @@
 //! `orch.voice`, `orch.vision`, `orch.python_runtime`, and `HostAgent` while preserving
 //! all existing security, privacy, approval, and Named Pipe IPC boundaries.
 
+use crate::str_opt;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use son_core::live_computer::{
     LiveActionItem, LiveAudioSettings, LiveCaptureSettings, LiveRiskTier, LiveSafetySupervisor,
     LiveSessionState,
 };
 use son_core::{
-    build_multimodal_prompt, should_trigger_vision_analysis_with_sources, HostAgent,
-    InferenceWorkload, InterfaceRequest, MultimodalActivityState, PendingWorkflowPlan,
+    build_multimodal_prompt, now_ms, sha256_hex, should_trigger_vision_analysis_with_sources,
+    HostAgent, InferenceWorkload, InterfaceRequest, MultimodalActivityState, PendingWorkflowPlan,
     SonOrchestrator, VerifiedArtifact, WorkflowStepSummary,
 };
 use son_execution::{ExecutionContext, ExecutionStatus};
@@ -24,23 +24,8 @@ use son_windows::{SafeFilesystem, SystemMonitor, WindowManager};
 use son_workflow::WorkflowState;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use uuid::Uuid;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn str_opt<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
-    payload
-        .get(key)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
 
 fn parse_capture_settings(payload: &Value) -> Result<Option<LiveCaptureSettings>, String> {
     match payload.get("capture_settings") {
@@ -824,16 +809,6 @@ fn multimodal_status_for(orch: &Arc<SonOrchestrator>) -> son_core::MultimodalSta
     };
     orch.live
         .multimodal_status_with_ram(gpu.0, gpu.1, gpu.2, gpu.3, ram_used_mb, ram_total_mb)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 fn sanitize_markdown_filename(raw: Option<&str>, fallback_stem: &str) -> String {

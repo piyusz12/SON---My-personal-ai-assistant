@@ -30,6 +30,14 @@ pub fn active_ipc_connections() -> usize {
     active_pipe_connections() + active_ws_connections()
 }
 
+/// Shared trimmed non-empty string field accessor across IPC sub-dispatchers.
+pub(crate) fn str_opt<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 /// Validates HTTP/WebSocket `Host` and optional `Origin` headers to defend local loopback
 /// endpoints against DNS rebinding and browser cross-origin CSRF / CSWSH attacks.
 pub(crate) fn validate_local_http_headers(

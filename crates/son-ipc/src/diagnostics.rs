@@ -11,8 +11,7 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use son_core::SonOrchestrator;
+use son_core::{sha256_hex, SonOrchestrator};
 use son_security::audit::AuditEventInput;
 use son_telemetry::{DiagnosticCategory, DiagnosticSeverity, OperationErrorClass};
 use son_windows::{SafeFilesystem, SystemMonitor};
@@ -53,16 +52,6 @@ pub struct DiagnosticBundlePreview {
     pub total_uncompressed_bytes: usize,
     pub redacted_error_count: u64,
     pub warning_note: String,
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut s = String::with_capacity(digest.len() * 2);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
 }
 
 /// Explicit list of sensitive data categories omitted from support bundles.

@@ -183,7 +183,7 @@
 
                         <StackPanel Grid.Column="1" VerticalAlignment="Center"
                                     Visibility="{Binding IsSidebarCollapsed, Converter={StaticResource InverseBoolToVisibility}}">
-                            <TextBlock Text="SON" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="SON" FontSize="15" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" ToolTip="SON — Sentient Operating Nexus" />
                             <TextBlock Text="{Binding ActiveAssistantName}" FontSize="11" Foreground="{DynamicResource AccentTextBrush}" TextTrimming="CharacterEllipsis" />
                         </StackPanel>
 
@@ -332,7 +332,7 @@
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Help &amp; About"
                                 Command="{Binding ToggleHelpAboutCommand}"
                                 converters:SonProps.Icon="{StaticResource GeometryHelp}"
-                                ToolTip="Shortcuts &amp; SON Desktop information" AutomationProperties.Name="Help and About" />
+                                ToolTip="Shortcuts &amp; SON — Sentient Operating Nexus information" AutomationProperties.Name="Help and About" />
 
                         <Border Style="{DynamicResource RecessedSurface}" Padding="6,6" Margin="0,6,0,0">
                             <Grid>
@@ -789,8 +789,8 @@
                         <StackPanel Orientation="Horizontal">
                             <controls:AssistantAvatar AssistantName="{Binding ActiveAssistantName}" AvatarId="{Binding ActiveAvatarId}" AvatarSize="42" />
                             <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="SON Desktop V6.0" Style="{DynamicResource SectionTitleTextStyle}" />
-                                <TextBlock Text="Personal AI Workspace · .NET 8 WPF + Local Rust Core" Style="{DynamicResource MetadataTextStyle}" />
+                                <TextBlock Text="SON — Sentient Operating Nexus" Style="{DynamicResource SectionTitleTextStyle}" />
+                                <TextBlock Text="Your Personal AI. Your Digital Intelligence. Your Control." Style="{DynamicResource MetadataTextStyle}" />
                             </StackPanel>
                         </StackPanel>
                         <Button Command="{Binding ToggleHelpAboutCommand}" Style="{StaticResource IconButton}" HorizontalAlignment="Right" VerticalAlignment="Top">

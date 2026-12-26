@@ -84,7 +84,7 @@ namespace SON.Desktop.ViewModels
 
         public string StepHeaderTitle => CurrentStep switch
         {
-            1 => "Step 1 of 8 — Welcome to Your Personal AI Platform",
+            1 => "Step 1 of 8 — Welcome to SON — Sentient Operating Nexus",
             2 => "Step 2 of 8 — Name Your Assistant",
             3 => "Step 3 of 8 — Personality & Style",
             4 => "Step 4 of 8 — Local & Cloud Intelligence Mode",

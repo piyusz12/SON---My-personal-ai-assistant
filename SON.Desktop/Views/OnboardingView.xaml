@@ -17,7 +17,8 @@
             <!-- Step 1: Welcome -->
             <Border Style="{DynamicResource SectionCard}" Padding="24,22" Visibility="{Binding IsStep1, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel>
-                    <TextBlock Text="Welcome to your local-first personal AI platform." FontSize="17" FontWeight="SemiBold" Margin="0,0,0,10" />
+                    <TextBlock Text="SON — Sentient Operating Nexus" FontSize="18" FontWeight="Bold" Margin="0,0,0,4" />
+                    <TextBlock Text="Your Personal AI. Your Digital Intelligence. Your Control." FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" Margin="0,0,0,12" />
                     <TextBlock Text="SON runs independently for you on your Windows PC. You can name your assistant, choose local or cloud AI providers, connect tools safely, and control every permission."
                                Style="{DynamicResource SecondaryTextStyle}" TextWrapping="Wrap" Margin="0,0,0,16" />
                     <TextBlock Text="All credentials are encrypted per profile with Windows DPAPI and never stored in plain JSON or shown to models."

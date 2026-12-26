@@ -18,7 +18,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-fn now_ms() -> u64 {
+/// Current UNIX timestamp in milliseconds.
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -708,16 +709,21 @@ pub fn new_multi_app_task_id() -> String {
     format!("mapptask_{}", Uuid::new_v4().simple())
 }
 
-/// Lowercase hex SHA-256 digest used to bind raw text payloads and parameter sets
-/// inside `ApprovalManager` without storing sensitive plaintext.
-pub fn sha256_hex_str(input: &str) -> String {
+/// Lowercase hex SHA-256 digest of arbitrary bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
+    hasher.update(bytes);
     hasher
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Lowercase hex SHA-256 digest used to bind raw text payloads and parameter sets
+/// inside `ApprovalManager` without storing sensitive plaintext.
+pub fn sha256_hex_str(input: &str) -> String {
+    sha256_hex(input.as_bytes())
 }
 
 /// Immutable target-identity & payload binding for consequential raw computer actions

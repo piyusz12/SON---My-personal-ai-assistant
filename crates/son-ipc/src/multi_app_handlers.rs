@@ -4,14 +4,14 @@
 //! `orch.active_workflow()`, `orch.ollama`, and `orch.live.multi_app_store` (inside
 //! existing `live_sessions.db`) — zero duplicate execution engine or memory database.
 
+use crate::str_opt;
 use chrono::Utc;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use son_core::{
     build_multi_app_plan_steps, check_target_app_alive, detect_supported_app,
-    detect_unexpected_dialog, new_multi_app_task_id, resolve_exact_uia_element, sha256_hex_str,
-    AppTransitionContext, ComputerActionTarget, LiveSafetySupervisor, MultiAppStepStatus,
-    MultiAppTaskRecord, PerceptionSource, SonOrchestrator, SupportedApp,
+    detect_unexpected_dialog, new_multi_app_task_id, now_ms, resolve_exact_uia_element, sha256_hex,
+    sha256_hex_str, AppTransitionContext, ComputerActionTarget, LiveSafetySupervisor,
+    MultiAppStepStatus, MultiAppTaskRecord, PerceptionSource, SonOrchestrator, SupportedApp,
 };
 use son_execution::{ExecutionContext, ExecutionStatus};
 use son_models::{ChatMessage, ChatRequest};
@@ -21,34 +21,10 @@ use son_windows::{SafeFilesystem, WindowManager};
 use son_workflow::WorkflowState;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+use std::time::Instant;
 
 fn strip_ext_prefix(p: String) -> String {
     p.strip_prefix(r"\\?\").unwrap_or(&p).to_string()
-}
-
-fn str_opt<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
-    val.get(key)
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
 }
 
 fn build_sec_ctx(

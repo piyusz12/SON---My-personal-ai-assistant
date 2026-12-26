@@ -62,10 +62,10 @@ pub use live_computer::{
 };
 pub use multi_app_v84::{
     build_multi_app_plan_steps, check_target_app_alive, detect_supported_app,
-    detect_unexpected_dialog, new_multi_app_task_id, resolve_exact_uia_element, sha256_hex_str,
-    should_retry_step, AppTransitionContext, ComputerActionTarget, ComputerUseCapability,
-    DialogAlert, MultiAppCheckpointStore, MultiAppStepRecord, MultiAppStepStatus,
-    MultiAppTaskRecord, PerceptionSource, SupportedApp,
+    detect_unexpected_dialog, new_multi_app_task_id, now_ms, resolve_exact_uia_element, sha256_hex,
+    sha256_hex_str, should_retry_step, AppTransitionContext, ComputerActionTarget,
+    ComputerUseCapability, DialogAlert, MultiAppCheckpointStore, MultiAppStepRecord,
+    MultiAppStepStatus, MultiAppTaskRecord, PerceptionSource, SupportedApp,
 };
 pub use multimodal_v82::{
     build_multimodal_prompt, clamp_skydive_interval_ms, clamp_skydive_max_width,

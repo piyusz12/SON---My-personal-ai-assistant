@@ -4,12 +4,12 @@
 //! Integrates directly inside `LiveSessionManager` (`son-core::live_computer`) — zero competing
 //! orchestration engine, zero unbounded queues, zero silent cloud fallback.
 
+use crate::multi_app_v84::now_ms;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use son_models::model_tag_matches;
 use son_vision::{ChangeKind, DesktopObservation, WindowSnapshotMeta};
 use std::collections::VecDeque;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const MAX_VISUAL_OBSERVATIONS: usize = 8;
 pub const MAX_TRANSCRIPTS: usize = 12;
@@ -20,13 +20,6 @@ pub const DEFAULT_OVERLAP_MS: u64 = 150;
 pub const DEFAULT_MIN_FRAME_INTERVAL_MS: u64 = 500; // 2.0 FPS max
 pub const DEFAULT_MAX_FRAME_INTERVAL_MS: u64 = 2_000; // 0.5 FPS min
 pub const DEFAULT_MAX_MODEL_LONG_EDGE: u32 = 1_280;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 /// Meaningful real-time status displayed in the WPF `Live Session` workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
