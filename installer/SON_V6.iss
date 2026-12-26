@@ -1,6 +1,6 @@
 ; SON V6.0 per-user installer. Compile with Inno Setup 6 (ISCC.exe).
 ; Preserves existing %LOCALAPPDATA%\SON data for non-destructive upgrades and uninstalls cleanly without wiping user profiles, credentials, goals, or memory.
-#define MyAppName "SON AI Coworker Platform"
+#define MyAppName "SON — Sentient Operating Nexus"
 #define MyAppVersion GetEnv("SON_VERSION")
 #if MyAppVersion == ""
   #define MyAppVersion "6.0.0"
@@ -12,7 +12,7 @@ AppId={{B4F9A1C2-8D31-4E5B-A211-60A1F0B60001}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersion}.0
-AppPublisher=SON Local AI Platform
+AppPublisher=SON — Sentient Operating Nexus
 DisableDirPage=no
 DefaultDirName={localappdata}\Programs\SON V6
 DefaultGroupName={#MyAppName}

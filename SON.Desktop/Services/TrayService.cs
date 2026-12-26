@@ -47,7 +47,7 @@ namespace SON.Desktop.Services
                 catch { }
 
                 var menu = new Forms.ContextMenuStrip();
-                menu.Items.Add("Open SON Desktop", null, (_, _) => ShowMainWindowRequested?.Invoke());
+                menu.Items.Add("Open SON — Sentient Operating Nexus", null, (_, _) => ShowMainWindowRequested?.Invoke());
                 menu.Items.Add(new Forms.ToolStripSeparator());
                 menu.Items.Add("Pause All Automation", null, (_, _) => PauseAllRequested?.Invoke());
                 menu.Items.Add("Resume Automation", null, (_, _) => ResumeAllRequested?.Invoke());
@@ -58,7 +58,7 @@ namespace SON.Desktop.Services
                 _notifyIcon = new Forms.NotifyIcon
                 {
                     Icon = icon ?? SystemIcons.Application,
-                    Text = "SON Desktop — AI Workspace",
+                    Text = "SON — Sentient Operating Nexus",
                     ContextMenuStrip = menu,
                     Visible = true
                 };

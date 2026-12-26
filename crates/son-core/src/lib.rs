@@ -22,6 +22,8 @@ pub mod coworker_v8;
 pub mod host_agent;
 pub mod intent_router;
 pub mod live_computer;
+pub mod multi_app_v84;
+pub mod multimodal_v82;
 pub mod orchestrator;
 pub mod planner;
 pub mod repair_v81;
@@ -58,7 +60,25 @@ pub use live_computer::{
     LiveRiskTier, LiveSafetySupervisor, LiveSessionEvent, LiveSessionManager,
     LiveSessionSnapshot, LiveSessionState, LiveSessionSummary, OverlayHint, PartialPreparation,
 };
-pub use orchestrator::SonOrchestrator;
+pub use multi_app_v84::{
+    build_multi_app_plan_steps, check_target_app_alive, detect_supported_app,
+    detect_unexpected_dialog, new_multi_app_task_id, now_ms, resolve_exact_uia_element, sha256_hex,
+    sha256_hex_str, should_retry_step, AppTransitionContext, ComputerActionTarget,
+    ComputerUseCapability, DialogAlert, MultiAppCheckpointStore, MultiAppStepRecord,
+    MultiAppStepStatus, MultiAppTaskRecord, PerceptionSource, SupportedApp,
+};
+pub use multimodal_v82::{
+    build_multimodal_prompt, clamp_skydive_interval_ms, clamp_skydive_max_width,
+    should_trigger_vision_analysis, should_trigger_vision_analysis_with_sources,
+    summarize_visual_change, AssistantResponseEntry, BoundedAudioChunkBuffer, InferenceScheduler,
+    InferenceWorkload, MultimodalActivityState, MultimodalCoordinator, MultimodalStatusPayload,
+    PendingWorkflowPlan, ScheduledInferenceDecision, SchedulerSnapshot, SharedMultimodalState,
+    TranscriptEntry, VerifiedArtifact, VisualObservationNote, WorkflowStepSummary,
+    DEFAULT_CHUNK_MS, DEFAULT_MAX_FRAME_INTERVAL_MS, DEFAULT_MAX_MODEL_LONG_EDGE,
+    DEFAULT_MIN_FRAME_INTERVAL_MS, DEFAULT_OVERLAP_MS, MAX_AUDIO_CHUNKS, MAX_RESPONSES,
+    MAX_TRANSCRIPTS, MAX_VISUAL_OBSERVATIONS,
+};
+pub use orchestrator::{compose_user_prompt_with_observations, SonOrchestrator};
 pub use planner::{ExecutionPlan, ThinkingStep, ThinkingTracker};
 pub use repair_v81::{
     can_attempt_single_repair, compute_idempotency_key, is_non_repairable_tool, is_path_grounded,

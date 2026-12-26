@@ -3589,7 +3589,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "sha2",
  "son-automation",
  "son-browser",
  "son-config",

@@ -2133,6 +2133,187 @@ namespace SON.Desktop.Services
             return DeserializePayload<LiveTaskResultDto>(resp);
         }
 
+        // SON V8.2 Project Skydive Multimodal Session IPC Operations
+        public async Task<MultimodalStatusDto?> GetMultimodalStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.multimodal_status", new { }, cancellationToken);
+            return DeserializeNested<MultimodalStatusDto>(resp, "multimodal");
+        }
+
+        public async Task<MultimodalStatusDto?> SetLiveMicMutedAsync(bool muted, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.set_mic_muted", new { muted }, cancellationToken);
+            return DeserializeNested<MultimodalStatusDto>(resp, "multimodal");
+        }
+
+        public async Task<MultimodalStatusDto?> StopLiveGenerationAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.stop_generation", new { }, cancellationToken);
+            return DeserializeNested<MultimodalStatusDto>(resp, "multimodal");
+        }
+
+        public async Task<MultimodalAskResultDto?> AskMultimodalAsync(
+            string question,
+            bool speak = false,
+            bool forceVision = false,
+            string source = "text",
+            string mode = "auto",
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "live.multimodal_ask",
+                new { question, speak, force_vision = forceVision, source, mode, refresh_observation = true },
+                cancellationToken);
+            return DeserializePayload<MultimodalAskResultDto>(resp);
+        }
+
+        // SON V8.3 Live Workflow Plan, Approval & Verified Artifact IPC Operations
+        public async Task<LivePlanWorkflowResultDto?> PlanLiveWorkflowAsync(
+            string goal,
+            string workflowKind,
+            string? outputFolder,
+            string? filename = null,
+            string? documentPath = null,
+            bool forceVision = false,
+            string source = "text",
+            bool useLlm = true,
+            string? browserSessionId = null,
+            bool requireBrowserCdp = false,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "live.plan_workflow",
+                new
+                {
+                    goal,
+                    workflow_kind = workflowKind,
+                    output_folder = outputFolder,
+                    filename,
+                    document_path = documentPath,
+                    force_vision = forceVision,
+                    source,
+                    use_llm = useLlm,
+                    browser_session_id = browserSessionId,
+                    require_browser_cdp = requireBrowserCdp
+                },
+                cancellationToken);
+            return DeserializePayload<LivePlanWorkflowResultDto>(resp);
+        }
+
+        // SON V8.3.1 Policy-Gated Browser Navigation IPC Operations
+        public async Task<BrowserSessionInfoDto?> CreateBrowserSessionWithPolicyAsync(
+            bool headless = true,
+            List<string>? allowedLocalOrigins = null,
+            List<string>? allowedDomains = null,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "browser.create_session",
+                new
+                {
+                    headless,
+                    allowed_local_origins = allowedLocalOrigins ?? new List<string>(),
+                    allowed_domains = allowedDomains ?? new List<string>()
+                },
+                cancellationToken);
+            return DeserializeNested<BrowserSessionInfoDto>(resp, "session");
+        }
+
+        public async Task<BrowserNavigateResultDto?> NavigateBrowserAsync(
+            string sessionId,
+            string url,
+            string? tabId = null,
+            double timeoutSecs = 15.0,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "browser.navigate",
+                new
+                {
+                    session_id = sessionId,
+                    url,
+                    tab_id = tabId,
+                    timeout_secs = timeoutSecs
+                },
+                cancellationToken);
+            return DeserializePayload<BrowserNavigateResultDto>(resp);
+        }
+
+        // SON V8.4 Multi-Application Computer Use IPC Operations
+        public async Task<MultiAppStatusDto?> GetMultiAppStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("computer.multi_app_status", new { }, cancellationToken);
+            return DeserializePayload<MultiAppStatusDto>(resp);
+        }
+
+        public async Task<MultiAppActionResultDto?> PlanMultiAppAsync(
+            string goal,
+            string workflowKind,
+            string? outputFolder,
+            string? filename = null,
+            string? documentPath = null,
+            string? browserSessionId = null,
+            bool useLlm = true,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "computer.plan_multi_app",
+                new
+                {
+                    goal,
+                    workflow_kind = workflowKind,
+                    output_folder = outputFolder,
+                    filename,
+                    document_path = documentPath,
+                    browser_session_id = browserSessionId,
+                    use_llm = useLlm
+                },
+                cancellationToken);
+            return DeserializePayload<MultiAppActionResultDto>(resp);
+        }
+
+        public async Task<MultiAppActionResultDto?> ResolveMultiAppApprovalAsync(
+            bool approved,
+            bool openNotepad = false,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "computer.resolve_multi_app_approval",
+                new { approved, open_notepad = openNotepad },
+                cancellationToken);
+            return DeserializePayload<MultiAppActionResultDto>(resp);
+        }
+
+        public async Task<MultiAppActionResultDto?> CancelMultiAppAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("computer.cancel_multi_app", new { }, cancellationToken);
+            return DeserializePayload<MultiAppActionResultDto>(resp);
+        }
+
+        public async Task<MultiAppActionResultDto?> RecoverMultiAppAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("computer.recover_multi_app", new { }, cancellationToken);
+            return DeserializePayload<MultiAppActionResultDto>(resp);
+        }
+
+        public async Task<LiveResolveApprovalResultDto?> ResolveLiveWorkflowApprovalAsync(
+            string? planId,
+            string? approvalId,
+            bool approved,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync(
+                "live.resolve_workflow_approval",
+                new
+                {
+                    plan_id = planId,
+                    approval_id = approvalId,
+                    approved
+                },
+                cancellationToken);
+            return DeserializePayload<LiveResolveApprovalResultDto>(resp);
+        }
+
         private static T? DeserializePayload<T>(IpcResponseEnvelope? resp)
         {
             if (resp?.Payload.ValueKind == JsonValueKind.Object)

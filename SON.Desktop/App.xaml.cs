@@ -173,7 +173,19 @@ namespace SON.Desktop
                 ?.Split('=', 2)[1];
             string? overlayVerifyDir = Array.Find(e.Args, a => a.StartsWith("--verify-overlay-dir=", StringComparison.OrdinalIgnoreCase))
                 ?.Split('=', 2)[1];
-            if (!string.IsNullOrWhiteSpace(overlayVerifyDir))
+            string? v831VerifyDir = Array.Find(e.Args, a => a.StartsWith("--verify-v831-dir=", StringComparison.OrdinalIgnoreCase))
+                ?.Split('=', 2)[1];
+            if (!string.IsNullOrWhiteSpace(v831VerifyDir))
+            {
+                _ = RunV831InteractiveVerifyAsync(
+                    mainWindow,
+                    mainVm,
+                    _serviceProvider.GetRequiredService<LiveComputerViewModel>(),
+                    _serviceProvider.GetRequiredService<IThemeService>(),
+                    ipc,
+                    v831VerifyDir);
+            }
+            else if (!string.IsNullOrWhiteSpace(overlayVerifyDir))
             {
                 _ = RunOverlayVerificationAsync(mainWindow, mainVm, overlayVerifyDir);
             }
@@ -203,6 +215,109 @@ namespace SON.Desktop
         private static IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex) => SON.Desktop.Services.NativeWindowMethods.GetWindowLongPtr64(hWnd, nIndex);
         private static bool GetWindowRect(IntPtr hWnd, out SON.Desktop.Services.NativeWindowMethods.NativeRect rect) => SON.Desktop.Services.NativeWindowMethods.GetWindowRect(hWnd, out rect);
         private static uint GetDpiForWindow(IntPtr hWnd) => SON.Desktop.Services.NativeWindowMethods.GetDpiForWindow(hWnd);
+
+        private async System.Threading.Tasks.Task RunV831InteractiveVerifyAsync(
+            MainWindow mainWindow,
+            MainWindowViewModel mainVm,
+            LiveComputerViewModel liveVm,
+            IThemeService themeSvc,
+            IIpcClient ipc,
+            string outDir)
+        {
+            var results = new System.Collections.Generic.Dictionary<string, object?>();
+            try
+            {
+                Directory.CreateDirectory(outDir);
+                string url = Environment.GetEnvironmentVariable("SON_V831_URL") ?? string.Empty;
+                string destFolder = Environment.GetEnvironmentVariable("SON_V831_OUT_FOLDER") ?? Path.Combine(outDir, "artifact_out");
+                Directory.CreateDirectory(destFolder);
+
+                mainWindow.Width = 1366;
+                mainWindow.Height = 900;
+                themeSvc.SetTheme("Obsidian Dark");
+                await mainVm.InitializeAsync();
+                mainVm.Navigate(NavigationPage.LiveComputer);
+                await liveVm.LoadAsync();
+                await System.Threading.Tasks.Task.Delay(400);
+                results["ipc_connected"] = ipc.IsConnected;
+
+                // 1. Start Live Session
+                await liveVm.StartSessionCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(400);
+                results["session_started"] = !string.IsNullOrWhiteSpace(liveVm.SessionId) && liveVm.SessionId != "None";
+                await CaptureSingleWindowPngAsync(mainWindow, Path.Combine(outDir, "wpf_01_live_session_dark.png"));
+
+                // 2. Create CDP browser session & navigate via real `browser.navigate` IPC
+                liveVm.BrowserUrl = url;
+                await liveVm.NavigateBrowserCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(400);
+                results["browser_session_id"] = liveVm.ActiveBrowserSessionId;
+                results["browser_final_url"] = liveVm.ActiveBrowserUrl;
+                results["browser_status"] = liveVm.BrowserStatusText;
+                await CaptureSingleWindowPngAsync(mainWindow, Path.Combine(outDir, "wpf_02_browser_navigated_dark.png"));
+
+                // 3. Plan Workflow A (RequireBrowserCdp = true!) -> Reject test first
+                liveVm.SelectedWorkflowKind = "browser_markdown";
+                liveVm.OutputFolder = destFolder;
+                liveVm.OutputFilename = "wpf_rejected.md";
+                liveVm.WorkflowGoalText = "Extract the important facts, table, and links from the open browser page into a clean Markdown summary.";
+                await liveVm.PlanWorkflowCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(350);
+                results["reject_plan_pending"] = liveVm.HasPendingApproval;
+                results["reject_plan_source"] = liveVm.PendingPlanSource;
+                await liveVm.RejectWorkflowCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(250);
+                results["reject_file_exists"] = File.Exists(Path.Combine(destFolder, "wpf_rejected.md"));
+
+                // 4. Plan Workflow A -> Approval Gate screenshot -> Approve & Save -> Verified Artifact
+                liveVm.OutputFilename = "wpf_browser_summary.md";
+                await liveVm.PlanWorkflowCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(400);
+                bool fileBeforeApprove = File.Exists(Path.Combine(destFolder, "wpf_browser_summary.md"));
+                results["plan_pending_approval"] = liveVm.HasPendingApproval;
+                results["file_existed_before_approve"] = fileBeforeApprove;
+                results["proposed_path"] = liveVm.PendingProposedPath;
+                results["plan_source"] = liveVm.PendingPlanSource;
+                await CaptureSingleWindowPngAsync(mainWindow, Path.Combine(outDir, "wpf_03_plan_approval_dark.png"));
+
+                await liveVm.ApproveWorkflowCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(400);
+                string artPath = liveVm.VerifiedArtifactPath;
+                results["has_verified_artifact"] = liveVm.HasVerifiedArtifact;
+                results["artifact_path"] = artPath;
+                results["artifact_exists"] = !string.IsNullOrWhiteSpace(artPath) && File.Exists(artPath);
+                results["artifact_detail"] = liveVm.VerifiedArtifactDetail;
+                results["open_file_dir_exists"] = !string.IsNullOrWhiteSpace(artPath) && Directory.Exists(Path.GetDirectoryName(artPath));
+                await CaptureSingleWindowPngAsync(mainWindow, Path.Combine(outDir, "wpf_04_verified_artifact_dark.png"));
+
+                // 5. Switch to Porcelain Light theme
+                themeSvc.SetTheme("Porcelain Light");
+                await System.Threading.Tasks.Task.Delay(400);
+                await CaptureSingleWindowPngAsync(mainWindow, Path.Combine(outDir, "wpf_05_verified_artifact_light.png"));
+
+                // 6. Trigger Kill Switch and verify browser/session stopped
+                await liveVm.KillSwitchCommand.ExecuteAsync(null);
+                await System.Threading.Tasks.Task.Delay(350);
+                results["kill_switch_engaged"] = liveVm.IsKillSwitchEngaged;
+                results["browser_cleared_after_kill"] = string.IsNullOrWhiteSpace(liveVm.ActiveBrowserSessionId);
+                await CaptureSingleWindowPngAsync(mainWindow, Path.Combine(outDir, "wpf_06_kill_switch_light.png"));
+
+                results["honest_method"] = "real_connected_wpf_window_invoking_bound_commands_on_isolated_debug_pipe";
+                results["completed_ok"] = true;
+            }
+            catch (Exception ex)
+            {
+                results["completed_ok"] = false;
+                results["error"] = ex.ToString();
+            }
+            finally
+            {
+                File.WriteAllText(
+                    Path.Combine(outDir, "v831_wpf_interactive_report.json"),
+                    System.Text.Json.JsonSerializer.Serialize(results, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                Shutdown(0);
+            }
+        }
 
         private async System.Threading.Tasks.Task RunOverlayVerificationAsync(
             MainWindow mainWindow,
@@ -341,6 +456,7 @@ namespace SON.Desktop
                     NavigationPage.MyWork,
                     NavigationPage.GoalsProjects,
                     NavigationPage.Chat,
+                    NavigationPage.LiveComputer,
                     NavigationPage.Voice,
                     NavigationPage.Memory,
                     NavigationPage.Workflows,
@@ -462,7 +578,18 @@ namespace SON.Desktop
         private static void ConfigureServices(IServiceCollection services)
         {
             // Core IPC, Theme, Notifications & Process Services
-            services.AddSingleton<IIpcClient, NamedPipeIpcClient>();
+            services.AddSingleton<IIpcClient>(_ =>
+            {
+                var pipeOverride = Environment.GetEnvironmentVariable("SON_IPC_PIPE");
+                var pipeName = string.IsNullOrWhiteSpace(pipeOverride) ? "son_desktop_ipc" : pipeOverride.Trim();
+                var client = new NamedPipeIpcClient(pipeName);
+                var tokOverride = Environment.GetEnvironmentVariable("SON_IPC_TOKEN");
+                if (!string.IsNullOrWhiteSpace(tokOverride))
+                {
+                    client.AuthToken = tokOverride.Trim();
+                }
+                return client;
+            });
             services.AddSingleton<IBackendProcessManager, BackendProcessManager>();
             services.AddSingleton<IScreenCaptureService, ScreenCaptureService>();
             services.AddSingleton<IThemeService, ThemeService>();

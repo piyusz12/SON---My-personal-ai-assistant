@@ -1,4 +1,6 @@
-# SON — Personal, Provider-Agnostic Autonomous AI Platform
+# SON — Sentient Operating Nexus
+
+> **Your Personal AI. Your Digital Intelligence. Your Control.**
 
 SON is a local-first Windows 11 AI coworker and desktop automation platform engineered as a **polyglot system** across **Rust**, **C# / .NET 8 (WPF)**, and isolated **Python** AI/document workers:
 

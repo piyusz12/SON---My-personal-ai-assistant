@@ -412,12 +412,17 @@ impl WindowsComputerUse {
             .read_element_text(window_query, automation_id, name)
             .unwrap_or_default();
 
-        let sample_needle: String = text.chars().take(24).collect();
-        let verified = if observed.is_empty() {
+        // Normalize whitespace/newlines during comparison because Windows 11 Notepad's
+        // UIA ValuePattern strips `\r`/`\n` line breaks on readback.
+        let compact = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+        let observed_compact = compact(&observed);
+        let expected_compact = compact(text);
+        let sample_needle: String = expected_compact.chars().take(32).collect();
+        let verified = if observed_compact.is_empty() || expected_compact.is_empty() {
             false
         } else {
-            observed.contains(text.trim())
-                || (!sample_needle.is_empty() && observed.contains(&sample_needle))
+            observed_compact.contains(&expected_compact)
+                || (!sample_needle.is_empty() && observed_compact.contains(&sample_needle))
         };
 
         if !verified {
@@ -435,6 +440,153 @@ impl WindowsComputerUse {
             detail: format!("Verified text entry ({} chars)", text.len()),
             observed_text: Some(observed),
         })
+    }
+
+    /// Execute a click ONLY against the exact pinned HWND, owning PID, process name, and UIA
+    /// control identity verified during approval. Never falls back to another window or a
+    /// similarly named control.
+    #[allow(clippy::too_many_arguments)]
+    pub fn click_element_pinned(
+        &self,
+        expected_hwnd: isize,
+        expected_pid: u32,
+        expected_process: &str,
+        expected_automation_id: &str,
+        expected_name: &str,
+        expected_control_type_id: i32,
+        expected_class_name: &str,
+    ) -> Result<WindowsActionOutcome, ComputerUseError> {
+        let win = WindowManager::list_open_windows("")
+            .into_iter()
+            .find(|w| w.hwnd == expected_hwnd)
+            .ok_or_else(|| {
+                ComputerUseError::Unavailable(format!(
+                    "Pinned target HWND {expected_hwnd} closed or disappeared before click."
+                ))
+            })?;
+        if win.resolved_pid != expected_pid
+            || !win.process_name.eq_ignore_ascii_case(expected_process)
+        {
+            return Err(ComputerUseError::VerificationFailed(format!(
+                "Pinned window owner changed (expected PID {expected_pid} '{expected_process}', live PID {} '{}'). Failing closed.",
+                win.resolved_pid, win.process_name
+            )));
+        }
+
+        let elements = self
+            .uia
+            .inspect_window(&win.title, 120)
+            .map_err(|e| ComputerUseError::ElementNotFound(e.to_string()))?;
+        let target = elements
+            .into_iter()
+            .find(|el| {
+                el.is_enabled
+                    && el.automation_id.eq_ignore_ascii_case(expected_automation_id)
+                    && el.name.eq_ignore_ascii_case(expected_name)
+                    && el.control_type_id == expected_control_type_id
+                    && el.class_name.eq_ignore_ascii_case(expected_class_name)
+            })
+            .ok_or_else(|| {
+                ComputerUseError::ElementNotFound(format!(
+                    "Pinned UIA control (aid='{expected_automation_id}', name='{expected_name}', type={expected_control_type_id}) disappeared or changed. Failing closed."
+                ))
+            })?;
+
+        let aid_opt = (!expected_automation_id.is_empty()).then_some(expected_automation_id);
+        let name_opt = (!expected_name.is_empty()).then_some(expected_name);
+        if self
+            .uia
+            .invoke_element(&win.title, aid_opt, name_opt)
+            .is_ok()
+        {
+            return Ok(WindowsActionOutcome {
+                verified: true,
+                adapter_used: AdapterTier::WindowsUia,
+                window_title: win.title,
+                detail: format!(
+                    "Invoked pinned UIA control '{expected_name}' on HWND {expected_hwnd}"
+                ),
+                observed_text: None,
+            });
+        }
+        if self
+            .uia
+            .toggle_element(&win.title, aid_opt, name_opt)
+            .is_ok()
+        {
+            return Ok(WindowsActionOutcome {
+                verified: true,
+                adapter_used: AdapterTier::WindowsUia,
+                window_title: win.title,
+                detail: format!(
+                    "Toggled pinned UIA control '{expected_name}' on HWND {expected_hwnd}"
+                ),
+                observed_text: None,
+            });
+        }
+        if self
+            .uia
+            .select_element(&win.title, aid_opt, name_opt)
+            .is_ok()
+        {
+            return Ok(WindowsActionOutcome {
+                verified: true,
+                adapter_used: AdapterTier::WindowsUia,
+                window_title: win.title,
+                detail: format!(
+                    "Selected pinned UIA control '{expected_name}' on HWND {expected_hwnd}"
+                ),
+                observed_text: None,
+            });
+        }
+
+        let cx = (target.bounds.left + target.bounds.right) / 2;
+        let cy = (target.bounds.top + target.bounds.bottom) / 2;
+        if cx == 0 && cy == 0 {
+            return Err(ComputerUseError::ElementNotFound(
+                "Pinned UI element has empty bounds and supports no UIA action pattern.".into(),
+            ));
+        }
+        let _ = WindowManager::activate_window(&win.title);
+        ScreenInputController::click_validated(cx, cy, false, Some(&win.bounds))
+            .map_err(|e| ComputerUseError::VerificationFailed(e.to_string()))?;
+        Ok(WindowsActionOutcome {
+            verified: true,
+            adapter_used: AdapterTier::VisualFallback,
+            window_title: win.title,
+            detail: format!("Clicked pinned UIA control center ({cx}, {cy}) on HWND {expected_hwnd}"),
+            observed_text: None,
+        })
+    }
+
+    /// Enter text ONLY into the exact pinned HWND, owning PID, and process name verified during
+    /// approval, then confirm via whitespace-normalized UIA readback.
+    pub fn enter_text_pinned(
+        &self,
+        expected_hwnd: isize,
+        expected_pid: u32,
+        expected_process: &str,
+        automation_id: Option<&str>,
+        name: Option<&str>,
+        text: &str,
+    ) -> Result<WindowsActionOutcome, ComputerUseError> {
+        let win = WindowManager::list_open_windows("")
+            .into_iter()
+            .find(|w| w.hwnd == expected_hwnd)
+            .ok_or_else(|| {
+                ComputerUseError::Unavailable(format!(
+                    "Pinned target HWND {expected_hwnd} closed or disappeared before text entry."
+                ))
+            })?;
+        if win.resolved_pid != expected_pid
+            || !win.process_name.eq_ignore_ascii_case(expected_process)
+        {
+            return Err(ComputerUseError::VerificationFailed(format!(
+                "Pinned window owner changed (expected PID {expected_pid} '{expected_process}', live PID {} '{}'). Failing closed.",
+                win.resolved_pid, win.process_name
+            )));
+        }
+        self.enter_text(&win.title, automation_id, name, text)
     }
 
     /// Read visible text from a control via UIA first, falling back to GDI capture + WinRT OCR.

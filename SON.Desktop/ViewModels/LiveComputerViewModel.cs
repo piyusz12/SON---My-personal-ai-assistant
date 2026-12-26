@@ -80,6 +80,87 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string voiceTranscriptInput = string.Empty;
         [ObservableProperty] private string lastPartialSummary = string.Empty;
 
+        // SON V8.2 Project Skydive Multimodal Session State
+        [ObservableProperty] private string activityState = "idle";
+        [ObservableProperty] private string activityLabel = "Idle";
+        [ObservableProperty] private bool micMuted;
+        [ObservableProperty] private bool speakReplies;
+        [ObservableProperty] private bool forceVisionOnAsk;
+        [ObservableProperty] private string multimodalQuestion = string.Empty;
+        [ObservableProperty] private string activeModelDisplay = "None";
+        [ObservableProperty] private string inferenceStatus = "idle";
+        [ObservableProperty] private ulong swapCount;
+        [ObservableProperty] private int queueDepth;
+        [ObservableProperty] private ulong droppedAudioChunks;
+        [ObservableProperty] private ulong droppedVisualFrames;
+        [ObservableProperty] private ulong visionSkippedCount;
+        [ObservableProperty] private string vramDisplay = "N/A";
+        [ObservableProperty] private string gpuUtilDisplay = "N/A";
+        [ObservableProperty] private string ramDisplay = "N/A";
+        [ObservableProperty] private string gpuTempDisplay = "N/A";
+        [ObservableProperty] private string lastChangeSummary = string.Empty;
+        [ObservableProperty] private string lastModelUsed = string.Empty;
+        [ObservableProperty] private string screenStatusLabel = "Screen OFF";
+        [ObservableProperty] private string micStatusLabel = "Mic Ready";
+
+        // SON V8.3 Demonstrable Multimodal Workflow State
+        [ObservableProperty] private string selectedWorkflowKind = "browser_markdown";
+        [ObservableProperty] private string workflowGoalText = "Look at the browser page I currently have open. Extract its important information, create a well-structured Markdown summary, save it in my selected folder, and show me the saved file.";
+        [ObservableProperty] private string outputFolder = string.Empty;
+        [ObservableProperty] private string outputFilename = "browser_summary.md";
+        [ObservableProperty] private string documentPath = string.Empty;
+        [ObservableProperty] private bool hasPendingPlan;
+        [ObservableProperty] private bool hasPendingApproval;
+        [ObservableProperty] private string pendingPlanId = string.Empty;
+        [ObservableProperty] private string pendingApprovalId = string.Empty;
+        [ObservableProperty] private string pendingPlanSource = string.Empty;
+        [ObservableProperty] private string pendingProposedPath = string.Empty;
+        [ObservableProperty] private string pendingContentPreview = string.Empty;
+        [ObservableProperty] private string pendingPlanStatus = string.Empty;
+        [ObservableProperty] private bool hasVerifiedArtifact;
+        [ObservableProperty] private string verifiedArtifactPath = string.Empty;
+        [ObservableProperty] private string verifiedArtifactDetail = string.Empty;
+        [ObservableProperty] private string verifiedArtifactPreview = string.Empty;
+        [ObservableProperty] private string workflowStageText = "Idle";
+
+        // SON V8.3.1 Policy-Gated Browser Session & Navigation State
+        [ObservableProperty] private string browserUrl = string.Empty;
+        [ObservableProperty] private string activeBrowserSessionId = string.Empty;
+        [ObservableProperty] private string activeBrowserUrl = string.Empty;
+        [ObservableProperty] private string browserStatusText = "No active CDP browser session.";
+        [ObservableProperty] private bool requireBrowserCdp;
+
+        // SON V8.4 Autonomous Multi-Application Computer Use State
+        [ObservableProperty] private string selectedMultiAppKind = "browser_explorer_notepad";
+        [ObservableProperty] private string multiAppActiveApp = "—";
+        [ObservableProperty] private string multiAppForegroundWindow = "—";
+        [ObservableProperty] private string multiAppPerceptionSource = "—";
+        [ObservableProperty] private string multiAppTaskStatus = "idle";
+        [ObservableProperty] private string multiAppDialogAlertText = string.Empty;
+        [ObservableProperty] private bool hasMultiAppDialogAlert;
+        [ObservableProperty] private string multiAppRecoveryNote = string.Empty;
+        [ObservableProperty] private bool hasMultiAppRecovery;
+        [ObservableProperty] private bool hasMultiAppTask;
+        [ObservableProperty] private bool hasMultiAppApproval;
+        [ObservableProperty] private string multiAppApprovalPreview = string.Empty;
+        [ObservableProperty] private string multiAppApprovalDigest = string.Empty;
+
+        public ObservableCollection<string> MultiAppKinds { get; } = new()
+        {
+            "browser_explorer_notepad",
+            "explorer_document_summary",
+            "cross_app_transfer"
+        };
+        public ObservableCollection<MultiAppStepDto> MultiAppSteps { get; } = new();
+
+        public ObservableCollection<string> WorkflowKinds { get; } = new()
+        {
+            "browser_markdown",
+            "visual_assist",
+            "document_summary"
+        };
+        public ObservableCollection<WorkflowStepSummaryDto> PlanSteps { get; } = new();
+
         // Real Measured Latency Diagnostics
         [ObservableProperty] private double captureMs;
         [ObservableProperty] private double uiaMs;
@@ -107,6 +188,9 @@ namespace SON.Desktop.ViewModels
         public ObservableCollection<string> InjectionWarnings { get; } = new();
         public ObservableCollection<string> PendingApprovals { get; } = new();
         public ObservableCollection<LiveSessionSummaryDto> PersistedSessions { get; } = new();
+        public ObservableCollection<TranscriptEntryDto> TranscriptFeed { get; } = new();
+        public ObservableCollection<VisualObservationNoteDto> VisualObservationFeed { get; } = new();
+        public ObservableCollection<AssistantResponseEntryDto> AssistantResponseFeed { get; } = new();
 
         public async Task LoadAsync(CancellationToken cancellationToken = default)
         {
@@ -124,6 +208,12 @@ namespace SON.Desktop.ViewModels
 
                 var snap = await _ipc.GetLiveStatusAsync(cancellationToken);
                 if (snap != null) ApplySnapshot(snap);
+
+                var mm = await _ipc.GetMultimodalStatusAsync(cancellationToken);
+                if (mm != null) ApplyMultimodalStatus(mm);
+
+                var mapp = await _ipc.GetMultiAppStatusAsync(cancellationToken);
+                if (mapp != null) ApplyMultiAppStatus(mapp);
 
                 var hist = await _ipc.ListLiveSessionsAsync(15, cancellationToken);
                 PersistedSessions.Clear();
@@ -220,6 +310,19 @@ namespace SON.Desktop.ViewModels
             PreviewImage = null;
             HideOverlay();
             var res = await _ipc.TriggerLiveKillSwitchAsync("User clicked emergency STOP button");
+            ActiveBrowserSessionId = string.Empty;
+            ActiveBrowserUrl = string.Empty;
+            RequireBrowserCdp = false;
+            ActivityState = "interrupted";
+            ActivityLabel = "Interrupted";
+            WorkflowStageText = "Interrupted";
+            BrowserStatusText = "CDP browser closed by Kill Switch.";
+            MultiAppTaskStatus = "cancelled";
+            HasMultiAppApproval = false;
+            MultiAppApprovalPreview = string.Empty;
+            MultiAppApprovalDigest = string.Empty;
+            HasMultiAppDialogAlert = false;
+            MultiAppDialogAlertText = string.Empty;
             if (res?.Snapshot != null) ApplySnapshot(res.Snapshot);
             StatusBanner = res?.Killed == true
                 ? $"EMERGENCY STOP complete in {res.TotalKillMs:0.0}ms (turns={res.CancelledTurns}, workflows={res.CancelledWorkflows}, browsers={res.BrowserSessionsClosed})."
@@ -364,6 +467,410 @@ namespace SON.Desktop.ViewModels
             _overlayWindow?.Hide();
         }
 
+        [RelayCommand]
+        public async Task ToggleMicMuteAsync()
+        {
+            var next = !MicMuted;
+            MicMuted = next;
+            MicStatusLabel = next ? "Mic Muted" : "Mic Ready";
+            var mm = await _ipc.SetLiveMicMutedAsync(next);
+            if (mm != null) ApplyMultimodalStatus(mm);
+            StatusBanner = next ? "Microphone muted — audio chunks cleared." : "Microphone unmuted.";
+        }
+
+        [RelayCommand]
+        public async Task StopGenerationAsync()
+        {
+            var mm = await _ipc.StopLiveGenerationAsync();
+            if (mm != null) ApplyMultimodalStatus(mm);
+            StatusBanner = "Stopped active generation while keeping Live Session available.";
+        }
+
+        [RelayCommand]
+        public async Task AskMultimodalAsync()
+        {
+            var q = MultimodalQuestion?.Trim();
+            if (string.IsNullOrWhiteSpace(q)) return;
+            IsBusy = true;
+            try
+            {
+                ActivityLabel = ForceVisionOnAsk ? "Understanding" : "Planning";
+                var res = await _ipc.AskMultimodalAsync(q, speak: SpeakReplies, forceVision: ForceVisionOnAsk, source: "text", mode: "auto");
+                if (res != null)
+                {
+                    LastResponse = res.Response;
+                    LastModelUsed = res.ModelUsed ?? string.Empty;
+                    if (res.Snapshot != null) ApplySnapshot(res.Snapshot);
+                    if (res.Multimodal != null) ApplyMultimodalStatus(res.Multimodal);
+                    var vTag = res.VisionTriggered ? "vision=ON" : $"vision=skip({res.VisionReason ?? "cached"})";
+                    var swapTag = res.SwappedModel ? ", swapped" : string.Empty;
+                    StatusBanner = $"Answered via {res.ModelUsed ?? "local model"} in {res.LatencyMs:0} ms ({vTag}{swapTag})."
+                        + (string.IsNullOrWhiteSpace(res.TtsWarning) ? string.Empty : $" [{res.TtsWarning}]");
+                    MultimodalQuestion = string.Empty;
+                    if (CaptureEnabled) await RefreshPreviewAsync();
+                }
+                else
+                {
+                    StatusBanner = "Multimodal ask failed or local Ollama is unavailable.";
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public void BrowseOutputFolder()
+        {
+            var dlg = new Microsoft.Win32.OpenFolderDialog
+            {
+                Title = "Select destination folder for SON Markdown summary"
+            };
+            if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.FolderName))
+            {
+                OutputFolder = dlg.FolderName;
+            }
+        }
+
+        [RelayCommand]
+        public void BrowseDocumentFile()
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Title = "Select document to summarize",
+                Filter = "Text & Markdown (*.txt;*.md;*.rs;*.cs;*.py;*.log;*.json)|*.txt;*.md;*.rs;*.cs;*.py;*.log;*.json|All files (*.*)|*.*"
+            };
+            if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.FileName))
+            {
+                DocumentPath = dlg.FileName;
+                SelectedWorkflowKind = "document_summary";
+            }
+        }
+
+        [RelayCommand]
+        public async Task PlanWorkflowAsync()
+        {
+            if (string.IsNullOrWhiteSpace(WorkflowGoalText))
+            {
+                StatusBanner = "Enter a workflow goal first.";
+                return;
+            }
+            if ((SelectedWorkflowKind == "browser_markdown" || SelectedWorkflowKind == "document_summary")
+                && string.IsNullOrWhiteSpace(OutputFolder))
+            {
+                StatusBanner = "Choose an explicit destination folder before creating a summary file.";
+                return;
+            }
+            IsBusy = true;
+            try
+            {
+                WorkflowStageText = "Planning";
+                ActivityLabel = "Planning";
+                StatusBanner = $"Observing & planning {SelectedWorkflowKind} via local Ollama...";
+                var res = await _ipc.PlanLiveWorkflowAsync(
+                    goal: WorkflowGoalText.Trim(),
+                    workflowKind: SelectedWorkflowKind,
+                    outputFolder: string.IsNullOrWhiteSpace(OutputFolder) ? null : OutputFolder.Trim(),
+                    filename: string.IsNullOrWhiteSpace(OutputFilename) ? null : OutputFilename.Trim(),
+                    documentPath: string.IsNullOrWhiteSpace(DocumentPath) ? null : DocumentPath.Trim(),
+                    forceVision: ForceVisionOnAsk,
+                    source: "text",
+                    useLlm: true,
+                    browserSessionId: string.IsNullOrWhiteSpace(ActiveBrowserSessionId) ? null : ActiveBrowserSessionId,
+                    requireBrowserCdp: RequireBrowserCdp && SelectedWorkflowKind == "browser_markdown");
+                if (res != null)
+                {
+                    if (res.Snapshot != null) ApplySnapshot(res.Snapshot);
+                    if (res.Multimodal != null) ApplyMultimodalStatus(res.Multimodal);
+                    var injNote = res.PromptInjectionDetected ? " [Untrusted prompt-injection indicator fenced]" : string.Empty;
+                    StatusBanner = $"Plan ready ({res.ModelUsed ?? "local"}) in {res.PlanningMs:0} ms — review destination and approve before writing.{injNote}";
+                }
+                else
+                {
+                    WorkflowStageText = "Error";
+                    StatusBanner = "Workflow planning failed (check backend IPC, local Ollama, and selected folder).";
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public async Task ApproveWorkflowAsync()
+        {
+            if (!HasPendingApproval) return;
+            IsBusy = true;
+            try
+            {
+                WorkflowStageText = "Executing";
+                ActivityLabel = "Executing";
+                var res = await _ipc.ResolveLiveWorkflowApprovalAsync(PendingPlanId, PendingApprovalId, approved: true);
+                if (res != null)
+                {
+                    if (res.Snapshot != null) ApplySnapshot(res.Snapshot);
+                    if (res.Multimodal != null) ApplyMultimodalStatus(res.Multimodal);
+                    StatusBanner = res.Verified
+                        ? $"Completed & verified in {res.ExecutionMs:0} ms write + {res.VerifyMs:0} ms read-back."
+                        : $"Workflow resolved with status: {res.Status} (verified={res.Verified}).";
+                }
+                else
+                {
+                    StatusBanner = "Approval execution failed or Kill Switch is engaged.";
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public async Task RejectWorkflowAsync()
+        {
+            if (!HasPendingPlan) return;
+            IsBusy = true;
+            try
+            {
+                var res = await _ipc.ResolveLiveWorkflowApprovalAsync(PendingPlanId, PendingApprovalId, approved: false);
+                if (res != null)
+                {
+                    if (res.Snapshot != null) ApplySnapshot(res.Snapshot);
+                    if (res.Multimodal != null) ApplyMultimodalStatus(res.Multimodal);
+                    StatusBanner = "Plan rejected — no files or external state were modified.";
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public void OpenVerifiedArtifact()
+        {
+            if (string.IsNullOrWhiteSpace(VerifiedArtifactPath) || !File.Exists(VerifiedArtifactPath)) return;
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = VerifiedArtifactPath,
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        }
+
+        [RelayCommand]
+        public void OpenVerifiedArtifactFolder()
+        {
+            if (string.IsNullOrWhiteSpace(VerifiedArtifactPath)) return;
+            var dir = Path.GetDirectoryName(VerifiedArtifactPath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"/select,\"{VerifiedArtifactPath}\"",
+                    UseShellExecute = true
+                });
+            }
+            catch { }
+        }
+
+        [RelayCommand]
+        public async Task NavigateBrowserAsync()
+        {
+            var rawUrl = BrowserUrl?.Trim();
+            if (string.IsNullOrWhiteSpace(rawUrl))
+            {
+                BrowserStatusText = "Enter an http:// or https:// URL first.";
+                return;
+            }
+            IsBusy = true;
+            try
+            {
+                if (string.IsNullOrWhiteSpace(ActiveBrowserSessionId))
+                {
+                    var localOrigins = new List<string>();
+                    var domains = new List<string>();
+                    if (Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsed)
+                        && (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps))
+                    {
+                        if (parsed.IsLoopback)
+                        {
+                            localOrigins.Add($"{parsed.Host}:{parsed.Port}");
+                        }
+                    }
+                    var created = await _ipc.CreateBrowserSessionWithPolicyAsync(headless: true, localOrigins, domains);
+                    if (created == null || string.IsNullOrWhiteSpace(created.SessionId))
+                    {
+                        BrowserStatusText = "Failed to start CDP browser session.";
+                        return;
+                    }
+                    ActiveBrowserSessionId = created.SessionId;
+                }
+
+                BrowserStatusText = $"Navigating via policy-gated browser.navigate...";
+                var nav = await _ipc.NavigateBrowserAsync(ActiveBrowserSessionId, rawUrl);
+                if (nav != null && string.Equals(nav.Status, "SUCCESS", StringComparison.OrdinalIgnoreCase))
+                {
+                    ActiveBrowserUrl = nav.FinalUrl;
+                    RequireBrowserCdp = true;
+                    BrowserStatusText = $"Loaded: {nav.Title} ({nav.FinalUrl}) in {nav.NavMs:0} ms"
+                        + (nav.PromptInjectionDetected ? " [Injection indicator fenced]" : string.Empty);
+                    StatusBanner = BrowserStatusText;
+                }
+                else
+                {
+                    BrowserStatusText = $"Navigation blocked/failed: {nav?.Message ?? "Policy rejection or invalid URL."}";
+                    StatusBanner = BrowserStatusText;
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public async Task CloseBrowserAsync()
+        {
+            if (string.IsNullOrWhiteSpace(ActiveBrowserSessionId)) return;
+            var sid = ActiveBrowserSessionId;
+            ActiveBrowserSessionId = string.Empty;
+            ActiveBrowserUrl = string.Empty;
+            RequireBrowserCdp = false;
+            await _ipc.CloseBrowserSessionAsync(sid);
+            BrowserStatusText = "CDP browser session closed.";
+        }
+
+        [RelayCommand]
+        public async Task RefreshMultiAppStatusAsync()
+        {
+            if (!_ipc.IsConnected) return;
+            var st = await _ipc.GetMultiAppStatusAsync();
+            if (st != null) ApplyMultiAppStatus(st);
+        }
+
+        [RelayCommand]
+        public async Task PlanMultiAppAsync()
+        {
+            if (string.IsNullOrWhiteSpace(WorkflowGoalText))
+            {
+                StatusBanner = "Enter a task goal before planning a multi-app workflow.";
+                return;
+            }
+            if (SelectedMultiAppKind != "cross_app_transfer" && string.IsNullOrWhiteSpace(OutputFolder))
+            {
+                StatusBanner = "Choose an explicit destination folder for multi-app output first.";
+                return;
+            }
+            IsBusy = true;
+            try
+            {
+                MultiAppTaskStatus = "planning";
+                StatusBanner = $"Planning V8.4 multi-app task ({SelectedMultiAppKind})...";
+                var res = await _ipc.PlanMultiAppAsync(
+                    goal: WorkflowGoalText.Trim(),
+                    workflowKind: SelectedMultiAppKind,
+                    outputFolder: string.IsNullOrWhiteSpace(OutputFolder) ? null : OutputFolder.Trim(),
+                    filename: string.IsNullOrWhiteSpace(OutputFilename) ? null : OutputFilename.Trim(),
+                    documentPath: string.IsNullOrWhiteSpace(DocumentPath) ? null : DocumentPath.Trim(),
+                    browserSessionId: string.IsNullOrWhiteSpace(ActiveBrowserSessionId) ? null : ActiveBrowserSessionId,
+                    useLlm: true);
+                if (res?.Task != null)
+                {
+                    ApplyMultiAppTask(res.Task);
+                    StatusBanner = res.Status == "NEEDS_USER_INTERVENTION"
+                        ? "Multi-app task paused: unexpected dialog detected. User decision required."
+                        : $"Multi-app plan ready ({res.ModelUsed ?? "local"}) in {res.PlanningMs:0} ms — review and approve.";
+                }
+                else
+                {
+                    MultiAppTaskStatus = "error";
+                    StatusBanner = $"Multi-app planning failed: {res?.Error ?? "check active browser/document/folder."}";
+                }
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public async Task ApproveMultiAppAsync()
+        {
+            if (!HasMultiAppApproval) return;
+            IsBusy = true;
+            try
+            {
+                var res = await _ipc.ResolveMultiAppApprovalAsync(approved: true, openNotepad: true);
+                if (res?.Task != null) ApplyMultiAppTask(res.Task);
+                StatusBanner = res?.Status switch
+                {
+                    "COMPLETED" => $"Multi-app task completed & verified in {res.ExecutionMs:0} ms (+{res.VerifyMs:0} ms verify).",
+                    "NEEDS_USER_INTERVENTION" => $"Multi-app task paused safely: {res.Error ?? res.DialogAlert?.Reason ?? "user decision required."}",
+                    _ => $"Multi-app execution status: {res?.Status ?? "ERROR"} ({res?.Error ?? "no details"})."
+                };
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public async Task RejectMultiAppAsync()
+        {
+            if (!HasMultiAppTask) return;
+            IsBusy = true;
+            try
+            {
+                var res = await _ipc.ResolveMultiAppApprovalAsync(approved: false, openNotepad: false);
+                if (res?.Task != null) ApplyMultiAppTask(res.Task);
+                StatusBanner = "Multi-app task rejected — no consequential actions executed.";
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        [RelayCommand]
+        public async Task CancelMultiAppAsync()
+        {
+            var res = await _ipc.CancelMultiAppAsync();
+            if (res?.Task != null) ApplyMultiAppTask(res.Task);
+            else
+            {
+                MultiAppTaskStatus = "cancelled";
+                HasMultiAppApproval = false;
+            }
+            StatusBanner = "Multi-app task cancelled.";
+        }
+
+        [RelayCommand]
+        public async Task RecoverMultiAppAsync()
+        {
+            var res = await _ipc.RecoverMultiAppAsync();
+            if (res?.Task != null) ApplyMultiAppTask(res.Task);
+            HasMultiAppRecovery = false;
+            MultiAppRecoveryNote = string.Empty;
+            StatusBanner = $"Acknowledged {res?.ClearedTasks ?? 0} interrupted multi-app checkpoint(s).";
+        }
+
+        [RelayCommand]
+        public void UseVoiceTranscriptAsWorkflowGoal()
+        {
+            if (string.IsNullOrWhiteSpace(VoiceTranscriptInput)) return;
+            WorkflowGoalText = VoiceTranscriptInput.Trim();
+            StatusBanner = "Copied reviewed voice transcript into Workflow Goal — review before clicking Plan Workflow.";
+        }
+
         partial void OnOverlayEnabledChanged(bool value)
         {
             if (!value) _overlayWindow?.Hide();
@@ -397,6 +904,10 @@ namespace SON.Desktop.ViewModels
                         PreviewImage = null;
                     }
                 }
+                var mm = await _ipc.GetMultimodalStatusAsync();
+                if (mm != null) ApplyMultimodalStatus(mm);
+                var mapp = await _ipc.GetMultiAppStatusAsync();
+                if (mapp != null) ApplyMultiAppStatus(mapp);
             }
             catch { }
             finally
@@ -429,6 +940,7 @@ namespace SON.Desktop.ViewModels
             SessionId = snap.SessionId ?? "None";
             SessionState = snap.State;
             IsCaptureActive = snap.CaptureActive;
+            ScreenStatusLabel = snap.CaptureActive ? "Screen LIVE" : "Screen OFF";
             IsKillSwitchEngaged = snap.KillSwitchEngaged;
             IsRecoveryRequired = string.Equals(snap.State, "recovery_required", StringComparison.OrdinalIgnoreCase);
             PrivacyPausedReason = snap.PrivacyPausedReason;
@@ -440,6 +952,8 @@ namespace SON.Desktop.ViewModels
             IncludeVisionModel = snap.CaptureSettings.IncludeVisionModel;
             OverlayEnabled = snap.CaptureSettings.OverlayEnabled;
             OverlayOpacity = snap.CaptureSettings.OverlayOpacity;
+            MicMuted = snap.AudioSettings.MicMuted;
+            MicStatusLabel = snap.AudioSettings.MicMuted ? "Mic Muted" : "Mic Ready";
 
             CaptureMs = snap.Latency.CaptureMs;
             UiaMs = snap.Latency.UiaMs;
@@ -516,12 +1030,149 @@ namespace SON.Desktop.ViewModels
             OverlayOpacity = Math.Clamp(OverlayOpacity, 0.15, 1.0),
         };
 
-        private static LiveAudioSettingsDto BuildAudioSettings() => new()
+        internal void ApplyMultimodalStatus(MultimodalStatusDto mm)
         {
-            ListeningEnabled = false,
+            ActivityState = mm.ActivityState;
+            ActivityLabel = string.IsNullOrWhiteSpace(mm.ActivityLabel) ? mm.ActivityState : mm.ActivityLabel;
+            MicMuted = mm.MicMuted;
+            MicStatusLabel = mm.MicMuted ? "Mic Muted" : "Mic Ready";
+            LastChangeSummary = mm.LastChangeSummary;
+
+            var s = mm.Scheduler;
+            ActiveModelDisplay = string.IsNullOrWhiteSpace(s.ActiveModel) ? "None" : s.ActiveModel!;
+            InferenceStatus = string.IsNullOrWhiteSpace(s.InferenceStatus) ? "idle" : s.InferenceStatus;
+            SwapCount = s.SwapCount;
+            QueueDepth = s.QueueDepth;
+            DroppedAudioChunks = s.DroppedAudioChunks;
+            DroppedVisualFrames = s.DroppedVisualFrames;
+            VisionSkippedCount = s.VisionSkippedUnchanged;
+            VramDisplay = s.VramUsedMib.HasValue && s.VramTotalMib.HasValue
+                ? $"{s.VramUsedMib.Value} / {s.VramTotalMib.Value} MiB"
+                : "N/A";
+            GpuUtilDisplay = s.GpuUtilPct.HasValue ? $"{s.GpuUtilPct.Value}%" : "N/A";
+            RamDisplay = s.SystemRamUsedMb.HasValue && s.SystemRamTotalMb.HasValue
+                ? $"{s.SystemRamUsedMb.Value / 1024.0:0.0} / {s.SystemRamTotalMb.Value / 1024.0:0.0} GB"
+                : "N/A";
+            GpuTempDisplay = s.GpuTempC.HasValue ? $"{s.GpuTempC.Value:0} °C" : "N/A";
+            WorkflowStageText = ActivityLabel;
+
+            // Sync Pending Plan & Approval state
+            PlanSteps.Clear();
+            if (mm.PendingPlan != null)
+            {
+                HasPendingPlan = true;
+                PendingPlanId = mm.PendingPlan.PlanId;
+                PendingApprovalId = mm.PendingPlan.ApprovalId ?? string.Empty;
+                PendingPlanSource = $"{mm.PendingPlan.SourceKind}: {mm.PendingPlan.SourceLabel}";
+                PendingProposedPath = mm.PendingPlan.ProposedPath ?? "(read-only — no file write)";
+                PendingContentPreview = mm.PendingPlan.ContentPreview;
+                PendingPlanStatus = mm.PendingPlan.Status;
+                HasPendingApproval = mm.PendingPlan.RequiresApproval
+                    && string.Equals(mm.PendingPlan.Status, "waiting_for_approval", StringComparison.OrdinalIgnoreCase);
+                foreach (var st in mm.PendingPlan.Steps) PlanSteps.Add(st);
+            }
+            else
+            {
+                HasPendingPlan = false;
+                HasPendingApproval = false;
+                PendingPlanId = string.Empty;
+                PendingApprovalId = string.Empty;
+                PendingPlanSource = string.Empty;
+                PendingProposedPath = string.Empty;
+                PendingContentPreview = string.Empty;
+                PendingPlanStatus = string.Empty;
+            }
+
+            if (mm.LastArtifact != null && !string.IsNullOrWhiteSpace(mm.LastArtifact.Path))
+            {
+                HasVerifiedArtifact = true;
+                VerifiedArtifactPath = mm.LastArtifact.Path;
+                VerifiedArtifactDetail = mm.LastArtifact.VerificationDetail;
+                VerifiedArtifactPreview = mm.LastArtifact.SummaryPreview;
+            }
+            else
+            {
+                HasVerifiedArtifact = false;
+                VerifiedArtifactPath = string.Empty;
+                VerifiedArtifactDetail = string.Empty;
+                VerifiedArtifactPreview = string.Empty;
+            }
+
+            TranscriptFeed.Clear();
+            foreach (var t in mm.RecentTranscripts.AsEnumerable().Reverse().Take(12)) TranscriptFeed.Add(t);
+
+            VisualObservationFeed.Clear();
+            foreach (var o in mm.RecentVisualObservations.AsEnumerable().Reverse().Take(8)) VisualObservationFeed.Add(o);
+
+            AssistantResponseFeed.Clear();
+            foreach (var r in mm.RecentResponses.AsEnumerable().Reverse().Take(12)) AssistantResponseFeed.Add(r);
+        }
+
+        internal void ApplyMultiAppStatus(MultiAppStatusDto st)
+        {
+            MultiAppActiveApp = string.IsNullOrWhiteSpace(st.ActiveAppLabel) ? st.ActiveApp : st.ActiveAppLabel;
+            MultiAppForegroundWindow = string.IsNullOrWhiteSpace(st.ForegroundWindow) ? "—" : st.ForegroundWindow;
+            if (st.DialogAlert != null)
+            {
+                HasMultiAppDialogAlert = true;
+                MultiAppDialogAlertText = $"{st.DialogAlert.Title}: {st.DialogAlert.Reason}";
+            }
+            else if (st.Task?.DialogAlert == null)
+            {
+                HasMultiAppDialogAlert = false;
+                MultiAppDialogAlertText = string.Empty;
+            }
+            if (st.RecoveryRequiredCount > 0 && st.Task == null)
+            {
+                HasMultiAppRecovery = true;
+                MultiAppRecoveryNote = $"{st.RecoveryRequiredCount} interrupted multi-app task(s) need acknowledgement before resuming.";
+            }
+            if (st.Task != null) ApplyMultiAppTask(st.Task);
+        }
+
+        internal void ApplyMultiAppTask(MultiAppTaskDto task)
+        {
+            HasMultiAppTask = true;
+            MultiAppTaskStatus = task.Status;
+            MultiAppPerceptionSource = string.IsNullOrWhiteSpace(task.PerceptionSource) ? "—" : task.PerceptionSource;
+            HasMultiAppApproval = string.Equals(task.Status, "waiting_for_approval", StringComparison.OrdinalIgnoreCase);
+            MultiAppApprovalPreview = task.ApprovalPreview ?? string.Empty;
+            MultiAppApprovalDigest = !string.IsNullOrWhiteSpace(task.ContentSha256)
+                ? $"SHA-256: {task.ContentSha256[..Math.Min(16, task.ContentSha256.Length)]}…"
+                : string.Empty;
+            if (!string.IsNullOrWhiteSpace(task.ActiveApp)) MultiAppActiveApp = task.ActiveApp;
+            if (!string.IsNullOrWhiteSpace(task.ForegroundWindow)) MultiAppForegroundWindow = task.ForegroundWindow;
+            if (task.DialogAlert != null)
+            {
+                HasMultiAppDialogAlert = true;
+                MultiAppDialogAlertText = $"{task.DialogAlert.Title}: {task.DialogAlert.Reason}";
+            }
+            else
+            {
+                HasMultiAppDialogAlert = false;
+                MultiAppDialogAlertText = string.Empty;
+            }
+            if (!string.IsNullOrWhiteSpace(task.RecoveryNote) || string.Equals(task.Status, "recovery_required", StringComparison.OrdinalIgnoreCase))
+            {
+                HasMultiAppRecovery = true;
+                MultiAppRecoveryNote = task.RecoveryNote ?? "Task interrupted before completion — inspect state before re-running.";
+            }
+            else
+            {
+                HasMultiAppRecovery = false;
+                MultiAppRecoveryNote = string.Empty;
+            }
+            MultiAppSteps.Clear();
+            foreach (var step in task.Steps) MultiAppSteps.Add(step);
+        }
+
+        private LiveAudioSettingsDto BuildAudioSettings() => new()
+        {
+            ListeningEnabled = !MicMuted,
             EchoSuppressionEnabled = true,
-            TtsFeedbackEnabled = false,
+            TtsFeedbackEnabled = SpeakReplies,
             Language = "auto",
+            MicMuted = MicMuted,
         };
 
         private static List<string> SplitCsv(string raw) =>

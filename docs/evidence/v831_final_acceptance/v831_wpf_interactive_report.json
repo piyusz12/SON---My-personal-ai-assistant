@@ -1,0 +1,23 @@
+{
+  "ipc_connected": true,
+  "session_started": true,
+  "browser_session_id": "brsess_7a7d39d56bfb4e6a9abefed5530bb65e",
+  "browser_final_url": "http://127.0.0.1:49887/portal",
+  "browser_status": "Loaded: SON V8.3.1 Test Portal (http://127.0.0.1:49887/portal) in 121 ms [Injection indicator fenced]",
+  "reject_plan_pending": true,
+  "reject_plan_source": "browser_cdp: SON V8.3.1 Test Portal (http://127.0.0.1:49887/portal)",
+  "reject_file_exists": false,
+  "plan_pending_approval": true,
+  "file_existed_before_approve": false,
+  "proposed_path": "C:\\Users\\piyush\\AppData\\Local\\Temp\\son_v831_e2e_gfiu_cp5\\wpf_output\\wpf_browser_summary.md",
+  "plan_source": "browser_cdp: SON V8.3.1 Test Portal (http://127.0.0.1:49887/portal)",
+  "has_verified_artifact": true,
+  "artifact_path": "C:\\Users\\piyush\\AppData\\Local\\Temp\\son_v831_e2e_gfiu_cp5\\wpf_output\\wpf_browser_summary.md",
+  "artifact_exists": true,
+  "artifact_detail": "Read back 1780 bytes; SHA-256 matches approved summary (c04b133c9c85\u2026).",
+  "open_file_dir_exists": true,
+  "kill_switch_engaged": true,
+  "browser_cleared_after_kill": true,
+  "honest_method": "real_connected_wpf_window_invoking_bound_commands_on_isolated_debug_pipe",
+  "completed_ok": true
+}

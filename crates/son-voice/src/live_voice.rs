@@ -338,6 +338,84 @@ impl LiveUtteranceTracker {
     }
 }
 
+/// Slice mono PCM samples into bounded overlapping chunks for near-real-time chunked Whisper STT.
+///
+/// This is explicitly overlapping-chunk near-real-time transcription (not native streaming
+/// Whisper encoder decoding). Empty inputs or zero chunk sizes return an empty vector.
+pub fn slice_overlapping_chunks(
+    samples: &[i16],
+    sample_rate_hz: u32,
+    chunk_ms: u64,
+    overlap_ms: u64,
+) -> Vec<Vec<i16>> {
+    if samples.is_empty() || sample_rate_hz == 0 || chunk_ms == 0 {
+        return Vec::new();
+    }
+    let sr = sample_rate_hz as u64;
+    let chunk_len = ((sr.saturating_mul(chunk_ms)) / 1000).max(1) as usize;
+    let raw_overlap = ((sr.saturating_mul(overlap_ms)) / 1000) as usize;
+    let overlap_len = raw_overlap.min(chunk_len.saturating_sub(1));
+    let step = chunk_len.saturating_sub(overlap_len).max(1);
+
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < samples.len() {
+        let end = (start + chunk_len).min(samples.len());
+        out.push(samples[start..end].to_vec());
+        if end == samples.len() {
+            break;
+        }
+        start = start.saturating_add(step);
+    }
+    out
+}
+
+/// Reconcile an incoming overlapping STT chunk transcript against the previously emitted text,
+/// stripping duplicate boundary words (case/punctuation-insensitive) while preserving Hinglish.
+pub fn reconcile_overlapping_transcripts(previous: &str, incoming: &str) -> String {
+    let prev = previous.trim();
+    let next = incoming.trim();
+    if prev.is_empty() {
+        return next.to_string();
+    }
+    if next.is_empty() {
+        return prev.to_string();
+    }
+    let prev_words: Vec<&str> = prev.split_whitespace().collect();
+    let next_words: Vec<&str> = next.split_whitespace().collect();
+
+    let norm_tok = |w: &str| -> String {
+        w.chars()
+            .filter(|c| c.is_alphanumeric() || ('\u{0900}'..='\u{097F}').contains(c))
+            .flat_map(|c| c.to_lowercase())
+            .collect()
+    };
+
+    let max_k = prev_words.len().min(next_words.len()).min(12);
+    let mut best_overlap = 0usize;
+    for k in (1..=max_k).rev() {
+        let p_slice = &prev_words[prev_words.len() - k..];
+        let n_slice = &next_words[..k];
+        if p_slice
+            .iter()
+            .zip(n_slice.iter())
+            .all(|(a, b)| norm_tok(a) == norm_tok(b) && !norm_tok(a).is_empty())
+        {
+            best_overlap = k;
+            break;
+        }
+    }
+
+    if best_overlap == next_words.len() {
+        return prev.to_string();
+    }
+    if best_overlap == 0 {
+        return format!("{prev} {next}");
+    }
+    let tail = next_words[best_overlap..].join(" ");
+    format!("{prev} {tail}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,5 +472,31 @@ mod tests {
         let f2 = tracker.push_final("open notepad and type hello", 1500);
         assert_eq!(f2.stage, UtteranceStage::IgnoredDuplicate);
         assert!(!f2.is_consequential_ready);
+    }
+
+    #[test]
+    fn overlapping_chunk_slicer_and_reconciler_dedupe_boundaries() {
+        // 16 kHz, 750 ms chunks = 12,000 samples, 150 ms overlap = 2,400 samples, step = 9,600.
+        let samples: Vec<i16> = (0..24_000).map(|i| (i % 100) as i16).collect();
+        let chunks = slice_overlapping_chunks(&samples, 16_000, 750, 150);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].len(), 12_000);
+        assert_eq!(chunks[1].len(), 12_000);
+        assert_eq!(&chunks[0][9_600..12_000], &chunks[1][..2_400]);
+
+        let merged = reconcile_overlapping_transcripts(
+            "Check what error is showing on",
+            "is showing on Visual Studio Code",
+        );
+        assert_eq!(merged, "Check what error is showing on Visual Studio Code");
+
+        let hi_merged = reconcile_overlapping_transcripts(
+            "screen pe kya dikh raha",
+            "dikh raha hai bhai",
+        );
+        assert_eq!(hi_merged, "screen pe kya dikh raha hai bhai");
+
+        let exact_dup = reconcile_overlapping_transcripts("Band karo", "band karo!");
+        assert_eq!(exact_dup, "Band karo");
     }
 }

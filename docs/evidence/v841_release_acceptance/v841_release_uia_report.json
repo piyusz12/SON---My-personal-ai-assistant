@@ -1,0 +1,31 @@
+{
+  "backend_exe": "C:\\AI\\SON\\target-v841-release-acceptance\\release\\son-backend.exe",
+  "desktop_exe": "C:\\AI\\SON\\build-v841-release-acceptance\\bin\\SON.Desktop\\release\\SON.Desktop.exe",
+  "pipe": "son_v841_uia_ee83407035",
+  "portal_url": "http://127.0.0.1:18842/portal",
+  "pids": {
+    "backend": 28004,
+    "desktop": 44792,
+    "portal_http": 17836
+  },
+  "steps": {
+    "connected_active_app": "SON Desktop",
+    "browser_navigated": true,
+    "plan_status": "waiting_for_approval",
+    "approval_digest_shown": "SHA-256: 795b1eb2ed6164c7…",
+    "approval_preview_present": true,
+    "completed_status": "completed",
+    "artifact_exists": true,
+    "artifact_sha256_prefix": "795b1eb2ed6164c7",
+    "kill_plan_status": "waiting_for_approval",
+    "kill_stage_badge": "Interrupted",
+    "kill_multi_app_status": "cancelled",
+    "kill_ui_dispatch_ms": 5.3,
+    "killed_file_absent": true
+  },
+  "exit_codes": {
+    "desktop": -1,
+    "backend": -1
+  },
+  "ok": true
+}

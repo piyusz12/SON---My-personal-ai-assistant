@@ -13,6 +13,7 @@ pub mod diagnostics;
 pub mod dispatcher;
 pub mod http_api;
 pub mod live_handlers;
+pub mod multi_app_handlers;
 pub mod named_pipe;
 pub mod python_handlers;
 pub mod v5_handlers;
@@ -27,6 +28,14 @@ pub use websocket::{active_ws_connections, serve_websocket};
 /// Returns the combined number of currently active Named Pipe and WebSocket IPC connections.
 pub fn active_ipc_connections() -> usize {
     active_pipe_connections() + active_ws_connections()
+}
+
+/// Shared trimmed non-empty string field accessor across IPC sub-dispatchers.
+pub(crate) fn str_opt<'a>(val: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// Validates HTTP/WebSocket `Host` and optional `Origin` headers to defend local loopback

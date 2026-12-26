@@ -19,8 +19,9 @@ pub use audio::{
     AudioRecoveryReport,
 };
 pub use live_voice::{
-    detect_voice_interruption, EchoSuppressionGuard, LiveUtteranceTracker, LiveUtteranceUpdate,
-    UtteranceStage, VoiceInterruptionCommand,
+    detect_voice_interruption, reconcile_overlapping_transcripts, slice_overlapping_chunks,
+    EchoSuppressionGuard, LiveUtteranceTracker, LiveUtteranceUpdate, UtteranceStage,
+    VoiceInterruptionCommand,
 };
 pub use manager::{VoiceConfig, VoiceManager, VoiceSpeakOutcome, VoiceState, VoiceTurnResult};
 pub use speech_ext::{
