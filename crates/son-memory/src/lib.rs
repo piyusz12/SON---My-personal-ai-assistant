@@ -18,8 +18,10 @@ pub mod vector;
 
 pub use cache::ByteBoundedLruCache;
 pub use goals::{
-    GoalExecutionBlueprint, GoalPlanStep, GoalRecord, MilestoneRecord, OverdueReport,
-    ProjectRecord,
+    GoalExecutionBlueprint, GoalPlanStep, GoalRecord, IdempotencyRecord, MemoryScope,
+    MilestoneRecord, OverdueReport, ProjectArtifactRecord, ProjectDecisionRecord,
+    ProjectDetailRecord, ProjectProgressEventRecord, ProjectRecord, ProjectTaskRecord,
+    ScopedMemoryRecord, V8TaskStatus,
 };
 pub use indexer::{CodeChunk, CodebaseIndexer};
 pub use manager::{MemoryContextBundle, MemoryManager, MemoryStats};

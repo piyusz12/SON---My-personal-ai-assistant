@@ -357,9 +357,7 @@ impl AgentIntentResolver {
         let has_windows_or_unix_path = trimmed.contains(":\\")
             || trimmed.contains(":/")
             || trimmed.contains("\\\\")
-            || trimmed.starts_with('/')
-            || trimmed.contains("c:/")
-            || trimmed.contains("c:\\");
+            || trimmed.starts_with('/');
         let has_email_or_handle = trimmed.contains('@');
         let has_url = lower.contains("http://") || lower.contains("https://");
 
@@ -496,7 +494,9 @@ fn looks_high_impact(lower: &str) -> bool {
         "delete", "remove", "wipe", "purge", "send", "email", "post", "publish", "deploy",
         "push", "execute", "install", "uninstall", "kill", "terminate", "transfer",
     ];
-    HIGH_IMPACT_TOKENS.iter().any(|t| lower.contains(t))
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| HIGH_IMPACT_TOKENS.contains(&word))
 }
 
 // ============================================================================

@@ -99,7 +99,99 @@ pub struct ToolDefinition {
     pub mcp_server: Option<String>,
 }
 
+/// Unified V8.0 capability descriptor derived cleanly from a registered `ToolDefinition`
+/// without breaking existing struct constructors across the workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCapabilityDescriptor {
+    pub name: String,
+    pub description: String,
+    pub category: ToolCategory,
+    pub risk_tier: RiskTier,
+    pub timeout_seconds: f64,
+    pub requires_approval: bool,
+    pub input_schema: Value,
+    pub output_schema: Value,
+    pub permissions: Vec<String>,
+    pub supports_cancellation: bool,
+    pub idempotent: bool,
+    pub enabled: bool,
+    pub is_mcp: bool,
+}
+
 impl ToolDefinition {
+    /// Builds a V8.0 unified capability descriptor for planner tool selection and UI inspection.
+    pub fn to_capability_descriptor(&self) -> ToolCapabilityDescriptor {
+        let lower = self.name.to_ascii_lowercase();
+        let mut perms = Vec::new();
+        match self.category {
+            ToolCategory::Files => perms.push("filesystem".to_string()),
+            ToolCategory::Browser => perms.push("browser_cdp".to_string()),
+            ToolCategory::Windows => perms.push("windows_ui".to_string()),
+            ToolCategory::Terminal => perms.push("controlled_shell".to_string()),
+            ToolCategory::Git => perms.push("git_repo".to_string()),
+            ToolCategory::Docker => perms.push("docker_engine".to_string()),
+            ToolCategory::Vscode => perms.push("vscode_workspace".to_string()),
+            ToolCategory::Monitoring => perms.push("host_telemetry".to_string()),
+            ToolCategory::Web => perms.push("network_public_url".to_string()),
+            ToolCategory::Memory => perms.push("profile_memory".to_string()),
+            ToolCategory::Vision => perms.push("screen_vision".to_string()),
+            ToolCategory::Automation => perms.push("automation_scheduler".to_string()),
+            ToolCategory::Sandbox => perms.push("python_sandbox".to_string()),
+            ToolCategory::Mcp => perms.push("mcp_external".to_string()),
+            ToolCategory::General => perms.push("general".to_string()),
+        }
+        if self.requires_approval || self.risk_tier == RiskTier::High {
+            perms.push("explicit_user_approval".to_string());
+        }
+        let idempotent = lower.starts_with("get_")
+            || lower.starts_with("list_")
+            || lower.starts_with("read_")
+            || lower.starts_with("search_")
+            || lower.starts_with("inspect_")
+            || lower.contains("status")
+            || lower.contains("diff")
+            || lower.contains("probe");
+        let supports_cancellation = matches!(
+            self.category,
+            ToolCategory::Browser
+                | ToolCategory::Web
+                | ToolCategory::Sandbox
+                | ToolCategory::Terminal
+                | ToolCategory::Vision
+                | ToolCategory::Automation
+                | ToolCategory::Mcp
+        ) || self.timeout_seconds >= 10.0;
+        let schema = self.to_ollama_schema();
+        let input_schema = schema
+            .get("function")
+            .and_then(|f| f.get("parameters"))
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        ToolCapabilityDescriptor {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            category: self.category,
+            risk_tier: self.risk_tier,
+            timeout_seconds: self.timeout_seconds,
+            requires_approval: self.requires_approval,
+            input_schema,
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "success": { "type": "boolean" },
+                    "output": { "type": "string" },
+                    "error": { "type": ["string", "null"] }
+                },
+                "required": ["success"]
+            }),
+            permissions: perms,
+            supports_cancellation,
+            idempotent,
+            enabled: self.enabled,
+            is_mcp: self.is_mcp,
+        }
+    }
+
     /// Serializes this tool definition into the Ollama/OpenAI `function` JSON tool schema.
     pub fn to_ollama_schema(&self) -> Value {
         let mut properties = serde_json::Map::new();
@@ -422,6 +514,17 @@ impl DefensiveToolRegistry {
         let mut list: Vec<_> = self.manifests.iter().map(|e| e.value().clone()).collect();
         list.sort_by(|a, b| a.name.cmp(&b.name));
         list
+    }
+
+    /// Returns V8.0 capability descriptors sorted by tool name for planner selection and inspection.
+    pub fn list_capability_descriptors(&self) -> Vec<ToolCapabilityDescriptor> {
+        let mut out: Vec<_> = self
+            .tools
+            .iter()
+            .map(|e| e.value().definition.to_capability_descriptor())
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
     }
 
     /// Looks up `name`, checks `enabled`, validates arguments, and invokes the bound async handler.

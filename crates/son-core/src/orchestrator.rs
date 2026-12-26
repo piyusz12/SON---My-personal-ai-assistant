@@ -185,6 +185,7 @@ pub struct SonOrchestrator {
     pub computer_router: Arc<ComputerUseRouter>,
     pub python_runtime: Arc<PythonRuntimeManager>,
     pub v5: Arc<V5PlatformController>,
+    pub live: Arc<crate::live_computer::LiveSessionManager>,
     pub lease_store: Arc<RuntimeLeaseStore>,
     pub boot_id: String,
     ui_posture: RwLock<UiLifecyclePosture>,
@@ -432,6 +433,13 @@ impl SonOrchestrator {
             Arc::clone(&circuit_breakers),
         ));
 
+        let live = crate::live_computer::LiveSessionManager::open(
+            &config.paths.memory_dir,
+            &active_v5_state.profile_id,
+            Arc::clone(&audit),
+            Arc::clone(&governor),
+        )?;
+
         let orch = Arc::new(Self {
             config,
             identity,
@@ -468,6 +476,7 @@ impl SonOrchestrator {
             computer_router,
             python_runtime,
             v5,
+            live,
             lease_store,
             boot_id,
             ui_posture: RwLock::new(UiLifecyclePosture::DesktopUiActive),
@@ -3357,6 +3366,22 @@ impl SonOrchestrator {
         triggered
     }
 
+    /// Cancels all currently active orchestration requests and streaming turns atomically.
+    pub fn cancel_all_active_requests(&self) -> usize {
+        let mut count = 0usize;
+        let tokens: Vec<CancellationToken> = self.active_cancels.lock().values().cloned().collect();
+        for tok in tokens {
+            tok.cancel();
+            count += 1;
+        }
+        let sessions: Vec<Arc<StreamSessionState>> =
+            self.stream_sessions.lock().values().cloned().collect();
+        for sess in sessions {
+            sess.cancel.cancel();
+        }
+        count
+    }
+
     /// Waits up to `timeout_ms` for new stream events (or returns immediately if queued/done).
     pub async fn poll_stream_events(
         &self,
@@ -3481,7 +3506,21 @@ impl SonOrchestrator {
             PromptBuilder::answer_identity_query(&profile_rec.identity, &req.message)
         {
             if privacy.memory_enabled {
-                active_mem.record_exchange(&req.message, &id_reply);
+                let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
+                active_mem.record_conversation_exchange(cid, &req.message, &id_reply);
+            }
+            if let Some(sess) = &stream {
+                sess.push(ChatStreamWireEvent::Metadata {
+                    provider_id: "local_identity".to_string(),
+                    model: "identity_fast_path".to_string(),
+                    is_local: true,
+                    assistant_name: profile_rec.identity.name.clone(),
+                    operating_mode: op_mode.as_str().to_string(),
+                    estimated_cost_usd: Some(0.0),
+                });
+                sess.push(ChatStreamWireEvent::TextDelta {
+                    text: id_reply.clone(),
+                });
             }
             let mut m = base_meta.clone();
             m.insert(
@@ -3622,8 +3661,36 @@ impl SonOrchestrator {
                         .clone()
                         .unwrap_or_else(|| "Command failed".to_string())
                 };
+                if let Some(sess) = &stream {
+                    sess.push(ChatStreamWireEvent::ToolCallStart {
+                        name: tool.clone(),
+                    });
+                    let preview_out = res
+                        .output
+                        .as_ref()
+                        .map(|v| serde_json::to_string(v).unwrap_or_default())
+                        .unwrap_or_default();
+                    let clipped: String = preview_out.chars().take(240).collect();
+                    sess.push(ChatStreamWireEvent::ToolResult {
+                        tool_name: tool.clone(),
+                        success: ok,
+                        preview: clipped,
+                    });
+                    sess.push(ChatStreamWireEvent::Metadata {
+                        provider_id: "native_rust".to_string(),
+                        model: "fast_path".to_string(),
+                        is_local: true,
+                        assistant_name: profile_rec.identity.name.clone(),
+                        operating_mode: op_mode.as_str().to_string(),
+                        estimated_cost_usd: Some(0.0),
+                    });
+                    sess.push(ChatStreamWireEvent::TextDelta {
+                        text: reply.clone(),
+                    });
+                }
                 if privacy.memory_enabled {
-                    active_mem.record_exchange(&req.message, &reply);
+                    let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
+                    active_mem.record_conversation_exchange(cid, &req.message, &reply);
                 }
                 let mut m = base_meta.clone();
                 m.insert(
@@ -4223,6 +4290,16 @@ impl SonOrchestrator {
                     let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
                     active_mem.record_conversation_exchange(cid, &req.message, &text);
                 }
+                if let Some(sess) = &stream {
+                    sess.push(ChatStreamWireEvent::Metadata {
+                        provider_id: resp.provider_id.clone(),
+                        model: resp.model.clone(),
+                        is_local: resp.is_local,
+                        assistant_name: profile_rec.identity.name.clone(),
+                        operating_mode: op_mode.as_str().to_string(),
+                        estimated_cost_usd: resp.estimated_cost_usd,
+                    });
+                }
                 let mut m = base_meta.clone();
                 m.insert("provider_id".to_string(), json!(resp.provider_id));
                 m.insert(
@@ -4492,6 +4569,16 @@ impl SonOrchestrator {
         };
         if let Ok(synth_resp) = synth_res {
             let _ = loop_guard.record_usage(&synth_resp.usage, synth_resp.estimated_cost_usd);
+            if let Some(sess) = &stream {
+                sess.push(ChatStreamWireEvent::Metadata {
+                    provider_id: synth_resp.provider_id.clone(),
+                    model: synth_resp.model.clone(),
+                    is_local: synth_resp.is_local,
+                    assistant_name: profile_rec.identity.name.clone(),
+                    operating_mode: op_mode.as_str().to_string(),
+                    estimated_cost_usd: synth_resp.estimated_cost_usd,
+                });
+            }
             if !synth_resp.content.trim().is_empty() {
                 final_text = synth_resp.content;
             }

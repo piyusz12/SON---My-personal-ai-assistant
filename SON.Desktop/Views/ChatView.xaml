@@ -152,31 +152,40 @@
 
             <!-- Scrollable Editorial Stream & Focused Empty State -->
             <Grid Grid.Row="1">
-                <ScrollViewer x:Name="MessagesScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                              CanContentScroll="True" Padding="24,18"
+                <ItemsControl x:Name="MessagesItemsControl"
+                              ItemsSource="{Binding Messages}"
+                              Padding="24,18"
+                              VirtualizingStackPanel.IsVirtualizing="True"
+                              VirtualizingStackPanel.VirtualizationMode="Recycling"
+                              VirtualizingStackPanel.ScrollUnit="Pixel"
+                              ScrollViewer.CanContentScroll="True"
                               Visibility="{Binding ShowStarterDeck, Converter={StaticResource InverseBoolToVisibility}}">
-                    <ItemsControl ItemsSource="{Binding Messages}"
-                                  MaxWidth="820"
-                                  VirtualizingStackPanel.IsVirtualizing="True"
-                                  VirtualizingStackPanel.VirtualizationMode="Recycling">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <VirtualizingStackPanel />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate DataType="{x:Type models:ChatMessage}">
-                                <Grid Margin="0,12">
+                    <ItemsControl.Template>
+                        <ControlTemplate TargetType="ItemsControl">
+                            <ScrollViewer x:Name="PART_MessagesScrollViewer"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled"
+                                          CanContentScroll="True"
+                                          Padding="{TemplateBinding Padding}">
+                                <ItemsPresenter MaxWidth="820" HorizontalAlignment="Center" />
+                            </ScrollViewer>
+                        </ControlTemplate>
+                    </ItemsControl.Template>
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VirtualizingStackPanel />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type models:ChatMessage}">
+                            <Grid Margin="0,12">
 
-                                    <!-- USER MESSAGE: Luminous Apple Liquid Glass Bubble -->
-                                    <Border HorizontalAlignment="Right" MaxWidth="620"
-                                            Background="{DynamicResource UserBubbleBgBrush}"
-                                            BorderBrush="{DynamicResource UserBubbleBorderBrush}"
-                                            BorderThickness="1" CornerRadius="18,18,5,18" Padding="15,11"
-                                            Visibility="{Binding IsUser, Converter={StaticResource BoolToVisibility}}">
-                                        <Border.Effect>
-                                            <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.18" Color="#000000" />
-                                        </Border.Effect>
+                                <!-- USER MESSAGE: Luminous Apple Liquid Glass Bubble (composited cleanly without per-item DropShadowEffect blur passes) -->
+                                <Border HorizontalAlignment="Right" MaxWidth="620"
+                                        Background="{DynamicResource UserBubbleBgBrush}"
+                                        BorderBrush="{DynamicResource UserBubbleBorderBrush}"
+                                        BorderThickness="1" CornerRadius="18,18,5,18" Padding="15,11"
+                                        Visibility="{Binding IsUser, Converter={StaticResource BoolToVisibility}}">
                                         <StackPanel>
                                             <TextBox Text="{Binding Text, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap"
                                                      Background="Transparent" BorderThickness="0" Padding="0" Foreground="#FFFFFF"
@@ -332,9 +341,8 @@
                                     </Grid>
                                 </Grid>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
 
                 <!-- Clean Personalized Empty State -->
                 <Border VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="580" Margin="28"

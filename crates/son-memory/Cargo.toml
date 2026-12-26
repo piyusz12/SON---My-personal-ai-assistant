@@ -11,6 +11,7 @@ workspace = true
 chrono.workspace = true
 lru.workspace = true
 parking_lot.workspace = true
+rayon = "1.12"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -44,13 +44,14 @@ pub use model::{
     WorkflowStepRecord, WorkflowStepSpec, CURRENT_PLAN_SCHEMA_VERSION,
 };
 pub use planner::{
-    extract_json_object, try_deterministic_plan, PlanGenerationResult, WorkflowPlanner,
-    WorkflowPlannerConfig,
+    discover_relevant_tools, extract_json_object, try_deterministic_plan, PlanGenerationResult,
+    WorkflowPlanner, WorkflowPlannerConfig,
 };
 pub use recovery::{recover_incomplete_workflows, RecoveryReport};
 pub use security::WorkflowSecurityCoordinator;
 pub use state::{StepStatus, WorkflowState};
 pub use store::WorkflowStore;
 pub use validator::{
-    is_known_non_idempotent_tool, PlanValidationConfig, PlanValidator, ValidatedPlan,
+    is_known_non_idempotent_tool, is_repairable_validation_error, PlanValidationConfig,
+    PlanValidator, ValidatedPlan,
 };

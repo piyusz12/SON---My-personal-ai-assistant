@@ -13,14 +13,33 @@
 
 use crate::structured::{MemoryError, SqliteHealthReport, SqlitePragmaReport};
 use chrono::Local;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
+use rayon::prelude::*;
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_READ_POOL_CONNS: usize = 6;
+/// Cap cached in-RAM normalized float slabs (~192 MB) to protect 16 GB Windows host RAM alongside 8 GB VRAM models.
+const MAX_CACHED_SLAB_FLOATS: usize = 48_000_000;
+const PARALLEL_DOT_THRESHOLD: usize = 256;
+
+/// Contiguous L2-normalized in-memory vector slab for one `(collection, dimension)` pair.
+#[derive(Debug)]
+struct CollectionVectorSlab {
+    db_row_count: i64,
+    dim: usize,
+    /// Row-major contiguous `[f32; dim]` unit vectors (`len == ids.len() * dim`).
+    normalized_vecs: Vec<f32>,
+    ids: Vec<String>,
+    texts: Vec<String>,
+    metadata: Vec<String>,
+    metadata_lower: Vec<String>,
+}
 
 /// Ranked semantic search result returned by `VectorStore::query` and legacy Chroma search.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +65,7 @@ pub struct VectorStore {
     db_path: PathBuf,
     conn: Mutex<Connection>,
     read_pool: Mutex<Vec<Connection>>,
+    slab_cache: RwLock<HashMap<(String, usize), Arc<CollectionVectorSlab>>>,
 }
 
 /// RAII lease returning a read-only SQLite connection back into `VectorStore::read_pool`.
@@ -87,12 +107,13 @@ impl VectorStore {
              PRAGMA cache_size = 16384;
              PRAGMA busy_timeout = 5000;
              PRAGMA wal_autocheckpoint = 1000;
-             PRAGMA mmap_size = 268435456;",
+             PRAGMA mmap_size = 536870912;",
         )?;
         let store = Self {
             db_path: path,
             conn: Mutex::new(conn),
             read_pool: Mutex::new(Vec::with_capacity(MAX_READ_POOL_CONNS)),
+            slab_cache: RwLock::new(HashMap::new()),
         };
         store.init_schema()?;
         Ok(store)
@@ -114,7 +135,7 @@ impl VectorStore {
             "PRAGMA temp_store = MEMORY;
              PRAGMA cache_size = 16384;
              PRAGMA busy_timeout = 5000;
-             PRAGMA mmap_size = 268435456;",
+             PRAGMA mmap_size = 536870912;",
         )?;
         Ok(ReadConnLease {
             pool: &self.read_pool,
@@ -235,6 +256,9 @@ impl VectorStore {
             embedding.len() as i64,
             now
         ])?;
+        self.slab_cache
+            .write()
+            .retain(|(col, _), _| col != collection);
         Ok(doc_id)
     }
 
@@ -281,6 +305,9 @@ impl VectorStore {
             }
         }
         tx.commit()?;
+        self.slab_cache
+            .write()
+            .retain(|(col, _), _| col != collection);
         Ok(inserted)
     }
 
@@ -315,8 +342,22 @@ impl VectorStore {
             .filter(|s| !s.is_empty())
             .map(str::to_ascii_lowercase);
 
-        // Phase 1: Acquire an independent WAL reader connection so concurrent readers run in parallel,
-        // and scan ONLY `(rowid, embedding_blob)` (avoiding touching/decoding text/metadata for non-winners).
+        if let Some(slab) = self.try_get_or_build_slab(collection, query_embedding.len())? {
+            let mut q_hat = Vec::with_capacity(query_embedding.len());
+            let inv_q = 1.0 / query_norm;
+            for &x in query_embedding {
+                q_hat.push(x * inv_q);
+            }
+            return Ok(search_normalized_slab(
+                &slab,
+                collection,
+                &q_hat,
+                filter_lower.as_deref(),
+                k,
+            ));
+        }
+
+        // Fallback path for huge collections (>MAX_CACHED_SLAB_FLOATS) directly over SQLite mmap.
         let rconn = self.acquire_reader()?;
         let mut best_ids: Vec<(i64, f32)> = Vec::with_capacity(k.min(64));
         let mut min_idx = 0usize;
@@ -357,7 +398,6 @@ impl VectorStore {
         }
         best_ids.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-        // Phase 2: Hydrate `id`, `text_content`, and `metadata_json` ONLY for the `k` winners.
         let mut hydrate_stmt = rconn.prepare_cached(
             "SELECT id, text_content, metadata_json FROM vector_documents WHERE rowid = ?1",
         )?;
@@ -374,6 +414,108 @@ impl VectorStore {
             });
         }
         Ok(results)
+    }
+
+    fn try_get_or_build_slab(
+        &self,
+        collection: &str,
+        dim: usize,
+    ) -> Result<Option<Arc<CollectionVectorSlab>>, MemoryError> {
+        let rconn = self.acquire_reader()?;
+        let row_count: i64 = rconn
+            .prepare_cached("SELECT COUNT(*) FROM vector_documents WHERE collection = ?1")?
+            .query_row(params![collection], |r| r.get(0))?;
+        if row_count <= 0 {
+            return Ok(None);
+        }
+        let est_floats = (row_count as usize).saturating_mul(dim);
+        if est_floats > MAX_CACHED_SLAB_FLOATS {
+            return Ok(None);
+        }
+
+        if let Some(existing) = self
+            .slab_cache
+            .read()
+            .get(&(collection.to_string(), dim))
+            .cloned()
+        {
+            if existing.db_row_count == row_count {
+                return Ok(Some(existing));
+            }
+        }
+
+        let mut stmt = rconn.prepare_cached(
+            "SELECT id, text_content, metadata_json, embedding_blob
+             FROM vector_documents WHERE collection = ?1 AND dimension = ?2",
+        )?;
+        let mut rows = stmt.query(params![collection, dim as i64])?;
+        let approx = row_count as usize;
+        let mut normalized_vecs = Vec::with_capacity(approx.saturating_mul(dim));
+        let mut ids = Vec::with_capacity(approx);
+        let mut texts = Vec::with_capacity(approx);
+        let mut metadata = Vec::with_capacity(approx);
+        let mut metadata_lower = Vec::with_capacity(approx);
+        let mut scratch = vec![0.0f32; dim];
+
+        while let Some(row) = rows.next()? {
+            let blob = row.get_ref(3)?.as_bytes().map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Blob, Box::new(e))
+            })?;
+            if blob.len() != dim * 4 {
+                continue;
+            }
+            let (chunks, rem) = blob.as_chunks::<4>();
+            if !rem.is_empty() {
+                continue;
+            }
+            let mut valid = true;
+            for (dst, src) in scratch.iter_mut().zip(chunks.iter()) {
+                let v = f32::from_le_bytes(*src);
+                if !v.is_finite() {
+                    valid = false;
+                    break;
+                }
+                *dst = v;
+            }
+            if !valid {
+                continue;
+            }
+            let norm = l2_norm(&scratch);
+            if !norm.is_finite() || norm <= f32::EPSILON {
+                continue;
+            }
+            let inv = 1.0 / norm;
+            for &v in &scratch {
+                normalized_vecs.push(v * inv);
+            }
+            let meta_str: String = row.get(2)?;
+            metadata_lower.push(meta_str.to_ascii_lowercase());
+            metadata.push(meta_str);
+            ids.push(row.get(0)?);
+            texts.push(row.get(1)?);
+        }
+
+        let slab = Arc::new(CollectionVectorSlab {
+            db_row_count: row_count,
+            dim,
+            normalized_vecs,
+            ids,
+            texts,
+            metadata,
+            metadata_lower,
+        });
+        let mut cache = self.slab_cache.write();
+        let key = (collection.to_string(), dim);
+        // Remove the replaced entry first so its floats are not double-counted when enforcing the global RAM cap.
+        cache.remove(&key);
+        let cur_floats: usize = cache
+            .values()
+            .fold(0usize, |acc, s| acc.saturating_add(s.normalized_vecs.len()));
+        if cur_floats.saturating_add(slab.normalized_vecs.len()) > MAX_CACHED_SLAB_FLOATS {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&slab));
+        Ok(Some(slab))
     }
 
     pub fn update_document(
@@ -398,6 +540,9 @@ impl VectorStore {
             new_embedding.len() as i64,
             id
         ])?;
+        if changed > 0 {
+            self.slab_cache.write().clear();
+        }
         Ok(changed > 0)
     }
 
@@ -405,6 +550,9 @@ impl VectorStore {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare_cached("DELETE FROM vector_documents WHERE id = ?1")?;
         let changed = stmt.execute(params![id])?;
+        if changed > 0 {
+            self.slab_cache.write().clear();
+        }
         Ok(changed > 0)
     }
 
@@ -594,6 +742,136 @@ fn scan_top_k_rowids(
         }
     }
     Ok(())
+}
+
+/// 8-way unrolled dot product matching Zen 4 dual-issue AVX2/FMA pipes on contiguous `&[f32]`.
+#[inline]
+fn dot_product_8way(a: &[f32], b: &[f32]) -> f32 {
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    let mut s4 = 0.0f32;
+    let mut s5 = 0.0f32;
+    let mut s6 = 0.0f32;
+    let mut s7 = 0.0f32;
+    let (ac, ar) = a.as_chunks::<8>();
+    let (bc, br) = b.as_chunks::<8>();
+    for (xa, xb) in ac.iter().zip(bc.iter()) {
+        s0 += xa[0] * xb[0];
+        s1 += xa[1] * xb[1];
+        s2 += xa[2] * xb[2];
+        s3 += xa[3] * xb[3];
+        s4 += xa[4] * xb[4];
+        s5 += xa[5] * xb[5];
+        s6 += xa[6] * xb[6];
+        s7 += xa[7] * xb[7];
+    }
+    let mut tail = 0.0f32;
+    for (&xa, &xb) in ar.iter().zip(br.iter()) {
+        tail += xa * xb;
+    }
+    ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7)) + tail
+}
+
+fn push_topk_candidate(best: &mut Vec<(usize, f32)>, min_idx: &mut usize, min_score: &mut f32, k: usize, idx: usize, score: f32) {
+    if !score.is_finite() {
+        return;
+    }
+    if best.len() < k {
+        best.push((idx, score));
+        if best.len() == k {
+            let mut mi = 0usize;
+            let mut ms = best[0].1;
+            for (i, item) in best.iter().enumerate().skip(1) {
+                if item.1 < ms {
+                    ms = item.1;
+                    mi = i;
+                }
+            }
+            *min_idx = mi;
+            *min_score = ms;
+        }
+    } else if score > *min_score {
+        best[*min_idx] = (idx, score);
+        let mut mi = 0usize;
+        let mut ms = best[0].1;
+        for (i, item) in best.iter().enumerate().skip(1) {
+            if item.1 < ms {
+                ms = item.1;
+                mi = i;
+            }
+        }
+        *min_idx = mi;
+        *min_score = ms;
+    }
+}
+
+fn search_normalized_slab(
+    slab: &CollectionVectorSlab,
+    collection: &str,
+    q_hat: &[f32],
+    filter_lower: Option<&str>,
+    k: usize,
+) -> Vec<SemanticMatch> {
+    let dim = slab.dim;
+    let total = slab.ids.len();
+    if total == 0 || dim == 0 {
+        return Vec::new();
+    }
+
+    let mut winners: Vec<(usize, f32)> = if total >= PARALLEL_DOT_THRESHOLD && filter_lower.is_none() {
+        let block_vecs = (total / rayon::current_num_threads().max(1)).clamp(64, 2048);
+        let chunk_floats = block_vecs * dim;
+        let mut partials: Vec<Vec<(usize, f32)>> = slab
+            .normalized_vecs
+            .par_chunks(chunk_floats)
+            .enumerate()
+            .map(|(block_idx, floats)| {
+                let base = block_idx * block_vecs;
+                let mut local = Vec::with_capacity(k.min(64));
+                let mut mi = 0usize;
+                let mut ms = f32::NEG_INFINITY;
+                for (offset, v) in floats.chunks_exact(dim).enumerate() {
+                    let score = dot_product_8way(q_hat, v);
+                    push_topk_candidate(&mut local, &mut mi, &mut ms, k, base + offset, score);
+                }
+                local
+            })
+            .collect();
+        let mut merged = Vec::with_capacity(partials.len() * k);
+        for mut p in partials.drain(..) {
+            merged.append(&mut p);
+        }
+        merged
+    } else {
+        let mut local = Vec::with_capacity(k.min(64));
+        let mut mi = 0usize;
+        let mut ms = f32::NEG_INFINITY;
+        for (idx, v) in slab.normalized_vecs.chunks_exact(dim).enumerate() {
+            if let Some(needle) = filter_lower {
+                if !slab.metadata_lower[idx].contains(needle) {
+                    continue;
+                }
+            }
+            let score = dot_product_8way(q_hat, v);
+            push_topk_candidate(&mut local, &mut mi, &mut ms, k, idx, score);
+        }
+        local
+    };
+
+    winners.sort_by(|a, b| b.1.total_cmp(&a.1));
+    winners.truncate(k);
+    winners
+        .into_iter()
+        .map(|(idx, score)| SemanticMatch {
+            id: slab.ids[idx].clone(),
+            collection: collection.to_string(),
+            text: slab.texts[idx].clone(),
+            metadata: slab.metadata[idx].clone(),
+            score,
+        })
+        .collect()
 }
 
 /// 4-way unrolled L2 norm to break loop-carried FP addition dependencies.

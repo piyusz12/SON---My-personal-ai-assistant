@@ -135,10 +135,20 @@ impl VoiceManager {
         self.barge_in_requested.swap(false, Ordering::SeqCst)
     }
 
-    /// Case-insensitive substring check for the configured wake word.
+    /// Word-boundary case-insensitive check for the configured wake word, including safe
+    /// acoustic homophones (`"sun"`, `"san"`) when `wake_word` is `"son"` (e.g., `faster-whisper base`).
     pub fn contains_wake_word(&self, transcript: &str) -> bool {
-        let clean = transcript.trim().to_ascii_lowercase();
-        clean.contains(&self.config.wake_word.to_ascii_lowercase())
+        let target = self.config.wake_word.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return false;
+        }
+        transcript
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .any(|word| {
+                let lw = word.to_ascii_lowercase();
+                lw == target || (target == "son" && matches!(lw.as_str(), "sun" | "san"))
+            })
     }
 
     /// Record a VAD-endpointed microphone utterance and transcribe it offline.
@@ -346,13 +356,27 @@ mod tests {
         assert!(rms > 0.1);
         assert!(mgr.consume_barge_in());
         assert!(mgr.contains_wake_word("Hey SON, open Notepad"));
+        assert!(mgr.contains_wake_word("Sun, Open Visual Studio Code"));
+        assert!(!mgr.contains_wake_word("It is a sunny personal day"));
 
-        // Verify Hindi without Whisper weights fails honestly instead of faking with English recognizer
+        // Verify Hindi uses a genuine local multilingual backend when available,
+        // or fails honestly instead of faking with the English System.Speech recognizer.
+        let cap = mgr.stt.capability_report();
         let hi_res = mgr.stt.transcribe_pcm16(&vec![0i16; 1600], "hi");
-        assert!(matches!(
-            hi_res,
-            Err(SttError::MissingMultilingualModel(_) | SttError::UnsupportedLanguage(_, _))
-        ));
+        if cap.hindi_hinglish_offline_available {
+            let ok = hi_res.expect("multilingual backend reported ready");
+            assert!(
+                ok.engine.starts_with("whisper_cpp_cli")
+                    || ok.engine.starts_with("faster_whisper_"),
+                "unexpected multilingual engine: {}",
+                ok.engine
+            );
+        } else {
+            assert!(matches!(
+                hi_res,
+                Err(SttError::MissingMultilingualModel(_) | SttError::UnsupportedLanguage(_, _))
+            ));
+        }
 
         // Verify real neural TTS synthesis (Piper ONNX or SAPI) -> WAV -> Offline STT transcription
         let synth = mgr.tts.synthesize("Open notepad please").unwrap();

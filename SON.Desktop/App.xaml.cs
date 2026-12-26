@@ -110,11 +110,34 @@ namespace SON.Desktop
             var mainWindow = _serviceProvider.GetRequiredService<MainWindow>();
             var mainVm = _serviceProvider.GetRequiredService<MainWindowViewModel>();
             var identityVm = _serviceProvider.GetRequiredService<AssistantIdentityViewModel>();
+            var onboardingVm = _serviceProvider.GetRequiredService<OnboardingViewModel>();
+            var privacyVm = _serviceProvider.GetRequiredService<PrivacyPermissionsViewModel>();
+            var providersVm = _serviceProvider.GetRequiredService<ProvidersViewModel>();
             var chatVm = _serviceProvider.GetRequiredService<ChatViewModel>();
-            identityVm.ActiveProfileChanged += (_, rec) =>
+            var homeVm = _serviceProvider.GetRequiredService<HomeViewModel>();
+
+            void SyncShellForProfile(Models.ProfileRecordDto rec, bool switchProfileScope)
             {
-                chatVm.SwitchProfileScope(rec.ProfileId, rec.Identity?.Name);
+                mainVm.ApplyProfileRecord(rec);
+                if (switchProfileScope)
+                {
+                    chatVm.SwitchProfileScope(rec.ProfileId, rec.Identity?.Name);
+                    _ = chatVm.SyncBackendConversationsAsync();
+                }
+                chatVm.SyncAssistantIdentity(rec.Identity?.Name, rec.Identity?.Avatar, rec.OperatingMode);
+                homeVm.SyncProfileIdentity(rec);
+                _ = mainVm.RefreshProfileSelectorAsync();
+            }
+
+            mainVm.ActiveProfileApplied += (_, rec) =>
+            {
+                chatVm.SyncAssistantIdentity(rec.Identity?.Name, rec.Identity?.Avatar, rec.OperatingMode);
+                homeVm.SyncProfileIdentity(rec);
             };
+            identityVm.ActiveProfileChanged += (_, rec) => SyncShellForProfile(rec, switchProfileScope: true);
+            onboardingVm.OnboardingFinished += (_, rec) => SyncShellForProfile(rec, switchProfileScope: true);
+            privacyVm.PrivacyUpdated += (_, rec) => SyncShellForProfile(rec, switchProfileScope: false);
+            providersVm.ExecutionModeChanged += (_, rec) => SyncShellForProfile(rec, switchProfileScope: false);
             var tray = _serviceProvider.GetRequiredService<TrayService>();
             var ipc = _serviceProvider.GetRequiredService<IIpcClient>();
             tray.InitializeTray();
@@ -148,7 +171,13 @@ namespace SON.Desktop
             SafeLogLifecycle("MainWindow shown successfully");
             string? visualQaDir = Array.Find(e.Args, a => a.StartsWith("--visual-qa-dir=", StringComparison.OrdinalIgnoreCase))
                 ?.Split('=', 2)[1];
-            if (!string.IsNullOrWhiteSpace(visualQaDir))
+            string? overlayVerifyDir = Array.Find(e.Args, a => a.StartsWith("--verify-overlay-dir=", StringComparison.OrdinalIgnoreCase))
+                ?.Split('=', 2)[1];
+            if (!string.IsNullOrWhiteSpace(overlayVerifyDir))
+            {
+                _ = RunOverlayVerificationAsync(mainWindow, mainVm, overlayVerifyDir);
+            }
+            else if (!string.IsNullOrWhiteSpace(visualQaDir))
             {
                 _ = RunVisualQaCaptureAsync(mainWindow, mainVm, _serviceProvider.GetRequiredService<IThemeService>(), visualQaDir);
             }
@@ -166,6 +195,127 @@ namespace SON.Desktop
             else
             {
                 _ = mainVm.InitializeAsync();
+            }
+        }
+
+        private static IntPtr GetForegroundWindow() => SON.Desktop.Services.NativeWindowMethods.GetForegroundWindow();
+        private static IntPtr WindowFromPoint(SON.Desktop.Services.NativeWindowMethods.NativePoint pt) => SON.Desktop.Services.NativeWindowMethods.WindowFromPoint(pt);
+        private static IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex) => SON.Desktop.Services.NativeWindowMethods.GetWindowLongPtr64(hWnd, nIndex);
+        private static bool GetWindowRect(IntPtr hWnd, out SON.Desktop.Services.NativeWindowMethods.NativeRect rect) => SON.Desktop.Services.NativeWindowMethods.GetWindowRect(hWnd, out rect);
+        private static uint GetDpiForWindow(IntPtr hWnd) => SON.Desktop.Services.NativeWindowMethods.GetDpiForWindow(hWnd);
+
+        private async System.Threading.Tasks.Task RunOverlayVerificationAsync(
+            MainWindow mainWindow,
+            MainWindowViewModel mainVm,
+            string outDir)
+        {
+            try
+            {
+                Directory.CreateDirectory(outDir);
+                mainVm.Navigate(NavigationPage.LiveComputer);
+                mainWindow.Activate();
+                await System.Threading.Tasks.Task.Delay(600);
+                mainWindow.UpdateLayout();
+
+                var mainHwnd = new System.Windows.Interop.WindowInteropHelper(mainWindow).Handle;
+                GetWindowRect(mainHwnd, out var rect);
+                uint mainDpi = GetDpiForWindow(mainHwnd);
+                var fgBefore = GetForegroundWindow();
+                var dpi = VisualTreeHelper.GetDpi(mainWindow);
+
+                var overlay = new LiveOverlayWindow();
+                var hint = new Models.OverlayHintDto
+                {
+                    Active = true,
+                    Label = "V7.1 Live Overlay Verification",
+                    AppName = "SON.Desktop.exe",
+                    StepText = "Click-through & DPI alignment check",
+                    Opacity = 0.85,
+                    TargetBounds = new Models.WindowBoundsDto
+                    {
+                        Left = rect.Left,
+                        Top = rect.Top,
+                        Right = rect.Right,
+                        Bottom = rect.Bottom,
+                    },
+                };
+                overlay.ApplyHint(enabled: true, opacity: 0.85, captureActive: true, sessionState: "observing", hint: hint);
+                await System.Threading.Tasks.Task.Delay(500);
+                overlay.UpdateLayout();
+
+                var ovHwnd = new System.Windows.Interop.WindowInteropHelper(overlay).Handle;
+                long exStyle = GetWindowLongPtr64(ovHwnd, -20).ToInt64();
+                var fgAfter = GetForegroundWindow();
+                var centerPt = new SON.Desktop.Services.NativeWindowMethods.NativePoint { X = (rect.Left + rect.Right) / 2, Y = (rect.Top + rect.Bottom) / 2 };
+                var hitHwnd = WindowFromPoint(centerPt);
+
+                // Save real desktop screenshot capturing both SON MainWindow (LiveComputerView) & LiveOverlayWindow
+                int pw = Math.Max(1, (int)Math.Round(SystemParameters.VirtualScreenWidth * dpi.DpiScaleX));
+                int ph = Math.Max(1, (int)Math.Round(SystemParameters.VirtualScreenHeight * dpi.DpiScaleY));
+                using (var bmp = new System.Drawing.Bitmap(pw, ph))
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    int ox = (int)Math.Round(SystemParameters.VirtualScreenLeft * dpi.DpiScaleX);
+                    int oy = (int)Math.Round(SystemParameters.VirtualScreenTop * dpi.DpiScaleY);
+                    g.CopyFromScreen(ox, oy, 0, 0, bmp.Size);
+                    bmp.Save(Path.Combine(outDir, "v71_overlay_visible.png"), System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                // Also test instant hide
+                overlay.ApplyHint(enabled: false, opacity: 0.0, captureActive: false, sessionState: "stopped", hint: null);
+                await System.Threading.Tasks.Task.Delay(250);
+                bool visibleAfterHide = overlay.IsVisible;
+
+                using (var bmp = new System.Drawing.Bitmap(pw, ph))
+                using (var g = System.Drawing.Graphics.FromImage(bmp))
+                {
+                    int ox = (int)Math.Round(SystemParameters.VirtualScreenLeft * dpi.DpiScaleX);
+                    int oy = (int)Math.Round(SystemParameters.VirtualScreenTop * dpi.DpiScaleY);
+                    g.CopyFromScreen(ox, oy, 0, 0, bmp.Size);
+                    bmp.Save(Path.Combine(outDir, "v71_overlay_hidden.png"), System.Drawing.Imaging.ImageFormat.Png);
+                }
+
+                // Resize verification
+                double origW = mainWindow.Width;
+                double origH = mainWindow.Height;
+                mainWindow.Width = 1100;
+                mainWindow.Height = 720;
+                await System.Threading.Tasks.Task.Delay(250);
+                GetWindowRect(mainHwnd, out var resizedRect);
+                mainWindow.Width = origW;
+                mainWindow.Height = origH;
+
+                var report = new
+                {
+                    dpi_scale_x = dpi.DpiScaleX,
+                    dpi_scale_y = dpi.DpiScaleY,
+                    window_dpi = mainDpi,
+                    virtual_screen_dip = new { SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight },
+                    main_hwnd = mainHwnd.ToInt64(),
+                    main_rect_px = new { rect.Left, rect.Top, rect.Right, rect.Bottom, width = rect.Right - rect.Left, height = rect.Bottom - rect.Top },
+                    main_wpf_dip = new { mainWindow.ActualWidth, mainWindow.ActualHeight },
+                    resized_rect_px = new { width = resizedRect.Right - resizedRect.Left, height = resizedRect.Bottom - resizedRect.Top },
+                    overlay_hwnd = ovHwnd.ToInt64(),
+                    ex_style_hex = $"0x{exStyle:X}",
+                    ws_ex_transparent = (exStyle & 0x20) != 0,
+                    ws_ex_layered = (exStyle & 0x80000) != 0,
+                    ws_ex_noactivate = (exStyle & 0x08000000) != 0,
+                    ws_ex_toolwindow = (exStyle & 0x80) != 0,
+                    focus_preserved = fgBefore == fgAfter,
+                    hit_hwnd = hitHwnd.ToInt64(),
+                    click_through_passed = hitHwnd != ovHwnd && hitHwnd != IntPtr.Zero,
+                    visible_after_hide = visibleAfterHide,
+                };
+                File.WriteAllText(Path.Combine(outDir, "v71_overlay_report.json"), System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                overlay.Close();
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(Path.Combine(outDir, "v71_overlay_error.txt"), ex.ToString());
+            }
+            finally
+            {
+                Shutdown(0);
             }
         }
 
@@ -327,6 +477,7 @@ namespace SON.Desktop
             services.AddSingleton<MyWorkViewModel>();
             services.AddSingleton<GoalsProjectsViewModel>();
             services.AddSingleton<ChatViewModel>();
+            services.AddSingleton<LiveComputerViewModel>();
             services.AddSingleton<VoiceViewModel>();
             services.AddSingleton<MemoryViewModel>();
             services.AddSingleton<OnboardingViewModel>();
@@ -360,6 +511,7 @@ namespace SON.Desktop
                     NavigationPage.MyWork => sp.GetRequiredService<MyWorkViewModel>(),
                     NavigationPage.GoalsProjects => sp.GetRequiredService<GoalsProjectsViewModel>(),
                     NavigationPage.Chat => sp.GetRequiredService<ChatViewModel>(),
+                    NavigationPage.LiveComputer => sp.GetRequiredService<LiveComputerViewModel>(),
                     NavigationPage.Voice => sp.GetRequiredService<VoiceViewModel>(),
                     NavigationPage.Memory => sp.GetRequiredService<MemoryViewModel>(),
                     NavigationPage.Onboarding => sp.GetRequiredService<OnboardingViewModel>(),
@@ -398,6 +550,7 @@ namespace SON.Desktop
             SafeLogLifecycle($"OnExit called with exit code {e.ApplicationExitCode}");
             if (_serviceProvider != null)
             {
+                _serviceProvider.GetService<LiveComputerViewModel>()?.Dispose();
                 _serviceProvider.GetService<IBackendProcessManager>()?.Dispose();
                 _serviceProvider.GetService<IIpcClient>()?.Dispose();
                 _serviceProvider.GetService<TrayService>()?.Dispose();

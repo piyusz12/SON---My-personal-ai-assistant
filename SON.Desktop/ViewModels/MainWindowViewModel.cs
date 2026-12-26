@@ -135,7 +135,7 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty]
         private int pendingApprovalBadgeCount = 0;
 
-        public NotificationCenterService? NotificationCenter => _notificationCenter;
+        public event EventHandler<ProfileRecordDto>? ActiveProfileApplied;
         public ConfirmationService? Confirmation => _confirmationService;
 
         public ObservableCollection<CommandPaletteItem> AllCommands { get; } = new();
@@ -212,6 +212,13 @@ namespace SON.Desktop.ViewModels
                     }
                 });
             };
+            _ipcClient.ActiveModelChanged += (_, model) =>
+            {
+                if (!string.IsNullOrWhiteSpace(model))
+                {
+                    RunOnUi(() => ActiveModel = model);
+                }
+            };
 
             _backendProcessManager.BackendExited += (_, exitCode) =>
             {
@@ -232,6 +239,7 @@ namespace SON.Desktop.ViewModels
                 NavigationPage.MyWork => ("My Work & Approvals", "Pending human approvals, overdue goals, runtime posture, and artifact verification"),
                 NavigationPage.GoalsProjects => ("Goals & Projects", "Active workspaces, milestones, completion progress, and Goal-to-Plan execution"),
                 NavigationPage.Chat => ("Chat", "Local conversation workspace with tool transparency and code blocks"),
+                NavigationPage.LiveComputer => ("Live Computer", "Real-time desktop perception, voice interruption, click-through overlay & emergency STOP"),
                 NavigationPage.Voice => ("Voice", "Hands-free local WASAPI speech recognition and neural playback"),
                 NavigationPage.Memory => ("Memory", "Persistent structured SQLite knowledge and recalled facts"),
                 NavigationPage.Onboarding => ("Setup Wizard", "Personalize assistant identity, intelligence mode, and privacy"),
@@ -334,6 +342,7 @@ namespace SON.Desktop.ViewModels
             AllCommands.Add(new CommandPaletteItem { Title = "My Work & Approvals", Subtitle = "Pending decisions, overdue items & artifact verifier", Category = "Primary", Shortcut = "", IconKey = "GeometryTasks", ExecuteAction = () => Navigate(NavigationPage.MyWork) });
             AllCommands.Add(new CommandPaletteItem { Title = "Goals & Projects", Subtitle = "Projects, goals, milestones & execution plans", Category = "Primary", Shortcut = "", IconKey = "GeometryWorkflows", ExecuteAction = () => Navigate(NavigationPage.GoalsProjects) });
             AllCommands.Add(new CommandPaletteItem { Title = "Chat", Subtitle = "Conversational workspace & tool results", Category = "Primary", Shortcut = "Ctrl+2", IconKey = "GeometryChat", ExecuteAction = () => Navigate(NavigationPage.Chat) });
+            AllCommands.Add(new CommandPaletteItem { Title = "Live Computer", Subtitle = "Real-time screen observation, voice interruption & STOP kill switch", Category = "Primary", Shortcut = "", IconKey = "GeometryComputerUse", ExecuteAction = () => Navigate(NavigationPage.LiveComputer) });
             AllCommands.Add(new CommandPaletteItem { Title = "Voice", Subtitle = "Local STT, TTS & microphone controls", Category = "Primary", Shortcut = "Ctrl+3", IconKey = "GeometryVoice", ExecuteAction = () => Navigate(NavigationPage.Voice) });
             AllCommands.Add(new CommandPaletteItem { Title = "Memory", Subtitle = "Persistent facts & search", Category = "Primary", Shortcut = "Ctrl+4", IconKey = "GeometryMemory", ExecuteAction = () => Navigate(NavigationPage.Memory) });
             AllCommands.Add(new CommandPaletteItem { Title = "Assistant & Profiles", Subtitle = "Switch profile, rename assistant & customize style", Category = "Personalization", Shortcut = "", IconKey = "GeometryHome", ExecuteAction = () => Navigate(NavigationPage.AssistantIdentity) });
@@ -702,6 +711,9 @@ namespace SON.Desktop.ViewModels
             if (ready) await PollShellContextOnceAsync();
         }
 
+        /// <summary>Updates shell identity chrome from an updated profile record cleanly on the UI thread.</summary>
+        public void ApplyProfileRecord(ProfileRecordDto rec) => RunOnUi(() => ApplyActiveProfileToShell(rec));
+
         private void ApplyActiveProfileToShell(ProfileRecordDto activeProf)
         {
             ActiveProfileId = activeProf.ProfileId;
@@ -715,12 +727,7 @@ namespace SON.Desktop.ViewModels
                 _ => "Local Only"
             };
             WindowTitle = $"SON · {ActiveAssistantName}";
-            try
-            {
-                var chat = App.Services?.GetService(typeof(ChatViewModel)) as ChatViewModel;
-                chat?.SyncAssistantIdentity(ActiveAssistantName, ActiveAvatarId, activeProf.OperatingMode);
-            }
-            catch { }
+            ActiveProfileApplied?.Invoke(this, activeProf);
         }
 
         public async Task RefreshProfileSelectorAsync()

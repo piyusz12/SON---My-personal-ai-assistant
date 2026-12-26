@@ -12,6 +12,7 @@
 use crate::automation_handlers::dispatch_automation_action;
 use crate::computer_use_handlers::dispatch_computer_use_action;
 use crate::diagnostics::{export_support_bundle, preview_support_bundle};
+use crate::live_handlers::dispatch_live_action;
 use crate::python_handlers::dispatch_python_action;
 use crate::v5_handlers::dispatch_v5_action;
 use crate::workflow_handlers::dispatch_workflow_action;
@@ -267,11 +268,23 @@ impl ProtocolDispatcher {
                         "stream_id": stream_id,
                         "request_id": request_id,
                     })),
-                    Err(resp) => Ok(json!({
-                        "status": resp.status,
-                        "response": resp.response_text,
-                        "error": resp.error,
-                    })),
+                    Err(resp) => {
+                        let duration_ms = resp
+                            .execution_metadata
+                            .get("duration_ms")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
+                        Ok(json!({
+                            "status": resp.status,
+                            "response": resp.response_text,
+                            "tool_results": resp.tool_results,
+                            "pending_approval": resp.pending_approval,
+                            "execution_metadata": resp.execution_metadata,
+                            "error": resp.error,
+                            "duration_ms": duration_ms,
+                            "session_id": payload.get("session_id"),
+                        }))
+                    }
                 }
             }
 
@@ -1164,6 +1177,10 @@ impl ProtocolDispatcher {
                 dispatch_python_action(orch, a, payload, request_id).await
             }
 
+            a if a.starts_with("live.") => {
+                dispatch_live_action(orch, a, payload, request_id).await
+            }
+
             "runtime.lifecycle_status" => Ok(json!({
                 "status": "SUCCESS",
                 "lifecycle": orch.runtime_lifecycle_snapshot(),
@@ -1211,7 +1228,8 @@ impl ProtocolDispatcher {
                 || a.starts_with("project.")
                 || a.starts_with("goal.")
                 || a.starts_with("research.")
-                || a.starts_with("monitoring.") =>
+                || a.starts_with("monitoring.")
+                || a.starts_with("coworker.") =>
             {
                 dispatch_v5_action(orch, a, payload, request_id).await
             }

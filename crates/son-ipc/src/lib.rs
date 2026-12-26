@@ -12,6 +12,7 @@ pub mod computer_use_handlers;
 pub mod diagnostics;
 pub mod dispatcher;
 pub mod http_api;
+pub mod live_handlers;
 pub mod named_pipe;
 pub mod python_handlers;
 pub mod v5_handlers;

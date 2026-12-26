@@ -38,6 +38,40 @@ const MODELS_CACHE_TTL_SECS: f64 = 5.0;
 const EMBED_CACHE_CAPACITY: usize = 1024;
 const MAX_CACHED_EMBED_TEXT_BYTES: usize = 256 * 1024;
 const EMBED_API_VERSION: &str = "api/embed/v1";
+const DEFAULT_CHAT_KEEP_ALIVE: &str = "15m";
+const DEFAULT_EMBED_KEEP_ALIVE: &str = "60s";
+
+fn is_loopback_base_url(base_url: &str) -> bool {
+    let host_part = base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(base_url)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let host = if let Some(rest) = host_part.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host_part.split(':').next().unwrap_or_default()
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+#[derive(Deserialize)]
+struct StreamNdjsonMessage {
+    #[serde(default, deserialize_with = "de_null_string")]
+    content: String,
+    #[serde(default, deserialize_with = "de_null_vec")]
+    tool_calls: Vec<OllamaToolCall>,
+}
+
+#[derive(Deserialize)]
+struct StreamNdjsonChunk {
+    #[serde(default)]
+    message: Option<StreamNdjsonMessage>,
+    #[serde(default)]
+    done: bool,
+}
 
 /// Typed failures raised while communicating with the local Ollama server.
 #[derive(Debug, Error)]
@@ -237,8 +271,9 @@ impl std::fmt::Debug for OllamaClient {
 impl OllamaClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let clean = base_url.into().trim_end_matches('/').to_string();
+        let connect_ms = if is_loopback_base_url(&clean) { 250 } else { 600 };
         let http = Client::builder()
-            .connect_timeout(Duration::from_millis(600))
+            .connect_timeout(Duration::from_millis(connect_ms))
             .timeout(Duration::from_secs(120))
             .redirect(reqwest::redirect::Policy::none())
             .tcp_nodelay(true)
@@ -292,10 +327,15 @@ impl OllamaClient {
                 }
             }
         }
+        let probe_ms = if is_loopback_base_url(&self.base_url) {
+            300
+        } else {
+            900
+        };
         let ok = self
             .http
             .get(format!("{}/api/tags", self.base_url))
-            .timeout(Duration::from_millis(900))
+            .timeout(Duration::from_millis(probe_ms))
             .send()
             .await
             .is_ok_and(|r| r.status().is_success());
@@ -562,6 +602,7 @@ impl OllamaClient {
             let payload = json!({
                 "model": model,
                 "input": leader_texts,
+                "keep_alive": DEFAULT_EMBED_KEEP_ALIVE,
             });
             let resp_res = self.post_json_with_retry("/api/embed", &payload).await;
             let body = match resp_res {
@@ -685,6 +726,7 @@ impl OllamaClient {
             "model": req.model,
             "messages": req.messages,
             "stream": false,
+            "keep_alive": DEFAULT_CHAT_KEEP_ALIVE,
             "options": {
                 "temperature": req.temperature,
                 "num_ctx": req.num_ctx,
@@ -715,6 +757,57 @@ impl OllamaClient {
         })
     }
 
+    /// Best-effort pre-warm of an Ollama model into VRAM without generating output tokens.
+    pub async fn warm_model(&self, model: &str, keep_alive: &str) -> Result<(), OllamaError> {
+        let payload = json!({
+            "model": model,
+            "messages": [],
+            "keep_alive": keep_alive,
+        });
+        let resp = self
+            .http
+            .post(format!("{}/api/chat", self.base_url))
+            .timeout(Duration::from_secs(60))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| OllamaError::Unreachable(e.to_string()))?;
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(OllamaError::ApiError(code, txt));
+        }
+        Ok(())
+    }
+
+    /// Best-effort immediate VRAM unload of a model (`keep_alive: 0`) so an 8 GB GPU avoids heavy-model contention.
+    pub async fn unload_model(&self, model: &str) -> Result<(), OllamaError> {
+        let payload = json!({
+            "model": model,
+            "messages": [],
+            "keep_alive": 0,
+        });
+        let timeout_ms = if is_loopback_base_url(&self.base_url) {
+            500
+        } else {
+            1500
+        };
+        let resp = self
+            .http
+            .post(format!("{}/api/chat", self.base_url))
+            .timeout(Duration::from_millis(timeout_ms))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| OllamaError::Unreachable(e.to_string()))?;
+        if !resp.status().is_success() {
+            let code = resp.status().as_u16();
+            let txt = resp.text().await.unwrap_or_default();
+            return Err(OllamaError::ApiError(code, txt));
+        }
+        Ok(())
+    }
+
     /// Stream NDJSON `/api/chat` chunks incrementally to `tx` while accumulating final response & tool calls.
     pub async fn chat_stream(
         &self,
@@ -727,6 +820,7 @@ impl OllamaClient {
             "model": req.model,
             "messages": req.messages,
             "stream": true,
+            "keep_alive": DEFAULT_CHAT_KEEP_ALIVE,
             "options": {
                 "temperature": req.temperature,
                 "num_ctx": req.num_ctx,
@@ -753,8 +847,8 @@ impl OllamaClient {
         }
 
         let mut stream = resp.bytes_stream();
-        let mut buf = Vec::<u8>::new();
-        let mut full_content = String::new();
+        let mut buf = Vec::<u8>::with_capacity(4096);
+        let mut full_content = String::with_capacity(512);
         let mut tool_calls = Vec::new();
 
         while let Some(chunk_res) = stream.next().await {
@@ -764,31 +858,41 @@ impl OllamaClient {
             let mut cursor = 0usize;
             while let Some(rel_pos) = buf[cursor..].iter().position(|&b| b == b'\n') {
                 let end_pos = cursor + rel_pos;
-                let line = String::from_utf8_lossy(&buf[cursor..end_pos]);
+                let line_slice = &buf[cursor..end_pos];
                 cursor = end_pos + 1;
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(obj) = serde_json::from_str::<Value>(trimmed) {
-                    let msg_val = obj.get("message");
-                    let token = msg_val
-                        .and_then(|m| m.get("content"))
-                        .and_then(|c| c.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    if !token.is_empty() && ttft_ms.is_none() {
-                        ttft_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
-                    }
-                    full_content.push_str(&token);
-                    if let Some(tc_val) = msg_val.and_then(|m| m.get("tool_calls")) {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<Vec<OllamaToolCall>>(tc_val.clone())
-                        {
-                            tool_calls.extend(parsed);
+                let parsed = match std::str::from_utf8(line_slice) {
+                    Ok(s) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            continue;
                         }
+                        serde_json::from_str::<StreamNdjsonChunk>(trimmed)
                     }
-                    let done = obj.get("done").and_then(|v| v.as_bool()).unwrap_or(false);
+                    Err(_) => {
+                        let lossy = String::from_utf8_lossy(line_slice);
+                        let trimmed = lossy.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        serde_json::from_str::<StreamNdjsonChunk>(trimmed)
+                    }
+                };
+                if let Ok(obj) = parsed {
+                    let token = if let Some(msg) = obj.message {
+                        if !msg.content.is_empty() {
+                            if ttft_ms.is_none() {
+                                ttft_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+                            }
+                            full_content.push_str(&msg.content);
+                        }
+                        if !msg.tool_calls.is_empty() {
+                            tool_calls.extend(msg.tool_calls);
+                        }
+                        msg.content
+                    } else {
+                        String::new()
+                    };
+                    let done = obj.done;
                     let _ = tx
                         .send(StreamChunk {
                             token,

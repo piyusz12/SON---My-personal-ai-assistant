@@ -63,7 +63,7 @@ impl WorkflowMemoryBridge {
     /// and explicit user preferences. Never loads entire conversation dumps.
     pub async fn retrieve_planning_context(
         &self,
-        objective: &str,
+        _objective: &str,
         limit: usize,
     ) -> WorkflowPlanningContext {
         let lim = limit.clamp(1, 10);
@@ -94,25 +94,9 @@ impl WorkflowMemoryBridge {
             ctx.user_preferences = prefs.into_iter().map(|f| f.fact).collect();
         }
 
-        // Semantic recall if local Ollama embedder is reachable; skip gracefully if offline.
-        if !objective.trim().is_empty() && self.ollama.is_healthy().await {
-            if let Ok(mut embs) = self
-                .ollama
-                .embed(&self.embed_model, &[objective.to_string()])
-                .await
-            {
-                if let Some(emb) = embs.pop() {
-                    if let Ok(matches) = self.memory.vectors.query("facts", &emb, lim) {
-                        for m in matches.into_iter().filter(|m| m.score >= 0.50) {
-                            if !ctx.related_outcomes.contains(&m.text) {
-                                ctx.related_outcomes.push(m.text);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
+        // Note: intentionally skip inline `ollama.embed` during planning context lookup so
+        // `OLLAMA_MAX_LOADED_MODELS=1` on 8 GB VRAM GPUs never evicts the resident planner model
+        // (saving ~5s reload thrashing per planning pass while keeping structured facts recall active).
         ctx.related_outcomes.truncate(lim);
         ctx
     }
@@ -161,7 +145,8 @@ impl WorkflowMemoryBridge {
         let safe_reason = truncate_chars(&redact_secrets_str(reason), 180);
         let safe_obj = truncate_chars(&redact_secrets_str(&workflow.objective), 100);
         let fact = format!("Workflow failure on '{safe_obj}': {safe_reason}");
-        let _ = self.store_distilled_fact(&fact, CAT_WORKFLOW_FAILURE).await;
+        // Store structured failure lesson directly without swapping out the active planner model for embeddings.
+        let _ = self.memory.remember_fact(&fact, CAT_WORKFLOW_FAILURE);
         let _ = self.memory.structured.log_episodic_event(
             "workflow_failed",
             &json!({

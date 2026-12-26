@@ -212,26 +212,50 @@ namespace SON.Desktop.ViewModels
                 {
                     EnglishAvailable = sttResp.Capabilities.EnglishOfflineAvailable;
                     HindiHinglishAvailable = sttResp.Capabilities.HindiHinglishOfflineAvailable;
+                    var backend = sttResp.Capabilities.ActiveMultilingualBackend;
+                    var fwModel = sttResp.Capabilities.FasterWhisperModel;
+                    var micSuffix = sttResp.Capabilities.MicrophoneDevicesCount > 0
+                        ? $" · {sttResp.Capabilities.MicrophoneDevicesCount} mic(s)"
+                        : " · no mic detected";
                     SelectedSttEngine = HindiHinglishAvailable
-                        ? "Whisper CLI Multilingual + Windows System.Speech (EN)"
-                        : "Windows System.Speech (EN-US / EN-IN)";
+                        ? backend == "faster_whisper_python"
+                            ? $"faster-whisper ({fwModel ?? "local"}) + Windows System.Speech{micSuffix}"
+                            : $"Whisper CLI Multilingual + Windows System.Speech (EN){micSuffix}"
+                        : $"Windows System.Speech (EN-US / EN-IN){micSuffix}";
                 }
 
                 VoiceStateLabel = IsRecording ? "Listening" : (IsSpeaking ? "Speaking" : "Idle");
-                UpdateLanguageHonestyNotice(sttResp?.Capabilities.ProvisioningGuide);
+                UpdateLanguageHonestyNotice(sttResp?.Capabilities);
             });
         }
 
         /// <summary>Updates the UI availability notice so unprovisioned offline language packs are clearly disclosed.</summary>
-        private void UpdateLanguageHonestyNotice(string? guide = null)
+        private void UpdateLanguageHonestyNotice(SttCapabilityReportDto? cap = null)
         {
             if (SelectedLanguage.Contains("Hindi", StringComparison.OrdinalIgnoreCase))
             {
-                LanguageAvailabilityNote = HindiHinglishAvailable
-                    ? "Hindi/Hinglish Whisper GGML model is installed and ready for offline transcription."
-                    : (string.IsNullOrWhiteSpace(guide)
+                if (HindiHinglishAvailable)
+                {
+                    if (cap?.ActiveMultilingualBackend == "faster_whisper_python")
+                    {
+                        var models = cap.FasterWhisperAvailableModels.Count > 0
+                            ? string.Join(", ", cap.FasterWhisperAvailableModels)
+                            : (cap.FasterWhisperModel ?? "local");
+                        LanguageAvailabilityNote =
+                            $"Hindi/Hinglish ready offline via faster-whisper ({cap.FasterWhisperModel ?? "local"}; cached: {models}).";
+                    }
+                    else
+                    {
+                        LanguageAvailabilityNote = "Hindi/Hinglish Whisper GGML model is installed and ready for offline transcription.";
+                    }
+                }
+                else
+                {
+                    var guide = cap?.ProvisioningGuide;
+                    LanguageAvailabilityNote = string.IsNullOrWhiteSpace(guide)
                         ? "Hindi/Hinglish Whisper GGML model is NOT installed. SON will NOT silently substitute English."
-                        : $"Unavailable: Hindi/Hinglish model missing. {guide}");
+                        : $"Unavailable: Hindi/Hinglish model missing. {guide}";
+                }
             }
             else
             {

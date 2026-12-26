@@ -245,6 +245,30 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("message")]
         public string? Message { get; set; }
+
+        [JsonPropertyName("provider_id")]
+        public string? ProviderId { get; set; }
+
+        [JsonPropertyName("model")]
+        public string? Model { get; set; }
+
+        [JsonPropertyName("is_local")]
+        public bool? IsLocal { get; set; }
+
+        [JsonPropertyName("assistant_name")]
+        public string? AssistantName { get; set; }
+
+        [JsonPropertyName("operating_mode")]
+        public string? OperatingMode { get; set; }
+
+        [JsonPropertyName("estimated_cost_usd")]
+        public double? EstimatedCostUsd { get; set; }
+
+        [JsonPropertyName("duration_ms")]
+        public double? DurationMs { get; set; }
+
+        [JsonPropertyName("status")]
+        public string? Status { get; set; }
     }
 
     /// <summary>Long-poll batch envelope returned by <c>chat_stream_next</c>.</summary>
@@ -546,6 +570,21 @@ namespace SON.Desktop.Models
 
         [JsonPropertyName("provisioning_guide")]
         public string? ProvisioningGuide { get; set; }
+
+        [JsonPropertyName("faster_whisper_python")]
+        public string? FasterWhisperPython { get; set; }
+
+        [JsonPropertyName("faster_whisper_model")]
+        public string? FasterWhisperModel { get; set; }
+
+        [JsonPropertyName("faster_whisper_available_models")]
+        public List<string> FasterWhisperAvailableModels { get; set; } = new();
+
+        [JsonPropertyName("active_multilingual_backend")]
+        public string? ActiveMultilingualBackend { get; set; }
+
+        [JsonPropertyName("microphone_devices_count")]
+        public int MicrophoneDevicesCount { get; set; }
     }
 
     /// <summary>Response wrapper for <c>stt_capabilities</c> including Windows SAPI voices.</summary>

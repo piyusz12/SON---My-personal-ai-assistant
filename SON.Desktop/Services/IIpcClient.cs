@@ -32,6 +32,13 @@ namespace SON.Desktop.Services
         /// <summary>Raised when the primary IPC pipe transitions between connected and disconnected states.</summary>
         event EventHandler<bool>? ConnectionChanged;
 
+        /// <summary>Raised whenever the backend active LLM model changes (handshake, model_list, or model_set).</summary>
+        event EventHandler<string>? ActiveModelChanged
+        {
+            add { }
+            remove { }
+        }
+
         Task<bool> ConnectAsync(CancellationToken cancellationToken = default);
         Task DisconnectAsync();
 
@@ -115,6 +122,7 @@ namespace SON.Desktop.Services
             string? outputDevice = null,
             bool speakResponse = true,
             string agentMode = "task",
+            bool autoChat = true,
             CancellationToken cancellationToken = default)
         {
             var (ok, tr, rep) = await VoiceListenAsync(maxSeconds, cancellationToken);
@@ -203,7 +211,49 @@ namespace SON.Desktop.Services
         Task<ArtifactVerificationDto?> VerifyArtifactAsync(string path, CancellationToken cancellationToken = default);
         Task<List<ConversationRecordDto>> ListConversationsAsync(CancellationToken cancellationToken = default);
         Task<ConversationRecordDto?> CreateConversationAsync(string? title = null, string? projectId = null, string? goalId = null, CancellationToken cancellationToken = default);
+        Task<List<ConversationMessageRecordDto>> GetConversationMessagesAsync(string conversationId, int limit = 100, CancellationToken cancellationToken = default) => Task.FromResult(new List<ConversationMessageRecordDto>());
+        Task<bool> RenameConversationAsync(string conversationId, string title, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<bool> ArchiveConversationAsync(string conversationId, bool archived = true, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<bool> DeleteConversationAsync(string conversationId, CancellationToken cancellationToken = default) => Task.FromResult(false);
         Task<bool> SetRuntimePostureAsync(string posture, CancellationToken cancellationToken = default);
+
+        // SON V7.0 Live Computer Intelligence IPC Operations (default impls preserve MockIpcClient compatibility)
+        Task<LiveSessionSnapshotDto?> GetLiveStatusAsync(CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<List<MonitorDescriptorDto>> ListLiveMonitorsAsync(CancellationToken cancellationToken = default) => Task.FromResult(new List<MonitorDescriptorDto>());
+        Task<List<LiveSessionSummaryDto>> ListLiveSessionsAsync(int limit = 20, CancellationToken cancellationToken = default) => Task.FromResult(new List<LiveSessionSummaryDto>());
+        Task<LiveSessionSnapshotDto?> StartLiveSessionAsync(LiveCaptureSettingsDto? captureSettings = null, LiveAudioSettingsDto? audioSettings = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<LiveSessionSnapshotDto?> PauseLiveSessionAsync(string? reason = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+
+        // SON V8.0 Autonomous Coworker Project Workspace IPC Operations
+        Task<ProjectDetailDto?> GetProjectDetailAsync(string projectId, CancellationToken cancellationToken = default) => Task.FromResult<ProjectDetailDto?>(null);
+        Task<bool> SetProjectLifecycleAsync(string projectId, string action, string? summary = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<ProjectDto?> UpdateProjectAutonomyAsync(string projectId, int autonomyLevel, CancellationToken cancellationToken = default) => Task.FromResult<ProjectDto?>(null);
+        Task<ProjectPlanDraftDto?> PlanProjectAsync(string projectId, bool persist = true, CancellationToken cancellationToken = default) => Task.FromResult<ProjectPlanDraftDto?>(null);
+        Task<ProjectArtifactDto?> AttachProjectArtifactAsync(string projectId, string path, string kind = "file", CancellationToken cancellationToken = default) => Task.FromResult<ProjectArtifactDto?>(null);
+        Task<ProjectDecisionDto?> AddProjectDecisionAsync(string projectId, string title, string rationale, CancellationToken cancellationToken = default) => Task.FromResult<ProjectDecisionDto?>(null);
+        Task<bool> ReconcileProjectAsync(string projectId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<ProactiveDigestDto?> GetProactiveDigestAsync(CancellationToken cancellationToken = default) => Task.FromResult<ProactiveDigestDto?>(null);
+        Task<string?> ExecuteProjectTaskAsync(string projectId, string taskId, bool hasExplicitApproval = false, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        Task<bool> ApproveProjectTaskAsync(string projectId, string taskId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<bool> RejectProjectTaskAsync(string projectId, string taskId, string? reason = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<string?> RetryProjectTaskAsync(string projectId, string taskId, CancellationToken cancellationToken = default) => Task.FromResult<string?>(null);
+        Task<bool> VerifyProjectTaskAsync(string projectId, string taskId, string? artifactPath = null, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<bool> CancelProjectTaskAsync(string projectId, string taskId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<bool> AddProjectMemoryAsync(string projectId, string fact, string memoryScope = "project_knowledge", bool pinned = false, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<bool> DeleteProjectMemoryAsync(string projectId, long memoryId, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<ProactiveSettingsDto?> GetProactiveSettingsAsync(CancellationToken cancellationToken = default) => Task.FromResult<ProactiveSettingsDto?>(null);
+        Task<bool> UpdateProactiveSettingsAsync(ProactiveSettingsDto settings, CancellationToken cancellationToken = default) => Task.FromResult(false);
+        Task<LiveSessionSnapshotDto?> ResumeLiveSessionAsync(CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<LiveSessionSnapshotDto?> TakeLiveControlAsync(string? reason = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<LiveSessionSnapshotDto?> StopLiveSessionAsync(string? reason = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<LiveKillResultDto?> TriggerLiveKillSwitchAsync(string? reason = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveKillResultDto?>(null);
+        Task<LiveSessionSnapshotDto?> RecoverLiveSessionAsync(CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<LiveSessionSnapshotDto?> UpdateLiveSettingsAsync(LiveCaptureSettingsDto? captureSettings, LiveAudioSettingsDto? audioSettings, CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(null);
+        Task<LivePreviewFrameDto?> GetLivePreviewAsync(CancellationToken cancellationToken = default) => Task.FromResult<LivePreviewFrameDto?>(null);
+        Task<DesktopObservationDto?> ObserveLiveOnceAsync(bool capturePixels = true, bool useVisionModel = false, CancellationToken cancellationToken = default) => Task.FromResult<DesktopObservationDto?>(null);
+        Task<PartialPreparationDto?> SendLivePartialTranscriptAsync(string text, CancellationToken cancellationToken = default) => Task.FromResult<PartialPreparationDto?>(null);
+        Task<LiveTaskResultDto?> SendLiveVoiceCommandAsync(string text, CancellationToken cancellationToken = default) => Task.FromResult<LiveTaskResultDto?>(null);
+        Task<LiveTaskResultDto?> SubmitLiveTaskAsync(string goal, string? conversationId = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveTaskResultDto?>(null);
     }
 }
 

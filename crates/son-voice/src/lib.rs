@@ -5,6 +5,7 @@
 //! Windows `System.Speech`), and neural/SAPI speech synthesis with barge-in.
 
 pub mod audio;
+pub mod live_voice;
 pub mod manager;
 pub mod speech_ext;
 pub mod stt;
@@ -16,6 +17,10 @@ pub use audio::{
     play_pcm_i16_interruptible, play_pcm_i16_interruptible_on_device, record_utterance_pcm_i16,
     record_utterance_pcm_i16_on_device, recover_audio_devices, AudioDeviceSummary, AudioError,
     AudioRecoveryReport,
+};
+pub use live_voice::{
+    detect_voice_interruption, EchoSuppressionGuard, LiveUtteranceTracker, LiveUtteranceUpdate,
+    UtteranceStage, VoiceInterruptionCommand,
 };
 pub use manager::{VoiceConfig, VoiceManager, VoiceSpeakOutcome, VoiceState, VoiceTurnResult};
 pub use speech_ext::{

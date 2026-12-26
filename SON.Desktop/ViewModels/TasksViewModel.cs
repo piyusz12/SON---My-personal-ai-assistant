@@ -89,7 +89,7 @@ namespace SON.Desktop.ViewModels
             catch { }
         }
 
-        /// <summary>Executes a quick 3-step preflight, backend command, and verification sequence for <see cref="NewGoalInput"/>.</summary>
+        /// <summary>Executes the user's objective through the Rust backend workflow engine, agent orchestrator, or allowlisted CLI.</summary>
         [RelayCommand]
         public async Task ExecuteNewTaskAsync()
         {
@@ -100,89 +100,168 @@ namespace SON.Desktop.ViewModels
             CurrentStatus = "Executing";
             ProgressPercent = 5;
             TaskGoal = goal;
-            TaskTitle = $"Workflow: {goal}";
+            TaskTitle = $"Task: {goal}";
             Steps.Clear();
             AuditTrace.Clear();
 
-            StatusMessage = "Decomposing goal into verified execution steps...";
-            AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [PLAN] Initializing execution plan for objective: '{goal}'");
+            StatusMessage = "Connecting and planning objective with SON Rust backend...";
+            AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [PLAN] Submitting objective: '{goal}'");
 
             var totalSw = Stopwatch.StartNew();
 
             try
             {
+                if (!_ipcClient.IsConnected && !await _ipcClient.ConnectAsync())
+                {
+                    CurrentStatus = "Offline";
+                    StatusMessage = "Backend IPC offline — connect the SON Rust backend before executing tasks.";
+                    AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [OFFLINE] Backend IPC disconnected.");
+                    return;
+                }
+
                 // Step 1: Environment & Policy Pre-Flight
+                var s1Timer = Stopwatch.StartNew();
+                var profile = await _ipcClient.GetActiveProfileAsync();
+                s1Timer.Stop();
+
                 var step1 = new AgentTaskStep
                 {
                     StepNumber = 1,
-                    Title = "Environment & Zero-Trust Pre-Flight",
-                    Description = "Verifying native Rust runtime, Ollama service, and IPC pipe availability.",
-                    Status = "Running",
-                    Duration = "...",
-                    ToolUsed = "system_preflight"
+                    Title = "Profile & Policy Pre-Flight",
+                    Description = "Resolving active assistant profile, operating mode, and model routing.",
+                    Status = "Completed",
+                    Duration = $"{s1Timer.ElapsedMilliseconds}ms",
+                    ToolUsed = "profile.get_active",
+                    Output = profile != null
+                        ? $"✓ Profile '{profile.Identity.Name}' ({profile.OperatingMode}), Model: {_ipcClient.ActiveModel ?? "default"}"
+                        : $"✓ Backend online (Model: {_ipcClient.ActiveModel ?? "default"})"
                 };
                 Steps.Add(step1);
+                AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [STEP 1] Pre-flight completed in {step1.Duration}");
+                ProgressPercent = 25;
 
-                var s1Timer = Stopwatch.StartNew();
-                bool backendOnline = _ipcClient.IsConnected;
-                s1Timer.Stop();
-
-                step1.Duration = $"{s1Timer.ElapsedMilliseconds}ms";
-                step1.Status = "Completed";
-                step1.Output = backendOnline
-                    ? $"✓ Local backend online: Model {_ipcClient.ActiveModel}"
-                    : "• Local backend offline. Proceeding with local OS execution.";
-                AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [STEP 1] Environment verified in {step1.Duration}");
-                ProgressPercent = 35;
-
-                // Step 2: Execute Goal via Shell or Agent
-                var step2 = new AgentTaskStep
+                // Explicit allowlisted CLI shortcuts (`git ...`, `docker ...`, `get-process`) route directly through task_execute
+                string lower = goal.ToLowerInvariant();
+                if (lower.StartsWith("git ") || lower.StartsWith("docker ") || lower.Contains("get-process"))
                 {
-                    StepNumber = 2,
-                    Title = "Execute Goal Operations",
-                    Description = $"Executing task operations for '{goal}'.",
-                    Status = "Running",
-                    Duration = "...",
-                    ToolUsed = "shell_executor"
-                };
-                Steps.Add(step2);
+                    var sCmd = Stopwatch.StartNew();
+                    var cmdOutcome = await _ipcClient.ExecuteTaskCommandAsync(goal);
+                    sCmd.Stop();
 
-                var s2Timer = Stopwatch.StartNew();
+                    Steps.Add(new AgentTaskStep
+                    {
+                        StepNumber = 2,
+                        Title = "Execute Controlled Command",
+                        Description = $"Running allowlisted command: '{goal}'",
+                        Status = cmdOutcome.Success ? "Completed" : "Failed",
+                        Duration = $"{sCmd.ElapsedMilliseconds}ms",
+                        ToolUsed = "task_execute",
+                        Output = string.IsNullOrWhiteSpace(cmdOutcome.Output)
+                            ? (cmdOutcome.Success ? "✓ Command completed." : "Command blocked or failed.")
+                            : cmdOutcome.Output.Trim()
+                    });
+                    ProgressPercent = 100;
+                    totalSw.Stop();
+                    CurrentStatus = cmdOutcome.Success ? "Completed" : "Failed";
+                    AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [{CurrentStatus.ToUpperInvariant()}] Command finished in {totalSw.ElapsedMilliseconds}ms");
+                    StatusMessage = $"Command completed ({CurrentStatus}) in {totalSw.ElapsedMilliseconds}ms.";
+                    SaveTasksToDisk();
+                    return;
+                }
 
-                // Determine command based on goal
-                string shellCmd = goal.ToLowerInvariant().Contains("test")
-                    ? "git status --short"
-                    : "git status --short";
+                // Step 2+: Plan & execute through durable Rust WorkflowEngine (falls back to agent task turn if unplanned)
+                var wfSw = Stopwatch.StartNew();
+                var wfDetail = await _ipcClient.CreateWorkflowAsync(goal, autoPlan: true, autoExecute: true);
+                wfSw.Stop();
 
-                var cmdOutcome = await _ipcClient.ExecuteTaskCommandAsync(shellCmd);
-                s2Timer.Stop();
-                step2.Duration = $"{s2Timer.ElapsedMilliseconds}ms";
-                step2.Status = cmdOutcome.Success ? "Completed" : "Failed";
-                step2.Output = string.IsNullOrWhiteSpace(cmdOutcome.Output)
-                    ? (cmdOutcome.Success ? "✓ Execution completed via Rust backend." : "Backend unavailable or blocked by security policy.")
-                    : cmdOutcome.Output.Trim();
-
-                AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [STEP 2] Executed via Rust IPC ({step2.Status}) in {step2.Duration}");
-                ProgressPercent = 75;
-
-                // Step 3: Verification & Audit Logging
-                var step3 = new AgentTaskStep
+                if (wfDetail != null && wfDetail.Steps.Count > 0)
                 {
-                    StepNumber = 3,
-                    Title = "Cryptographic Verification & Audit Trail",
-                    Description = "Verifying result consistency and committing execution checkpoint.",
-                    Status = "Completed",
-                    Duration = "12ms",
-                    ToolUsed = "audit_logger",
-                    Output = $"✓ Task checkpoint verified via Rust SecurityAuditLogger."
-                };
-                Steps.Add(step3);
+                    int idx = 2;
+                    foreach (var s in wfDetail.Steps)
+                    {
+                        Steps.Add(new AgentTaskStep
+                        {
+                            StepNumber = idx++,
+                            Title = s.Title,
+                            Description = s.Description,
+                            Status = s.Status,
+                            Duration = s.DurationText,
+                            ToolUsed = string.IsNullOrWhiteSpace(s.ToolName) ? "workflow" : s.ToolName,
+                            Output = s.OutputPreview
+                        });
+                    }
+                    ProgressPercent = Math.Max(25, wfDetail.Progress.Percent);
+                    CurrentStatus = wfDetail.Workflow.State;
+                    totalSw.Stop();
+                    AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [WORKFLOW] '{wfDetail.Workflow.WorkflowId}' state={wfDetail.Workflow.State} ({wfDetail.Steps.Count} step(s)) in {totalSw.ElapsedMilliseconds}ms");
+                    StatusMessage = wfDetail.Workflow.Summary ?? wfDetail.Workflow.ErrorMessage ?? $"Workflow state: {wfDetail.Workflow.State}";
+                }
+                else if (wfDetail != null && IsPolicyOrApprovalStop(wfDetail))
+                {
+                    // Never bypass a blocked/failed/approval-gated workflow by silently falling back to free-form chat.
+                    string stopMsg = wfDetail.ErrorMessage ?? wfDetail.Workflow.ErrorMessage ?? $"Workflow halted ({wfDetail.Workflow.State}).";
+                    Steps.Add(new AgentTaskStep
+                    {
+                        StepNumber = 2,
+                        Title = "Workflow Gate",
+                        Description = "Stopped by workflow policy or approval boundary",
+                        Status = wfDetail.Status == "AWAITING_APPROVAL" ? "AwaitingApproval" : "Blocked",
+                        Duration = $"{wfSw.ElapsedMilliseconds}ms",
+                        ToolUsed = "workflow_policy",
+                        Output = stopMsg
+                    });
+                    ProgressPercent = 25;
+                    totalSw.Stop();
+                    CurrentStatus = wfDetail.Status == "AWAITING_APPROVAL" ? "AwaitingApproval" : "Blocked";
+                    AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [BLOCKED] Fallback suppressed: {stopMsg}");
+                    StatusMessage = stopMsg;
+                }
+                else
+                {
+                    var agentSw = Stopwatch.StartNew();
+                    var chatRes = await _ipcClient.SendChatV5Async(goal, "conv_tasks", agentMode: "task");
+                    agentSw.Stop();
 
-                ProgressPercent = 100;
-                totalSw.Stop();
-                CurrentStatus = cmdOutcome.Success ? "Completed" : "Failed";
-                AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [COMPLETED] Full workflow finished in {totalSw.ElapsedMilliseconds}ms");
-                StatusMessage = $"Task '{goal}' completed in {totalSw.ElapsedMilliseconds}ms.";
+                    bool ok = chatRes != null && string.IsNullOrEmpty(chatRes.Error);
+                    int nextNum = 2;
+                    if (chatRes?.ToolResults != null && chatRes.ToolResults.Count > 0)
+                    {
+                        foreach (var tr in chatRes.ToolResults)
+                        {
+                            Steps.Add(new AgentTaskStep
+                            {
+                                StepNumber = nextNum++,
+                                Title = $"Tool: {tr.ToolName}",
+                                Description = "Executed via Rust agent policy engine",
+                                Status = tr.Success ? "Completed" : "Failed",
+                                Duration = $"{agentSw.ElapsedMilliseconds}ms",
+                                ToolUsed = tr.ToolName,
+                                Output = string.IsNullOrWhiteSpace(tr.Output) ? (tr.Error ?? "Done") : tr.Output.Trim()
+                            });
+                        }
+                    }
+                    else
+                    {
+                        Steps.Add(new AgentTaskStep
+                        {
+                            StepNumber = nextNum++,
+                            Title = "Execute Agent Task",
+                            Description = goal,
+                            Status = ok ? "Completed" : "Failed",
+                            Duration = $"{agentSw.ElapsedMilliseconds}ms",
+                            ToolUsed = "agent_task",
+                            Output = chatRes?.Response ?? chatRes?.Error ?? "No output returned from backend."
+                        });
+                    }
+
+                    ProgressPercent = 100;
+                    totalSw.Stop();
+                    CurrentStatus = ok ? "Completed" : "Failed";
+                    AuditTrace.Insert(0, $"[{DateTime.Now:HH:mm:ss}] [AGENT] Finished in {totalSw.ElapsedMilliseconds}ms (status={chatRes?.Status ?? "null"})");
+                    StatusMessage = ok
+                        ? $"Task '{goal}' completed in {totalSw.ElapsedMilliseconds}ms."
+                        : (chatRes?.Error ?? "Task failed.");
+                }
 
                 SaveTasksToDisk();
             }
@@ -197,6 +276,20 @@ namespace SON.Desktop.ViewModels
             {
                 IsExecuting = false;
             }
+        }
+
+        private static bool IsPolicyOrApprovalStop(WorkflowDetailDto wf)
+        {
+            if (wf.Status is "AWAITING_APPROVAL" or "BLOCKED" or "ERROR")
+                return true;
+            string st = wf.Workflow?.State ?? string.Empty;
+            if (st is "AwaitingApproval" or "Failed" or "Cancelled" or "RecoveryRequired")
+                return true;
+            string err = (wf.ErrorMessage ?? wf.Workflow?.ErrorMessage ?? string.Empty).ToLowerInvariant();
+            return err.Contains("security policy")
+                || err.Contains("unauthorized")
+                || err.Contains("denied")
+                || err.Contains("approval");
         }
     }
 }

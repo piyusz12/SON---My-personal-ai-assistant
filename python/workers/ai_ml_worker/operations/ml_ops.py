@@ -28,6 +28,18 @@ def _tokenize(text: str) -> list[str]:
     return _WORD_RE.findall(text.lower())
 
 
+def _parse_bounded_int(raw: Any, default: int, minimum: int, maximum: int, name: str) -> int:
+    """Strictly parse a non-boolean integer argument clamped to `[minimum, maximum]`."""
+    val = default if raw is None else raw
+    if isinstance(val, bool):
+        raise WorkerValidationError(f"'{name}' must be an integer, not a boolean.")
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError) as exc:
+        raise WorkerValidationError(f"'{name}' must be an integer.") from exc
+    return max(minimum, min(parsed, maximum))
+
+
 def op_rerank_documents(ctx: WorkerRequestContext) -> dict[str, Any]:
     query = str(ctx.arguments.get("query") or "").strip()
     docs = ctx.arguments.get("documents")
@@ -40,8 +52,18 @@ def op_rerank_documents(ctx: WorkerRequestContext) -> dict[str, Any]:
             f"At most {MAX_DOCS} candidate documents are supported per call."
         )
 
-    top_k = max(1, min(int(ctx.arguments.get("top_k", 5)), len(docs)))
-    lam = max(0.0, min(float(ctx.arguments.get("diversity_lambda", 0.7)), 1.0))
+    top_k = _parse_bounded_int(ctx.arguments.get("top_k"), 5, 1, len(docs), "top_k")
+
+    try:
+        lam_raw = ctx.arguments.get("diversity_lambda", 0.7)
+        if isinstance(lam_raw, bool):
+            raise ValueError("bool is not a valid diversity_lambda")
+        lam_f = float(lam_raw)
+    except (TypeError, ValueError) as exc:
+        raise WorkerValidationError("'diversity_lambda' must be a finite number.") from exc
+    if not math.isfinite(lam_f):
+        raise WorkerValidationError("'diversity_lambda' must be finite (not NaN or Inf).")
+    lam = max(0.0, min(lam_f, 1.0))
 
     parsed_docs: list[tuple[str, str, list[str]]] = []
     for idx, item in enumerate(docs):
@@ -81,32 +103,43 @@ def op_rerank_documents(ctx: WorkerRequestContext) -> dict[str, Any]:
     max_rel = max(rel_scores) if rel_scores else 1.0
     norm_rel = [s / max(1e-9, max_rel) if max_rel > 0 else 0.0 for s in rel_scores]
     doc_sets = [set(t) for _, _, t in parsed_docs]
+    doc_lens = [len(s) for s in doc_sets]
 
     # Maximal Marginal Relevance (MMR) selection over normalized relevance & Jaccard similarity.
+    # Avoid allocating a union set per pair by computing |A ∪ B| = |A| + |B| - |A ∩ B|.
     selected: list[int] = []
     remaining = list(range(n_docs))
+    one_minus_lam = 1.0 - lam
     while remaining and len(selected) < top_k:
         ctx.check_deadline()
+        best_pos = 0
         best_idx = remaining[0]
         best_mmr = -1e9
-        for cand in remaining:
+        for pos, cand in enumerate(remaining):
             if not selected:
                 mmr = norm_rel[cand]
             else:
                 max_sim = 0.0
                 cset = doc_sets[cand]
+                clen = doc_lens[cand]
                 for sidx in selected:
-                    sset = doc_sets[sidx]
-                    union = len(cset | sset)
-                    sim = (len(cset & sset) / union) if union > 0 else 0.0
+                    slen = doc_lens[sidx]
+                    if clen == 0 and slen == 0:
+                        continue
+                    inter = len(cset.intersection(doc_sets[sidx]))
+                    if inter == 0:
+                        continue
+                    sim = inter / (clen + slen - inter)
                     if sim > max_sim:
                         max_sim = sim
-                mmr = lam * norm_rel[cand] - (1.0 - lam) * max_sim
+                mmr = lam * norm_rel[cand] - one_minus_lam * max_sim
             if mmr > best_mmr:
                 best_mmr = mmr
                 best_idx = cand
+                best_pos = pos
         selected.append(best_idx)
-        remaining.remove(best_idx)
+        remaining[best_pos] = remaining[-1]
+        remaining.pop()
 
     ranked = [
         {
@@ -138,33 +171,53 @@ def op_score_embeddings(ctx: WorkerRequestContext) -> dict[str, Any]:
         raise WorkerSizeLimitError("Embedding dimensions or batch count exceed worker bounds.")
 
     dim = len(q_raw)
-    top_k = max(1, min(int(ctx.arguments.get("top_k", 10)), len(c_raw)))
+    top_k = _parse_bounded_int(ctx.arguments.get("top_k"), 10, 1, len(c_raw), "top_k")
+
+    def _validate_vec(vec: Any, label: str) -> list[float]:
+        if not isinstance(vec, list) or len(vec) != dim:
+            raise WorkerValidationError(f"All {label} must share query_vector dimension.")
+        out: list[float] = []
+        for elem in vec:
+            if isinstance(elem, bool) or not isinstance(elem, (int, float)):
+                raise WorkerValidationError(f"{label} must contain only numeric values.")
+            val = float(elem)
+            if not math.isfinite(val):
+                raise WorkerValidationError(f"{label} must contain only finite numbers.")
+            out.append(val)
+        return out
+
+    q_vals = _validate_vec(q_raw, "query_vector")
+    c_vals_list: list[list[float]] = []
+    for vec in c_raw:
+        ctx.check_deadline()
+        c_vals_list.append(_validate_vec(vec, "candidate_vectors"))
 
     try:
         import numpy as np  # type: ignore[import-not-found]
 
-        q_arr = np.asarray(q_raw, dtype=np.float64)
-        c_arr = np.asarray(c_raw, dtype=np.float64)
-        if c_arr.ndim != 2 or c_arr.shape[1] != dim:
-            raise WorkerValidationError("All candidate_vectors must share query_vector dimension.")
-        q_norm = np.linalg.norm(q_arr)
-        c_norms = np.linalg.norm(c_arr, axis=1)
-        sims = (c_arr @ q_arr) / np.where(c_norms * q_norm > 0, c_norms * q_norm, 1.0)
-        sims = np.where((c_norms > 0) & (q_norm > 0), sims, 0.0)
-        order = np.argsort(-sims)[:top_k]
+        q_arr = np.asarray(q_vals, dtype=np.float32)
+        c_arr = np.asarray(c_vals_list, dtype=np.float32)
+        q_norm = float(np.linalg.norm(q_arr))
+        if q_norm > 0.0:
+            q_unit = q_arr / np.float32(q_norm)
+            c_norms = np.linalg.norm(c_arr, axis=1)
+            safe_norms = np.where(c_norms > 0.0, c_norms, np.float32(1.0))
+            sims = (c_arr @ q_unit) / safe_norms
+            sims = np.where(c_norms > 0.0, sims, np.float32(0.0))
+        else:
+            sims = np.zeros(len(c_vals_list), dtype=np.float32)
+        if top_k < len(c_vals_list):
+            top_part = np.argpartition(-sims, top_k - 1)[:top_k]
+            order = top_part[np.argsort(-sims[top_part])]
+        else:
+            order = np.argsort(-sims)
         scored = [{"index": int(i), "cosine_similarity": round(float(sims[i]), 6)} for i in order]
         backend = f"numpy:{np.__version__}"
     except ImportError:
-        q_vals = [float(x) for x in q_raw]
         q_norm = math.sqrt(sum(x * x for x in q_vals))
         pairs: list[tuple[int, float]] = []
-        for idx, vec in enumerate(c_raw):
+        for idx, v_vals in enumerate(c_vals_list):
             ctx.check_deadline()
-            if not isinstance(vec, list) or len(vec) != dim:
-                raise WorkerValidationError(
-                    "All candidate_vectors must share query_vector dimension."
-                ) from None
-            v_vals = [float(x) for x in vec]
             v_norm = math.sqrt(sum(x * x for x in v_vals))
             sim = (
                 (sum(a * b for a, b in zip(q_vals, v_vals, strict=True)) / (q_norm * v_norm))
@@ -187,19 +240,25 @@ def op_profile_tabular_dataset(ctx: WorkerRequestContext) -> dict[str, Any]:
     if size > MAX_DATASET_BYTES:
         raise WorkerSizeLimitError(f"Dataset '{path.name}' ({size} bytes) exceeds 10 MiB limit.")
 
-    max_rows = max(1, min(int(ctx.arguments.get("max_rows", 5000)), 20_000))
-    rows: list[dict[str, Any]] = []
+    max_rows = _parse_bounded_int(ctx.arguments.get("max_rows"), 5000, 1, 20_000, "max_rows")
+    rows: list[list[Any]] = []
     columns: list[str] = []
 
     if path.suffix.lower() == ".csv":
         with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
-            reader = csv.DictReader(fh)
-            columns = list(reader.fieldnames or [])
-            for idx, r in enumerate(reader):
-                ctx.check_deadline()
-                if idx >= max_rows:
-                    break
-                rows.append(dict(r))
+            reader = csv.reader(fh)
+            header = next(reader, None)
+            if header:
+                columns = list(header)
+                ncols = len(columns)
+                for idx, r in enumerate(reader):
+                    if (idx & 255) == 0:
+                        ctx.check_deadline()
+                    if idx >= max_rows:
+                        break
+                    if len(r) < ncols:
+                        r.extend([None] * (ncols - len(r)))
+                    rows.append(r)
     else:
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -207,33 +266,48 @@ def op_profile_tabular_dataset(ctx: WorkerRequestContext) -> dict[str, Any]:
             raise WorkerCorruptInputError(f"Malformed JSON dataset: {exc}") from exc
         if not isinstance(loaded, list):
             raise WorkerValidationError("JSON dataset must be a top-level list of row objects.")
-        for item in loaded[:max_rows]:
-            ctx.check_deadline()
+        dict_rows: list[dict[str, Any]] = []
+        col_set: set[str] = set()
+        for idx, item in enumerate(loaded[:max_rows]):
+            if (idx & 255) == 0:
+                ctx.check_deadline()
             if isinstance(item, dict):
-                rows.append(item)
+                dict_rows.append(item)
                 for k in item:
-                    if str(k) not in columns:
-                        columns.append(str(k))
+                    ks = str(k)
+                    if ks not in col_set:
+                        col_set.add(ks)
+                        columns.append(ks)
+        rows = [[dr.get(c) for c in columns] for dr in dict_rows]
 
     profiles: dict[str, Any] = {}
-    for col in columns[:100]:
+    for col_idx, col in enumerate(columns[:100]):
+        ctx.check_deadline()
         non_null = 0
         null_count = 0
-        distinct: set[str] = set()
+        distinct: set[Any] = set()
         nums: list[float] = []
         for r in rows:
-            val = r.get(col)
+            val = r[col_idx] if col_idx < len(r) else None
             if val is None or (isinstance(val, str) and val.strip() == ""):
                 null_count += 1
                 continue
             non_null += 1
-            distinct.add(str(val))
-            try:
+            if isinstance(val, (dict, list)):
+                distinct.add(json.dumps(val, sort_keys=True, ensure_ascii=False))
+            else:
+                distinct.add(val)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
                 num = float(val)
                 if math.isfinite(num):
                     nums.append(num)
-            except (TypeError, ValueError):
-                pass
+            elif isinstance(val, str):
+                try:
+                    num = float(val)
+                    if math.isfinite(num):
+                        nums.append(num)
+                except ValueError:
+                    pass
         col_stat: dict[str, Any] = {
             "non_null": non_null,
             "nulls": null_count,
@@ -266,6 +340,13 @@ def op_extract_structured_fields(ctx: WorkerRequestContext) -> dict[str, Any]:
     if not text.strip():
         raise WorkerValidationError("'text' must not be empty.")
     target_fields = ctx.arguments.get("fields")
+    if target_fields is not None and not isinstance(target_fields, list):
+        raise WorkerValidationError("'fields' must be a list of field names when provided.")
+    allowed_fields = (
+        {str(tf).strip().lower() for tf in target_fields if str(tf).strip()}
+        if target_fields
+        else None
+    )
 
     kv_pairs: dict[str, str] = {}
     for line in text.splitlines():
@@ -274,7 +355,7 @@ def op_extract_structured_fields(ctx: WorkerRequestContext) -> dict[str, Any]:
             k_clean = k.strip().lower().replace(" ", "_")
             v_clean = v.strip()
             if 1 <= len(k_clean) <= 48 and v_clean:
-                if not target_fields or any(str(tf).lower() == k_clean for tf in target_fields):
+                if allowed_fields is None or k_clean in allowed_fields:
                     kv_pairs[k_clean] = v_clean
 
     urls = re.findall(r"https?://[^\s<>'\"]+", text)[:25]
@@ -292,7 +373,7 @@ def op_evaluate_retrieval_metrics(ctx: WorkerRequestContext) -> dict[str, Any]:
     cases = ctx.arguments.get("cases")
     if not isinstance(cases, list) or not cases:
         raise WorkerValidationError("'cases' must be a non-empty list.")
-    k = max(1, min(int(ctx.arguments.get("k", 5)), 100))
+    k = _parse_bounded_int(ctx.arguments.get("k"), 5, 1, 100, "k")
 
     precisions: list[float] = []
     recalls: list[float] = []

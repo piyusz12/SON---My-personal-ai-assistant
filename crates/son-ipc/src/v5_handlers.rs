@@ -1298,15 +1298,42 @@ pub async fn dispatch_v5_action(
         "project.create" => {
             let name = payload.get("name").and_then(|v| v.as_str()).ok_or("name required")?.to_string();
             let description = payload.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let objective = payload.get("objective").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let workspace_path = payload.get("workspace_path").and_then(|v| v.as_str()).map(str::to_string);
             let priority = payload.get("priority").and_then(|v| v.as_i64()).unwrap_or(2);
+            let deadline = payload.get("deadline").and_then(|v| v.as_str()).map(str::to_string);
+            let autonomy_level = payload
+                .get("autonomy_level")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .min(4) as u8;
+            let approval_policy = payload
+                .get("approval_policy")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ask_protected")
+                .to_string();
+            let profile_id = orch
+                .active_profile_state()
+                .ok()
+                .map(|p| p.profile_id.clone());
             let tags: Vec<String> = payload
                 .get("tags")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
             let mem = orch.active_memory();
             let rec = tokio::task::spawn_blocking(move || {
-                mem.structured.create_project(&name, &description, workspace_path.as_deref(), priority, &tags)
+                mem.structured.create_project_v8(
+                    &name,
+                    &description,
+                    &objective,
+                    workspace_path.as_deref(),
+                    priority,
+                    deadline.as_deref(),
+                    autonomy_level,
+                    &approval_policy,
+                    profile_id.as_deref(),
+                    &tags,
+                )
             })
             .await
             .map_err(|e| e.to_string())?
@@ -1346,6 +1373,1275 @@ pub async fn dispatch_v5_action(
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
             Ok(json!({ "status": "SUCCESS", "deleted": deleted }))
+        }
+
+        // V8.0 Project Lifecycle, Planning, Artifacts, Decisions, Scoped Memory & Recovery
+        "project.update" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let name = payload.get("name").and_then(|v| v.as_str()).map(str::to_string);
+            let description = payload.get("description").and_then(|v| v.as_str()).map(str::to_string);
+            let objective = payload.get("objective").and_then(|v| v.as_str()).map(str::to_string);
+            let workspace_path = payload.get("workspace_path").and_then(|v| v.as_str()).map(str::to_string);
+            let priority = payload.get("priority").and_then(|v| v.as_i64());
+            let deadline = payload.get("deadline").and_then(|v| v.as_str()).map(str::to_string);
+            let summary = payload.get("summary").and_then(|v| v.as_str()).map(str::to_string);
+            let req_autonomy = payload.get("autonomy_level").and_then(|v| v.as_u64()).map(|v| v.min(4) as u8);
+            let by_agent = payload.get("initiated_by_agent").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || -> Result<Option<son_memory::ProjectRecord>, String> {
+                if let Some(target_lvl) = req_autonomy {
+                    if let Some(existing) = mem.structured.get_project(&pid).map_err(|e| e.to_string())? {
+                        son_core::validate_autonomy_change(
+                            son_core::AutonomyLevel::from_u8(existing.autonomy_level),
+                            son_core::AutonomyLevel::from_u8(target_lvl),
+                            by_agent,
+                        )?;
+                    }
+                }
+                mem.structured
+                    .update_project(
+                        &pid,
+                        name.as_deref(),
+                        description.as_deref(),
+                        objective.as_deref(),
+                        workspace_path.as_deref(),
+                        priority,
+                        deadline.as_deref(),
+                        summary.as_deref(),
+                        req_autonomy,
+                    )
+                    .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(json!({ "status": "SUCCESS", "project": updated }))
+        }
+
+        "project.pause" | "project.resume" | "project.archive" | "project.complete" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let summary = payload.get("summary").and_then(|v| v.as_str()).map(str::to_string);
+            let next_status = match action {
+                "project.pause" => "paused",
+                "project.resume" => "active",
+                "project.archive" => "archived",
+                _ => "completed",
+            };
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || {
+                mem.structured.update_project_status(&pid, next_status, summary.as_deref())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated, "project_status": next_status }))
+        }
+
+        "project.get_detail" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let mem = orch.active_memory();
+            let detail = tokio::task::spawn_blocking(move || mem.structured.get_project_detail(&pid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Project not found.".to_string())?;
+            Ok(json!({ "status": "SUCCESS", "detail": detail }))
+        }
+
+        "project.plan" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let persist = payload.get("persist").and_then(|v| v.as_bool()).unwrap_or(true);
+            let use_llm = payload.get("use_llm").and_then(|v| v.as_bool()).unwrap_or(false);
+            let preferred_model = payload.get("preferred_model").and_then(|v| v.as_str()).map(str::to_string);
+            let refinement = payload.get("refinement").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let constraints: Vec<String> = payload
+                .get("constraints")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let caps = orch.registry.list_capability_descriptors();
+            let installed_models: Vec<String> = orch
+                .ollama
+                .list_models()
+                .await
+                .unwrap_or_default();
+            let mem = orch.active_memory();
+            let refinement_c = refinement.clone();
+            let constraints_c = constraints.clone();
+            let (project_for_llm, draft, preserved_completed_ids) = tokio::task::spawn_blocking(move || -> Result<(son_memory::ProjectRecord, son_core::ProjectPlanDraft, std::collections::BTreeSet<String>), String> {
+                let mut project = mem
+                    .structured
+                    .get_project(&pid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "Project not found.".to_string())?;
+                // Preserve completed tasks across multi-turn plan revisions.
+                let existing_tasks = mem.structured.list_project_tasks(&pid).map_err(|e| e.to_string())?;
+                let completed_ids: std::collections::BTreeSet<String> = existing_tasks
+                    .iter()
+                    .filter(|t| t.status == son_memory::V8TaskStatus::Completed)
+                    .map(|t| t.task_id.clone())
+                    .collect();
+
+                // Persist explicit multi-turn refinement constraints as project decisions without erasing original objective.
+                if let Some(ref ref_txt) = refinement_c {
+                    let _ = mem.structured.add_project_decision(&pid, &format!("Constraint: {ref_txt}"), "Multi-turn planning constraint", "user");
+                }
+                for c in &constraints_c {
+                    if !c.trim().is_empty() {
+                        let _ = mem.structured.add_project_decision(&pid, &format!("Constraint: {}", c.trim()), "Explicit planning constraint", "user");
+                    }
+                }
+
+                // Append active recorded constraints to the planning objective while keeping original intact.
+                let detail = mem.structured.get_project_detail(&pid).map_err(|e| e.to_string())?;
+                let active_constraints: Vec<String> = detail
+                    .map(|d| {
+                        d.decisions
+                            .into_iter()
+                            .filter(|dec| dec.title.starts_with("Constraint:"))
+                            .map(|dec| dec.title)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !active_constraints.is_empty() {
+                    let base = if project.objective.trim().is_empty() { project.description.clone() } else { project.objective.clone() };
+                    project.objective = format!("{base}\nActive constraints:\n- {}", active_constraints.join("\n- "));
+                }
+
+                let goals = mem
+                    .structured
+                    .list_goals(Some(&pid), None)
+                    .map_err(|e| e.to_string())?;
+                let draft = son_core::build_project_plan_draft(
+                    &project,
+                    &goals,
+                    &caps,
+                    &installed_models,
+                    son_core::AutonomyLevel::from_u8(project.autonomy_level),
+                )?;
+                if persist && !use_llm {
+                    for t in &draft.tasks {
+                        let full_tid = format!("{pid}_{}", t.step_id);
+                        if completed_ids.contains(&full_tid) {
+                            continue;
+                        }
+                        let status = if t.requires_approval {
+                            son_memory::V8TaskStatus::WaitingForApproval
+                        } else if t.depends_on.is_empty()
+                            || t.depends_on.iter().all(|d| completed_ids.contains(&format!("{pid}_{d}")))
+                        {
+                            son_memory::V8TaskStatus::Ready
+                        } else {
+                            son_memory::V8TaskStatus::Pending
+                        };
+                        let _ = mem
+                            .structured
+                            .upsert_project_task(
+                                Some(&full_tid),
+                                &pid,
+                                None,
+                                t.milestone_id.as_deref(),
+                                &t.title,
+                                &t.objective,
+                                &json!({ "estimated_resources": t.estimated_resources }),
+                                status,
+                                project.priority,
+                                &t.complexity,
+                                &t.depends_on
+                                    .iter()
+                                    .map(|d| format!("{pid}_{d}"))
+                                    .collect::<Vec<_>>(),
+                                Some(&t.tool_name),
+                                &t.tool_args,
+                                t.requires_approval,
+                                t.idempotent,
+                                &t.verification_criteria,
+                                None,
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let _ = mem.structured.record_project_event(
+                        &pid,
+                        None,
+                        "project_planned",
+                        "planner",
+                        &format!("Generated {} dependency-aware task(s) (preserved {} completed)", draft.tasks.len(), completed_ids.len()),
+                        &json!({ "parallel_groups": draft.parallel_groups }),
+                    );
+                }
+                Ok((project, draft, completed_ids))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+            if use_llm {
+                let raw_user = payload.get("user_id").and_then(|v| v.as_str()).unwrap_or("usr_primary");
+                let user_id = orch.identity.resolve_user_id(raw_user).unwrap_or_else(|| raw_user.to_string());
+                let sess_id = payload.get("session_id").and_then(|v| v.as_str()).unwrap_or("");
+                let wf = orch
+                    .workflow
+                    .create_workflow(&draft.objective, &user_id, sess_id)
+                    .map_err(|e| e.to_string())?;
+                let first_res = orch
+                    .workflow
+                    .plan_workflow(
+                        &wf.workflow_id,
+                        None,
+                        preferred_model.as_deref(),
+                        &user_id,
+                        false,
+                    )
+                    .await;
+                let mut repair_attempted = false;
+                let mut repair_succeeded = false;
+                let mut initial_error: Option<String> = None;
+                let wf_detail = match first_res {
+                    Ok(detail) => detail,
+                    Err(err) => {
+                        let msg = err.to_string();
+                        let msg_l = msg.to_ascii_lowercase();
+                        let is_policy_or_scope = msg_l.contains("security policy")
+                            || msg_l.contains("unauthorized")
+                            || msg_l.contains("denied")
+                            || msg_l.contains("traversal")
+                            || msg_l.contains("blocked");
+                        if son_workflow::is_repairable_validation_error(&err) && !is_policy_or_scope
+                        {
+                            // V8.1: Maximum ONE automatic self-repair attempt on recoverable schema error only.
+                            repair_attempted = true;
+                            initial_error = Some(msg.clone());
+                            match orch
+                                .workflow
+                                .plan_workflow(
+                                    &wf.workflow_id,
+                                    None,
+                                    preferred_model.as_deref(),
+                                    &user_id,
+                                    true,
+                                )
+                                .await
+                            {
+                                Ok(repaired) => {
+                                    repair_succeeded = true;
+                                    let mem_ev = orch.active_memory();
+                                    let pid_ev = project_for_llm.project_id.clone();
+                                    let init_ev = msg.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        mem_ev.structured.record_project_event(
+                                            &pid_ev,
+                                            None,
+                                            "plan_self_repaired",
+                                            "planner",
+                                            "Single-pass repair succeeded after recoverable schema error.",
+                                            &json!({ "initial_error": init_ev, "attempts": 1 }),
+                                        )
+                                    })
+                                    .await;
+                                    repaired
+                                }
+                                Err(rep_err) => {
+                                    let rep_msg = rep_err.to_string();
+                                    let mem_ev = orch.active_memory();
+                                    let pid_ev = project_for_llm.project_id.clone();
+                                    let init_ev = msg.clone();
+                                    let rep_ev = rep_msg.clone();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        mem_ev.structured.record_project_event(
+                                            &pid_ev,
+                                            None,
+                                            "plan_repair_failed",
+                                            "planner",
+                                            "Single-pass repair exhausted (max 1 attempt); user intervention required.",
+                                            &json!({ "initial_error": init_ev, "repair_error": rep_ev, "attempts": 1 }),
+                                        )
+                                    })
+                                    .await;
+                                    return Err(format!(
+                                        "Single-pass plan repair failed (max 1 attempt). Initial: {msg} | Repair: {rep_msg}"
+                                    ));
+                                }
+                            }
+                        } else {
+                            let mem_ev = orch.active_memory();
+                            let pid_ev = project_for_llm.project_id.clone();
+                            let err_ev = msg.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                mem_ev.structured.record_project_event(
+                                    &pid_ev,
+                                    None,
+                                    "plan_rejected_non_repairable",
+                                    "validator",
+                                    "Plan error is non-repairable; automatic retry forbidden.",
+                                    &json!({ "error": err_ev }),
+                                )
+                            })
+                            .await;
+                            return Err(msg);
+                        }
+                    }
+                };
+                if persist {
+                    let mem_p = orch.active_memory();
+                    let pid_c = project_for_llm.project_id.clone();
+                    let prio = project_for_llm.priority;
+                    let wf_id_c = wf.workflow_id.clone();
+                    let steps = wf_detail.steps.clone();
+                    let completed_c = preserved_completed_ids.clone();
+                    tokio::task::spawn_blocking(move || -> Result<(), String> {
+                        for s in &steps {
+                            let full_tid = format!("{pid_c}_{}", s.step_id);
+                            if completed_c.contains(&full_tid) {
+                                continue;
+                            }
+                            let st = if s.requires_approval {
+                                son_memory::V8TaskStatus::WaitingForApproval
+                            } else if s.dependencies.is_empty()
+                                || s.dependencies.iter().all(|d| completed_c.contains(&format!("{pid_c}_{d}")))
+                            {
+                                son_memory::V8TaskStatus::Ready
+                            } else {
+                                son_memory::V8TaskStatus::Pending
+                            };
+                            let _ = mem_p
+                                .structured
+                                .upsert_project_task(
+                                    Some(&full_tid),
+                                    &pid_c,
+                                    None,
+                                    None,
+                                    &s.title,
+                                    &s.description,
+                                    &json!({ "planner": "llm_workflow_planner" }),
+                                    st,
+                                    prio,
+                                    "medium",
+                                    &s.dependencies.iter().map(|d| format!("{pid_c}_{d}")).collect::<Vec<_>>(),
+                                    Some(&s.tool_name),
+                                    &s.arguments,
+                                    s.requires_approval,
+                                    s.idempotent,
+                                    &s.expected_result,
+                                    Some(&wf_id_c),
+                                )
+                                .map_err(|e| e.to_string())?;
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())??;
+                }
+                return Ok(json!({
+                    "status": "SUCCESS",
+                    "planner_mode": "llm_workflow_planner",
+                    "preserved_completed_count": preserved_completed_ids.len(),
+                    "repair_attempted": repair_attempted,
+                    "repair_succeeded": repair_succeeded,
+                    "initial_error": initial_error,
+                    "workflow_id": wf.workflow_id,
+                    "workflow": wf_detail,
+                    "plan": draft,
+                }));
+            }
+            Ok(json!({
+                "status": "SUCCESS",
+                "planner_mode": "deterministic_dag",
+                "preserved_completed_count": preserved_completed_ids.len(),
+                "plan": draft,
+            }))
+        }
+
+        "project.attach_artifact" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let path_str = payload.get("path").and_then(|v| v.as_str()).ok_or("path required")?.to_string();
+            let task_id = payload.get("task_id").and_then(|v| v.as_str()).map(str::to_string);
+            let kind = payload.get("kind").and_then(|v| v.as_str()).unwrap_or("file").to_string();
+            let mem = orch.active_memory();
+            let art = tokio::task::spawn_blocking(move || {
+                let p = std::path::Path::new(&path_str);
+                let report = son_core::verify_generated_artifact(p);
+                let sha = if report.exists && report.non_empty {
+                    son_core::compute_file_sha256(p)
+                } else {
+                    None
+                };
+                mem.structured.attach_project_artifact(
+                    &pid,
+                    task_id.as_deref(),
+                    &path_str,
+                    &kind,
+                    report.byte_size as i64,
+                    sha.as_deref(),
+                    report.structurally_valid,
+                    &report.detail,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "artifact": art }))
+        }
+
+        "project.add_decision" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let title = payload.get("title").and_then(|v| v.as_str()).ok_or("title required")?.to_string();
+            let rationale = payload.get("rationale").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let decided_by = payload.get("decided_by").and_then(|v| v.as_str()).unwrap_or("user").to_string();
+            let mem = orch.active_memory();
+            let dec = tokio::task::spawn_blocking(move || {
+                mem.structured.add_project_decision(&pid, &title, &rationale, &decided_by)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "decision": dec }))
+        }
+
+        "project.add_memory" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let fact = payload.get("fact").and_then(|v| v.as_str()).ok_or("fact required")?.to_string();
+            let category = payload.get("category").and_then(|v| v.as_str()).unwrap_or("project").to_string();
+            let scope_raw = payload.get("memory_scope").and_then(|v| v.as_str()).unwrap_or("project_knowledge");
+            let scope = son_memory::MemoryScope::parse_str(scope_raw);
+            let expires_at = payload.get("expires_at").and_then(|v| v.as_str()).map(str::to_string);
+            let pinned = payload.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let mem = orch.active_memory();
+            tokio::task::spawn_blocking(move || {
+                mem.structured.store_scoped_memory(
+                    &fact,
+                    &category,
+                    scope,
+                    Some(&pid),
+                    None,
+                    expires_at.as_deref(),
+                    pinned,
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS" }))
+        }
+
+        "project.update_memory" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let id = payload.get("id").and_then(|v| v.as_i64()).ok_or("id required")?;
+            let fact = payload.get("fact").and_then(|v| v.as_str()).ok_or("fact required")?.to_string();
+            let scope = payload
+                .get("memory_scope")
+                .and_then(|v| v.as_str())
+                .map(son_memory::MemoryScope::parse_str);
+            let pinned = payload.get("pinned").and_then(|v| v.as_bool());
+            let mem = orch.active_memory();
+            let updated = tokio::task::spawn_blocking(move || {
+                mem.structured.update_scoped_memory(id, &pid, &fact, scope, pinned)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "updated": updated }))
+        }
+
+        "project.delete_memory" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let id = payload.get("id").and_then(|v| v.as_i64()).ok_or("id required")?;
+            let mem = orch.active_memory();
+            let deleted = tokio::task::spawn_blocking(move || mem.structured.delete_scoped_memory(id, &pid))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "deleted": deleted }))
+        }
+
+        "project.context_summary" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let max_chars = payload.get("max_chars").and_then(|v| v.as_u64()).unwrap_or(4000) as usize;
+            let mem = orch.active_memory();
+            let summary = tokio::task::spawn_blocking(move || mem.structured.summarize_project_context(&pid, max_chars))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "summary": summary }))
+        }
+
+        "project.execute_task" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let tid = payload.get("task_id").and_then(|v| v.as_str()).ok_or("task_id required")?.to_string();
+            let approval_id = payload.get("approval_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let is_recurring = payload.get("is_configured_recurring").and_then(|v| v.as_bool()).unwrap_or(false);
+            let raw_user = payload.get("user_id").and_then(|v| v.as_str()).unwrap_or("usr_primary");
+            let user_id = orch.identity.resolve_user_id(raw_user).unwrap_or_else(|| raw_user.to_string());
+            let sess_id = payload.get("session_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+            if !orch.policy.is_user_authorized(&user_id, &sess_id) {
+                return Err(format!("User '{user_id}' is not authorized to execute project tasks."));
+            }
+
+            let mem = orch.active_memory();
+            let tid_c = tid.clone();
+            let pid_c = pid.clone();
+            let (project, task, unmet_deps) = tokio::task::spawn_blocking(move || -> Result<(son_memory::ProjectRecord, son_memory::ProjectTaskRecord, Vec<String>), String> {
+                let project = mem.structured.get_project(&pid_c).map_err(|e| e.to_string())?.ok_or("Project not found.")?;
+                let tasks = mem.structured.list_project_tasks(&pid_c).map_err(|e| e.to_string())?;
+                let task = tasks.iter().find(|t| t.task_id == tid_c).cloned().ok_or("Task not found.")?;
+                let done_ids: std::collections::BTreeSet<&str> = tasks
+                    .iter()
+                    .filter(|t| t.status == son_memory::V8TaskStatus::Completed)
+                    .map(|t| t.task_id.as_str())
+                    .collect();
+                let unmet: Vec<String> = task
+                    .depends_on
+                    .iter()
+                    .filter(|d| !done_ids.contains(d.as_str()))
+                    .cloned()
+                    .collect();
+                Ok((project, task, unmet))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+            if task.status == son_memory::V8TaskStatus::Completed {
+                return Ok(json!({ "status": "ALREADY_COMPLETED", "task_id": tid, "idempotent_replay_prevented": true }));
+            }
+            if !unmet_deps.is_empty() {
+                return Err(format!("Task '{tid}' has incomplete dependencies: {unmet_deps:?}"));
+            }
+            let tool_name = task.tool_name.clone().unwrap_or_else(|| "get_system_info".to_string());
+            let idem_key = son_core::compute_idempotency_key(&pid, &tid, &tool_name, &task.tool_args);
+            let candidate_artifact_path = extract_artifact_path_arg(&task.tool_args);
+
+            // V8.1 Idempotency & external-state reconciliation gate before any authorization/execution side effect.
+            {
+                let mem_i = orch.active_memory();
+                let key_i = idem_key.clone();
+                let existing_idem = tokio::task::spawn_blocking(move || mem_i.structured.get_idempotency_record(&key_i))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                if let Some(rec) = existing_idem {
+                    if rec.status == "completed" || rec.status == "reconciled" {
+                        return Ok(json!({
+                            "status": "ALREADY_COMPLETED",
+                            "task_id": tid,
+                            "idempotency_key": idem_key,
+                            "idempotent_replay_prevented": true,
+                            "prior_status": rec.status,
+                            "prior_artifact_path": rec.artifact_path,
+                        }));
+                    }
+                    if rec.status == "in_flight" {
+                        let recon_path = rec.artifact_path.clone().or_else(|| candidate_artifact_path.clone());
+                        if let Some(ref p_str) = recon_path {
+                            let rep = son_core::verify_generated_artifact(std::path::Path::new(p_str));
+                            if rep.exists && rep.non_empty && rep.structurally_valid {
+                                let mem_rec = orch.active_memory();
+                                let pid_rec = pid.clone();
+                                let tid_rec = tid.clone();
+                                let tool_rec = tool_name.clone();
+                                let key_rec = idem_key.clone();
+                                let p_rec = p_str.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    let _ = mem_rec.structured.upsert_idempotency_record(
+                                        &key_rec,
+                                        &pid_rec,
+                                        &tid_rec,
+                                        &tool_rec,
+                                        "reconciled",
+                                        "Reconciled existing valid artifact after prior in-flight interruption.",
+                                        Some(&p_rec),
+                                    );
+                                    let ver = son_core::verify_artifact_outcome(true, true, std::path::Path::new(&p_rec));
+                                    let _ = son_core::commit_verified_task_completion(&mem_rec.structured, &tid_rec, &ver, "reconciler");
+                                })
+                                .await;
+                                return Ok(json!({
+                                    "status": "RECONCILED_EXISTING_STATE",
+                                    "task_id": tid,
+                                    "idempotency_key": idem_key,
+                                    "idempotent_replay_prevented": true,
+                                    "artifact_path": p_str,
+                                }));
+                            }
+                        }
+                        if !task.idempotent {
+                            let mem_rec = orch.active_memory();
+                            let tid_rec = tid.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                mem_rec.structured.update_project_task_state(
+                                    &tid_rec,
+                                    son_memory::V8TaskStatus::Blocked,
+                                    Some("Prior in-flight non-idempotent action interrupted; inspect external state before retrying."),
+                                    None,
+                                    Some("reconciliation_required_in_flight"),
+                                    None,
+                                    "reconciler",
+                                    false,
+                                )
+                            })
+                            .await;
+                            return Ok(json!({
+                                "status": "RECONCILIATION_REQUIRED",
+                                "task_id": tid,
+                                "idempotency_key": idem_key,
+                                "idempotent_replay_prevented": true,
+                                "reason": "Prior in-flight non-idempotent action has no verified completion artifact; automatic replay blocked.",
+                            }));
+                        }
+                    }
+                }
+            }
+
+            // Explicit scope safety check for path arguments before any execution or ledger reservation.
+            let project_roots: Vec<PathBuf> = project
+                .workspace_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| vec![PathBuf::from(s)])
+                .unwrap_or_default();
+            if let Some(obj) = task.tool_args.as_object() {
+                for key in ["path", "file_path", "target_path", "output_path", "repo_path"] {
+                    if let Some(raw_p) = obj.get(key).and_then(|v| v.as_str()) {
+                        if let Err(scope_err) = son_core::is_safe_workspace_path(raw_p, &project_roots) {
+                            return Err(format!("Security policy blocked unsafe path in '{key}': {scope_err}"));
+                        }
+                    }
+                }
+            }
+
+            // Honor persisted operator approval ONLY when bound to this exact idempotency key (tool + args),
+            // or a valid cryptographic HMAC approval ticket from ApprovalManager. Raw booleans are never trusted.
+            let persisted_approval = task
+                .execution_plan_json
+                .get("user_approved_idem_key")
+                .and_then(|v| v.as_str())
+                .is_some_and(|k| k == idem_key);
+            let verified_ticket = if let Some(ref aid) = approval_id {
+                orch.approvals
+                    .verify_and_consume(
+                        aid,
+                        &task.tool_args,
+                        Some(&tool_name),
+                        Some(&sess_id),
+                        Some(&user_id),
+                        Some(&orch.audit),
+                    )
+                    .is_ok()
+            } else {
+                false
+            };
+            let effective_approval = persisted_approval || verified_ticket;
+
+            let risk = orch
+                .registry
+                .get_definition(&tool_name)
+                .map(|d| d.risk_tier)
+                .unwrap_or(son_security::policy::RiskTier::Medium);
+            let decision = son_core::evaluate_autonomy(
+                son_core::AutonomyLevel::from_u8(project.autonomy_level),
+                &tool_name,
+                risk,
+                effective_approval,
+                is_recurring,
+            );
+            if !decision.allowed {
+                let mem_a = orch.active_memory();
+                let tid_a = tid.clone();
+                let reason = decision.reason.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    mem_a.structured.update_project_task_state(
+                        &tid_a,
+                        son_memory::V8TaskStatus::WaitingForApproval,
+                        Some(&reason),
+                        None,
+                        Some("autonomy_gate_approval_required"),
+                        None,
+                        "policy",
+                        false,
+                    )
+                })
+                .await;
+                return Ok(json!({
+                    "status": "AWAITING_APPROVAL",
+                    "task_id": tid,
+                    "idempotency_key": idem_key,
+                    "decision": decision,
+                }));
+            }
+
+            // Reserve durable `in_flight` ledger entry before running external side effects.
+            {
+                let mem_l = orch.active_memory();
+                let key_l = idem_key.clone();
+                let pid_l = pid.clone();
+                let tid_l = tid.clone();
+                let tool_l = tool_name.clone();
+                let art_l = candidate_artifact_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    mem_l.structured.upsert_idempotency_record(
+                        &key_l,
+                        &pid_l,
+                        &tid_l,
+                        &tool_l,
+                        "in_flight",
+                        "Execution started via durable WorkflowEngine.",
+                        art_l.as_deref(),
+                    )
+                })
+                .await;
+            }
+
+            // Execute through the authoritative durable V7 `WorkflowEngine` (zero duplicate engine).
+            let wf = orch
+                .workflow
+                .create_workflow(&format!("[{}] {}", project.name, task.title), &user_id, &sess_id)
+                .map_err(|e| e.to_string())?;
+            let risk_str = match risk {
+                son_security::policy::RiskTier::Low => "low",
+                son_security::policy::RiskTier::Medium => "medium",
+                son_security::policy::RiskTier::High => "high",
+            };
+            let single_plan = son_workflow::WorkflowPlan {
+                schema_version: son_workflow::CURRENT_PLAN_SCHEMA_VERSION.to_string(),
+                planner_model: "v8_project_supervisor".to_string(),
+                summary: task.title.clone(),
+                steps: vec![son_workflow::WorkflowStepSpec {
+                    step_id: "step_1".to_string(),
+                    title: task.title.clone(),
+                    description: task.objective.clone(),
+                    tool_name: tool_name.clone(),
+                    arguments: task.tool_args.clone(),
+                    dependencies: vec![],
+                    expected_result: task.verification_criteria.clone(),
+                    risk_tier: risk_str.to_string(),
+                    requires_approval: false,
+                    retry_eligible: task.idempotent,
+                    idempotent: task.idempotent,
+                    max_retries: if task.idempotent { 1 } else { 0 },
+                    timeout_seconds: 60.0,
+                    required: true,
+                    completion_condition: son_workflow::CompletionCondition::NonEmptyOutput,
+                }],
+            };
+            if let Err(plan_err) = orch
+                .workflow
+                .plan_workflow(&wf.workflow_id, Some(single_plan), None, &user_id, false)
+                .await
+            {
+                let err_s = plan_err.to_string();
+                let mem_f = orch.active_memory();
+                let key_f = idem_key.clone();
+                let pid_f = pid.clone();
+                let tid_f = tid.clone();
+                let tool_f = tool_name.clone();
+                let err_c = err_s.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = mem_f.structured.upsert_idempotency_record(
+                        &key_f,
+                        &pid_f,
+                        &tid_f,
+                        &tool_f,
+                        "failed",
+                        &err_c,
+                        None,
+                    );
+                    let _ = mem_f.structured.update_project_task_state(
+                        &tid_f,
+                        son_memory::V8TaskStatus::Failed,
+                        Some(&err_c),
+                        None,
+                        Some("validation_or_policy_rejected"),
+                        None,
+                        "validator",
+                        false,
+                    );
+                })
+                .await;
+                return Err(err_s);
+            }
+            {
+                let mem_r = orch.active_memory();
+                let tid_r = tid.clone();
+                let wid_r = wf.workflow_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    mem_r.structured.update_project_task_state(
+                        &tid_r,
+                        son_memory::V8TaskStatus::Running,
+                        Some("Executing via durable WorkflowEngine"),
+                        None,
+                        None,
+                        Some(&wid_r),
+                        "supervisor",
+                        true,
+                    )
+                })
+                .await;
+            }
+            let wf_detail = orch
+                .workflow
+                .execute_workflow_blocking(&wf.workflow_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let wf_ver = son_core::verify_workflow_outcome(&wf_detail);
+
+            let mem_f = orch.active_memory();
+            let pid_f = pid.clone();
+            let tid_f = tid.clone();
+            let key_f = idem_key.clone();
+            let tool_f = tool_name.clone();
+            let art_f = candidate_artifact_path.clone();
+            let ver_clone = wf_ver.clone();
+            let outcome_res = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+                son_core::commit_verified_task_completion(&mem_f.structured, &tid_f, &ver_clone, "supervisor")?;
+                let _ = mem_f.structured.upsert_idempotency_record(
+                    &key_f,
+                    &pid_f,
+                    &tid_f,
+                    &tool_f,
+                    "completed",
+                    "Task execution and verification succeeded.",
+                    art_f.as_deref(),
+                );
+                let tasks_now = mem_f.structured.list_project_tasks(&pid_f).map_err(|e| e.to_string())?;
+                let done_set: std::collections::BTreeSet<String> = tasks_now
+                    .iter()
+                    .filter(|t| t.status == son_memory::V8TaskStatus::Completed)
+                    .map(|t| t.task_id.clone())
+                    .collect();
+                let mut unlocked = Vec::new();
+                for t in tasks_now {
+                    if t.status == son_memory::V8TaskStatus::Pending
+                        && t.depends_on.iter().all(|d| done_set.contains(d))
+                    {
+                        let _ = mem_f.structured.update_project_task_state(
+                            &t.task_id,
+                            son_memory::V8TaskStatus::Ready,
+                            Some("All upstream dependencies verified completed."),
+                            None,
+                            None,
+                            None,
+                            "supervisor",
+                            false,
+                        );
+                        unlocked.push(t.task_id);
+                    }
+                }
+                Ok(unlocked)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+            match outcome_res {
+                Ok(unlocked) => Ok(json!({
+                    "status": "COMPLETED",
+                    "task_id": tid,
+                    "workflow_id": wf.workflow_id,
+                    "idempotency_key": idem_key,
+                    "verification": wf_ver,
+                    "unlocked_tasks": unlocked,
+                })),
+                Err(msg) => {
+                    let mem_err = orch.active_memory();
+                    let key_err = idem_key.clone();
+                    let pid_err = pid.clone();
+                    let tid_err = tid.clone();
+                    let tool_err = tool_name.clone();
+                    let msg_err = msg.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = mem_err.structured.upsert_idempotency_record(
+                            &key_err,
+                            &pid_err,
+                            &tid_err,
+                            &tool_err,
+                            "failed",
+                            &msg_err,
+                            None,
+                        );
+                    })
+                    .await;
+                    Ok(json!({
+                        "status": "VERIFICATION_FAILED",
+                        "task_id": tid,
+                        "workflow_id": wf.workflow_id,
+                        "idempotency_key": idem_key,
+                        "verification": wf_ver,
+                        "error": msg,
+                    }))
+                }
+            }
+        }
+
+        "project.approve_task" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let tid = payload.get("task_id").and_then(|v| v.as_str()).ok_or("task_id required")?.to_string();
+            let raw_user = payload.get("user_id").and_then(|v| v.as_str()).unwrap_or("usr_primary");
+            let user_id = orch.identity.resolve_user_id(raw_user).unwrap_or_else(|| raw_user.to_string());
+            if !orch.policy.is_user_authorized(&user_id, "") {
+                return Err(format!("User '{user_id}' is not authorized to approve project tasks."));
+            }
+            let mem = orch.active_memory();
+            let approved_idem = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let task = mem
+                    .structured
+                    .get_project_task(&tid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Task not found.")?;
+                if task.project_id != pid {
+                    return Err("Task does not belong to specified project.".to_string());
+                }
+                if task.status == son_memory::V8TaskStatus::Completed {
+                    return Err("Completed task cannot be re-approved.".to_string());
+                }
+                let tool_name = task.tool_name.clone().unwrap_or_else(|| "get_system_info".to_string());
+                let key = son_core::compute_idempotency_key(&pid, &tid, &tool_name, &task.tool_args);
+                let mut plan_meta = task.execution_plan_json.clone();
+                if let Some(obj) = plan_meta.as_object_mut() {
+                    obj.insert("user_approved_by".to_string(), json!(user_id));
+                    obj.insert("user_approved_at".to_string(), json!(chrono::Utc::now().to_rfc3339()));
+                    obj.insert("user_approved_idem_key".to_string(), json!(key));
+                }
+                let _ = mem
+                    .structured
+                    .upsert_project_task(
+                        Some(&task.task_id),
+                        &task.project_id,
+                        task.goal_id.as_deref(),
+                        task.milestone_id.as_deref(),
+                        &task.title,
+                        &task.objective,
+                        &plan_meta,
+                        son_memory::V8TaskStatus::Ready,
+                        task.priority,
+                        &task.complexity,
+                        &task.depends_on,
+                        task.tool_name.as_deref(),
+                        &task.tool_args,
+                        task.requires_approval,
+                        task.idempotent,
+                        &task.verification_criteria,
+                        task.workflow_id.as_deref(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let _ = mem.structured.record_project_event(
+                    &pid,
+                    Some(&tid),
+                    "task_approved_by_user",
+                    &user_id,
+                    "Explicit operator approval bound to current tool arguments.",
+                    &json!({ "idempotency_key": key }),
+                );
+                Ok(key)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(json!({
+                "status": "APPROVED",
+                "approved_idem_key": approved_idem,
+                "task_status": "ready",
+            }))
+        }
+
+        "project.reject_task" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let tid = payload.get("task_id").and_then(|v| v.as_str()).ok_or("task_id required")?.to_string();
+            let reason = payload
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Rejected by operator.")
+                .to_string();
+            let mem = orch.active_memory();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let task = mem
+                    .structured
+                    .get_project_task(&tid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Task not found.")?;
+                if task.project_id != pid {
+                    return Err("Task does not belong to specified project.".to_string());
+                }
+                let _ = mem.structured.update_project_task_state(
+                    &tid,
+                    son_memory::V8TaskStatus::Cancelled,
+                    Some(&reason),
+                    None,
+                    Some("rejected_by_operator"),
+                    None,
+                    "user",
+                    false,
+                );
+                Ok(())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(json!({ "status": "REJECTED", "task_status": "cancelled" }))
+        }
+
+        "project.retry_task" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let tid = payload.get("task_id").and_then(|v| v.as_str()).ok_or("task_id required")?.to_string();
+            let mem = orch.active_memory();
+            let out = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                let task = mem
+                    .structured
+                    .get_project_task(&tid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("Task not found.")?;
+                if task.project_id != pid {
+                    return Err("Task does not belong to specified project.".to_string());
+                }
+                if task.status == son_memory::V8TaskStatus::Completed {
+                    return Ok(json!({
+                        "status": "ALREADY_COMPLETED",
+                        "idempotent_replay_prevented": true,
+                    }));
+                }
+                let tool_name = task.tool_name.clone().unwrap_or_else(|| "get_system_info".to_string());
+                let key = son_core::compute_idempotency_key(&pid, &tid, &tool_name, &task.tool_args);
+                if let Some(rec) = mem.structured.get_idempotency_record(&key).map_err(|e| e.to_string())? {
+                    if rec.status == "completed" || rec.status == "reconciled" {
+                        return Ok(json!({
+                            "status": "ALREADY_COMPLETED",
+                            "idempotency_key": key,
+                            "idempotent_replay_prevented": true,
+                        }));
+                    }
+                    if rec.status == "in_flight" && !task.idempotent {
+                        return Ok(json!({
+                            "status": "RECONCILIATION_REQUIRED",
+                            "idempotency_key": key,
+                            "idempotent_replay_prevented": true,
+                            "reason": "Non-idempotent task is in_flight; reconcile external state before retry.",
+                        }));
+                    }
+                }
+                let next_status = if task.requires_approval
+                    && task
+                        .execution_plan_json
+                        .get("user_approved_idem_key")
+                        .and_then(|v| v.as_str())
+                        != Some(key.as_str())
+                {
+                    son_memory::V8TaskStatus::WaitingForApproval
+                } else {
+                    son_memory::V8TaskStatus::Ready
+                };
+                let _ = mem.structured.update_project_task_state(
+                    &tid,
+                    next_status,
+                    Some("Operator queued safe retry after idempotency check."),
+                    None,
+                    None,
+                    None,
+                    "user",
+                    false,
+                );
+                Ok(json!({
+                    "status": "READY_FOR_RETRY",
+                    "task_status": next_status.as_str(),
+                    "idempotency_key": key,
+                }))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(out)
+        }
+
+        "project.repair_call" => {
+            let initial_tool = payload.get("initial_tool").and_then(|v| v.as_str()).ok_or("initial_tool required")?;
+            let initial_args = payload.get("initial_args").cloned().unwrap_or_else(|| json!({}));
+            let initial_error = payload.get("initial_error").and_then(|v| v.as_str()).unwrap_or("");
+            let error_kind: son_core::ValidationErrorKind = payload
+                .get("error_kind")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(son_core::ValidationErrorKind::SchemaRecoverable);
+            let repaired_tool = payload.get("repaired_tool").and_then(|v| v.as_str()).ok_or("repaired_tool required")?;
+            let repaired_args = payload.get("repaired_args").cloned().unwrap_or_else(|| json!({}));
+            let explicit_user_text = payload.get("explicit_user_text").and_then(|v| v.as_str()).unwrap_or("");
+            let allowed_roots: Vec<PathBuf> = payload
+                .get("allowed_roots")
+                .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            let prior_attempts = payload.get("prior_attempts").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            let record = son_core::validate_repaired_tool_call(
+                initial_tool,
+                &initial_args,
+                initial_error,
+                error_kind,
+                repaired_tool,
+                &repaired_args,
+                &orch.registry,
+                &orch.policy,
+                &allowed_roots,
+                explicit_user_text,
+                prior_attempts,
+            );
+            Ok(json!({ "status": "SUCCESS", "repair": record }))
+        }
+
+        "project.verify_task" => {
+            let tid = payload.get("task_id").and_then(|v| v.as_str()).ok_or("task_id required")?.to_string();
+            let art_path = payload.get("artifact_path").and_then(|v| v.as_str()).map(str::to_string);
+            let exit_code = payload.get("exit_code").and_then(|v| v.as_i64()).map(|c| c as i32);
+            let test_summary = payload.get("test_summary").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let expected_url = payload.get("expected_url_prefix").and_then(|v| v.as_str()).map(str::to_string);
+            let observed_url = payload.get("observed_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let observed_title = payload.get("observed_title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+            let mem = orch.active_memory();
+            let wf_store = Arc::clone(&orch.workflow.store);
+            let outcome = tokio::task::spawn_blocking(move || -> Result<son_core::VerificationOutcome, String> {
+                let task = mem.structured.get_project_task(&tid).map_err(|e| e.to_string())?.ok_or("Task not found.")?;
+                let ver = if let Some(path_s) = art_path.filter(|s| !s.trim().is_empty()) {
+                    son_core::verify_artifact_outcome(true, true, std::path::Path::new(&path_s))
+                } else if let Some(code) = exit_code {
+                    son_core::verify_code_test_outcome(true, code, &test_summary)
+                } else if let Some(prefix) = expected_url.filter(|s| !s.trim().is_empty()) {
+                    son_core::verify_browser_outcome(true, &prefix, &observed_url, &observed_title)
+                } else if let Some(ref wid) = task.workflow_id {
+                    let detail = wf_store.get_workflow_detail(wid).map_err(|e| e.to_string())?;
+                    son_core::verify_workflow_outcome(&detail)
+                } else {
+                    return Err("Provide artifact_path, exit_code, expected_url_prefix, or a linked workflow_id.".to_string());
+                };
+                let _ = son_core::commit_verified_task_completion(&mem.structured, &tid, &ver, "verifier");
+                Ok(ver)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(json!({
+                "status": if outcome.can_mark_completed() { "VERIFIED" } else { "VERIFICATION_FAILED" },
+                "verification": outcome,
+            }))
+        }
+
+        "project.cancel_task" => {
+            let tid = payload.get("task_id").and_then(|v| v.as_str()).ok_or("task_id required")?.to_string();
+            let mem = orch.active_memory();
+            let wf_id_opt = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+                let wid = mem.structured.get_project_task(&tid).map_err(|e| e.to_string())?.and_then(|t| t.workflow_id);
+                let _ = mem.structured.update_project_task_state(
+                    &tid,
+                    son_memory::V8TaskStatus::Cancelled,
+                    Some("Cancelled by operator."),
+                    None,
+                    None,
+                    None,
+                    "user",
+                    false,
+                );
+                Ok(wid)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            if let Some(wid) = wf_id_opt {
+                let _ = orch.workflow.cancel_workflow(&wid, "user");
+            }
+            Ok(json!({ "status": "SUCCESS", "cancelled": true }))
+        }
+
+        "project.reconcile" => {
+            let pid = payload.get("project_id").and_then(|v| v.as_str()).ok_or("project_id required")?.to_string();
+            let mem = orch.active_memory();
+            let wf_store = Arc::clone(&orch.workflow.store);
+            let boot_id = orch.boot_id.clone();
+            let summary = tokio::task::spawn_blocking(move || {
+                son_core::reconcile_project_after_restart(&mem.structured, &wf_store, &pid, &boot_id)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "recovery": summary }))
+        }
+
+        "project.capabilities" => {
+            let caps = orch.registry.list_capability_descriptors();
+            Ok(json!({ "status": "SUCCESS", "capabilities": caps }))
+        }
+
+        "coworker.get_proactive_settings" => {
+            let mem = orch.active_memory();
+            let settings = tokio::task::spawn_blocking(move || {
+                mem.structured
+                    .get_preference("v8_proactive_settings")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| serde_json::from_value::<son_core::ProactiveSettings>(v).ok())
+                    .unwrap_or_default()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "settings": settings }))
+        }
+
+        "coworker.update_proactive_settings" => {
+            let settings: son_core::ProactiveSettings = payload
+                .get("settings")
+                .ok_or("settings required")
+                .and_then(|v| serde_json::from_value(v.clone()).map_err(|_| "invalid settings JSON"))?;
+            let mem = orch.active_memory();
+            let saved = settings.clone();
+            tokio::task::spawn_blocking(move || {
+                let val = serde_json::to_value(&saved).unwrap_or_else(|_| json!({}));
+                mem.structured.set_preference("v8_proactive_settings", &val)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "settings": settings }))
+        }
+
+        "coworker.proactive_digest" => {
+            let mem_cfg = orch.active_memory();
+            let explicit_settings: Option<son_core::ProactiveSettings> = payload
+                .get("settings")
+                .and_then(|v| serde_json::from_value(v.clone()).ok());
+            let settings = match explicit_settings {
+                Some(s) => s,
+                None => tokio::task::spawn_blocking(move || {
+                    mem_cfg
+                        .structured
+                        .get_preference("v8_proactive_settings")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| serde_json::from_value::<son_core::ProactiveSettings>(v).ok())
+                        .unwrap_or_default()
+                })
+                .await
+                .map_err(|e| e.to_string())?,
+            };
+            let hour_local = payload
+                .get("current_hour_local")
+                .and_then(|v| v.as_u64())
+                .map(|h| h as u8)
+                .unwrap_or_else(|| {
+                    use chrono::Timelike;
+                    chrono::Local::now().hour() as u8
+                });
+            let now = chrono::Utc::now().to_rfc3339();
+            let mem = orch.active_memory();
+            let digest = tokio::task::spawn_blocking(move || {
+                son_core::build_proactive_digest(&mem.structured, &settings, hour_local, &now)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+            Ok(json!({ "status": "SUCCESS", "digest": digest }))
+        }
+
+        "coworker.evaluate_autonomy" => {
+            let level = son_core::AutonomyLevel::from_u8(
+                payload.get("autonomy_level").and_then(|v| v.as_u64()).unwrap_or(1) as u8,
+            );
+            let tool = payload.get("tool_name").and_then(|v| v.as_str()).ok_or("tool_name required")?;
+            let risk = match payload.get("risk_tier").and_then(|v| v.as_str()).unwrap_or("medium").to_ascii_lowercase().as_str() {
+                "low" => son_security::policy::RiskTier::Low,
+                "high" => son_security::policy::RiskTier::High,
+                _ => son_security::policy::RiskTier::Medium,
+            };
+            let approved = payload.get("has_explicit_approval").and_then(|v| v.as_bool()).unwrap_or(false);
+            let recurring = payload.get("is_configured_recurring").and_then(|v| v.as_bool()).unwrap_or(false);
+            let decision = son_core::evaluate_autonomy(level, tool, risk, approved, recurring);
+            Ok(json!({ "status": "SUCCESS", "decision": decision }))
         }
 
         "goal.create" => {
@@ -1445,6 +2741,21 @@ pub async fn dispatch_v5_action(
 
         _ => Err(format!("Unknown V5 IPC action: '{action}'")),
     }
+}
+
+fn extract_artifact_path_arg(args: &Value) -> Option<String> {
+    let obj = args.as_object()?;
+    for key in ["path", "file_path", "output_path", "target_path"] {
+        if let Some(s) = obj
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
 }
 
 fn resolve_authorized_profile_id(

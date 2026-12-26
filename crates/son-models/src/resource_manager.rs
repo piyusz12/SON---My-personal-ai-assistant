@@ -286,30 +286,33 @@ impl ModelResourceManager {
             ));
         }
 
+        let est_mb = estimate_model_vram_mb(model, task);
+        // Single-heavy-model discipline on 8 GB RTX 4060: collect & release stale heavy models BEFORE
+        // loading the new model so Ollama clears VRAM cleanly instead of triggering OOM/CPU spill.
+        let mut stale_to_unload = Vec::new();
+        if !already_resident && task != ModelTaskKind::Embedding {
+            let mut res = self.resident.lock();
+            let stale_keys: Vec<String> = res
+                .iter()
+                .filter(|(k, v)| k.as_str() != model && v.task_kind != ModelTaskKind::Embedding)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in stale_keys {
+                res.remove(&k);
+                self.gpu.release(&format!("model:{k}"));
+                stale_to_unload.push(k);
+            }
+        }
+        for stale in &stale_to_unload {
+            let _ = self.ollama.unload_model(stale).await;
+        }
+
         // Anti-stampede coordination when multiple concurrent tasks request the same unloaded model
         if !already_resident {
             self.coordinate_model_load(model, task).await;
         } else if let Some(rec) = self.resident.lock().get_mut(model) {
             rec.use_count += 1;
             rec.last_used_epoch_ms = now_epoch_ms();
-        }
-
-        let est_mb = estimate_model_vram_mb(model, task);
-        // On Critical VRAM or excessive multi-heavy-model load, evict stale resident entries before reserving
-        if !already_resident && task != ModelTaskKind::Embedding {
-            let mut res = self.resident.lock();
-            if res.len() >= 2 {
-                // Single-heavy-model residency discipline on 8 GB RTX 4060
-                let stale_keys: Vec<String> = res
-                    .iter()
-                    .filter(|(k, v)| k.as_str() != model && v.task_kind != ModelTaskKind::Embedding)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in stale_keys {
-                    res.remove(&k);
-                    self.gpu.release(&format!("model:{k}"));
-                }
-            }
         }
 
         // Best-effort VRAM reservation: reject non-essential or high-pressure callers if 95% ceiling would be exceeded.

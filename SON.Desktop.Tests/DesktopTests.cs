@@ -26,6 +26,7 @@ namespace SON.Desktop.Tests
         public string? AuthToken { get; set; }
 
         public event EventHandler<bool>? ConnectionChanged;
+        public event EventHandler<string>? ActiveModelChanged;
 
         public bool ShouldFailChat { get; set; } = false;
         public int SendChatCalls { get; private set; } = 0;
@@ -200,6 +201,7 @@ namespace SON.Desktop.Tests
         public Task<bool> SetActiveModelAsync(string modelName, CancellationToken cancellationToken = default)
         {
             ActiveModel = modelName;
+            ActiveModelChanged?.Invoke(this, modelName);
             return Task.FromResult(true);
         }
 
@@ -1333,6 +1335,44 @@ namespace SON.Desktop.Tests
             return Task.FromResult(true);
         }
 
+        // SON V7.0 Live Computer Intelligence fake state
+        public LiveSessionSnapshotDto LiveSnapshot { get; set; } = new() { State = "recovery_required", ProfileId = "prof_1", SessionId = "live_prev" };
+        public bool LiveKillCalled { get; private set; }
+        public bool LiveRecoverCalled { get; private set; }
+        public string? LastLivePartial { get; private set; }
+        public string? LastLiveVoice { get; private set; }
+
+        public Task<LiveSessionSnapshotDto?> GetLiveStatusAsync(CancellationToken cancellationToken = default) => Task.FromResult<LiveSessionSnapshotDto?>(LiveSnapshot);
+        public Task<List<MonitorDescriptorDto>> ListLiveMonitorsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<MonitorDescriptorDto> { new() { Index = 0, DeviceName = "DISPLAY1", IsPrimary = true, Bounds = new() { Right = 1920, Bottom = 1080 } } });
+        public Task<LiveSessionSnapshotDto?> StartLiveSessionAsync(LiveCaptureSettingsDto? captureSettings = null, LiveAudioSettingsDto? audioSettings = null, CancellationToken cancellationToken = default)
+        {
+            LiveSnapshot = new() { SessionId = "live_new", State = "observing", CaptureActive = captureSettings?.CaptureEnabled ?? false, CaptureSettings = captureSettings ?? new() };
+            return Task.FromResult<LiveSessionSnapshotDto?>(LiveSnapshot);
+        }
+        public Task<LiveSessionSnapshotDto?> RecoverLiveSessionAsync(CancellationToken cancellationToken = default)
+        {
+            LiveRecoverCalled = true;
+            LiveSnapshot = new() { State = "idle" };
+            return Task.FromResult<LiveSessionSnapshotDto?>(LiveSnapshot);
+        }
+        public Task<LiveKillResultDto?> TriggerLiveKillSwitchAsync(string? reason = null, CancellationToken cancellationToken = default)
+        {
+            LiveKillCalled = true;
+            LiveSnapshot = new() { State = "stopped", KillSwitchEngaged = true, CaptureActive = false };
+            return Task.FromResult<LiveKillResultDto?>(new LiveKillResultDto { Killed = true, TotalKillMs = 2.4, CancelledTurns = 1, Snapshot = LiveSnapshot });
+        }
+        public Task<PartialPreparationDto?> SendLivePartialTranscriptAsync(string text, CancellationToken cancellationToken = default)
+        {
+            LastLivePartial = text;
+            return Task.FromResult<PartialPreparationDto?>(new PartialPreparationDto { PartialText = text, CandidateIntent = "browser_task", ConsequentialExecuted = false });
+        }
+        public Task<LiveTaskResultDto?> SendLiveVoiceCommandAsync(string text, CancellationToken cancellationToken = default)
+        {
+            LastLiveVoice = text;
+            return Task.FromResult<LiveTaskResultDto?>(new LiveTaskResultDto { Status = "INTERRUPTED", Response = "Paused", Snapshot = LiveSnapshot });
+        }
+
         public void Dispose() { }
     }
 
@@ -2345,5 +2385,110 @@ namespace SON.Desktop.Tests
                 try { System.IO.Directory.Delete(tempDir, true); } catch { }
             }
         }
+
+        [Fact]
+        public async Task Integration_ModelSync_StreamMetadataToolResults_CancelPreservation_AndTasksWorkflow()
+        {
+            var mockIpc = new MockIpcClient();
+            var nav = new NavigationService(_ => null!);
+            var homeVm = new HomeViewModel(mockIpc, nav);
+            var mainVm = new MainWindowViewModel(mockIpc is IIpcClient c ? nav : nav, mockIpc, new MockBackendProcessManager());
+            string histPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"son_int_chat_{Guid.NewGuid():N}.json");
+            var chatVm = new ChatViewModel(mockIpc, null, null, histPath);
+
+            try
+            {
+                // 1. Model change propagates automatically across MockIpcClient -> MainWindowViewModel, HomeViewModel, ChatViewModel
+                await mockIpc.SetActiveModelAsync("mimo-v2.6");
+                await Task.Delay(30);
+                Assert.Equal("mimo-v2.6", mainVm.ActiveModel);
+                Assert.Equal("mimo-v2.6", homeVm.ActiveModel);
+                Assert.Equal("mimo-v2.6", chatVm.SelectedModel);
+
+                // 2. Partial streamed output preserved when generation is cancelled
+                mockIpc.SimulateSlowStream = true;
+                chatVm.InputText = "long streaming query";
+                var sendTask = chatVm.SendMessageCommand.ExecuteAsync(null);
+                await Task.Delay(60);
+                chatVm.StopGenerationCommand.Execute(null);
+                await sendTask;
+                var lastMsg = chatVm.Messages.Last();
+                Assert.Equal("Cancelled", lastMsg.ActivityPhase);
+                Assert.Contains("Part1", lastMsg.Text);
+
+                // 3. TasksViewModel routes real goals through workflow/agent backend rather than hardcoded git status
+                var tasksVm = new TasksViewModel(mockIpc);
+                tasksVm.NewGoalInput = "Prepare release checklist";
+                await tasksVm.ExecuteNewTaskCommand.ExecuteAsync(null);
+                Assert.True(tasksVm.Steps.Count >= 2);
+                Assert.DoesNotContain(tasksVm.Steps, s => s.Output != null && s.Output.Contains("SecurityAuditLogger") && s.Duration == "12ms");
+            }
+            finally
+            {
+                try { System.IO.File.Delete(histPath); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task LiveComputerViewModel_Recovery_Start_Partial_Interruption_And_KillSwitch()
+        {
+            var fake = new MockIpcClient();
+            using var vm = new LiveComputerViewModel(fake);
+
+            // 1. Load surfaces recovery_required cleanly without auto-resuming
+            await vm.LoadAsync();
+            Assert.True(vm.IsRecoveryRequired);
+            Assert.False(vm.IsCaptureActive);
+            Assert.Single(vm.Monitors);
+
+            // 2. Acknowledge clears recovery cleanly
+            await vm.AcknowledgeRecoveryCommand.ExecuteAsync(null);
+            Assert.True(fake.LiveRecoverCalled);
+            Assert.False(vm.IsRecoveryRequired);
+            Assert.Equal("idle", vm.SessionState);
+
+            // 3. Explicit start keeps capture OFF by default until toggled
+            await vm.StartSessionCommand.ExecuteAsync(null);
+            Assert.Equal("observing", vm.SessionState);
+            Assert.False(vm.IsCaptureActive);
+
+            // 4. Partial transcript stages read-only intent without executing consequential work
+            vm.VoiceTranscriptInput = "open browser";
+            await vm.SendPartialTranscriptCommand.ExecuteAsync(null);
+            Assert.Equal("open browser", fake.LastLivePartial);
+            Assert.Contains("Executed: False", vm.LastPartialSummary);
+
+            // 5. Final voice interruption routes through SendLiveVoiceCommandAsync
+            vm.VoiceTranscriptInput = "ruko";
+            await vm.SendVoiceCommandCommand.ExecuteAsync(null);
+            Assert.Equal("ruko", fake.LastLiveVoice);
+            Assert.Contains("INTERRUPTED", vm.StatusBanner);
+
+            // 6. Emergency Kill Switch stops session and disables capture
+            await vm.KillSwitchCommand.ExecuteAsync(null);
+            Assert.True(fake.LiveKillCalled);
+            Assert.True(vm.IsKillSwitchEngaged);
+            Assert.False(vm.IsCaptureActive);
+            Assert.Equal("stopped", vm.SessionState);
+        }
+
+        [Theory]
+        [InlineData(1.0, 0.0, 0.0, 100, 200, 800, 600, 100.0, 200.0, 800.0, 600.0)]
+        [InlineData(1.25, 0.0, 0.0, 250, 125, 1000, 500, 200.0, 100.0, 800.0, 400.0)]
+        [InlineData(1.5, -1536.0, 0.0, -1536, 150, 900, 600, 512.0, 100.0, 600.0, 400.0)]
+        [InlineData(2.0, 0.0, -1080.0, 400, 200, 1200, 800, 200.0, 1180.0, 600.0, 400.0)]
+        public void LiveOverlayWindow_ComputeOverlayRect_TransformsDpiAndMultiMonitorBounds(
+            double scale, double vLeft, double vTop,
+            int bLeft, int bTop, int bWidth, int bHeight,
+            double expX, double expY, double expW, double expH)
+        {
+            var bounds = new WindowBoundsDto { Left = bLeft, Top = bTop, Right = bLeft + bWidth, Bottom = bTop + bHeight };
+            var rect = SON.Desktop.Views.LiveOverlayWindow.ComputeOverlayRect(bounds, scale, scale, vLeft, vTop, boundsArePhysicalPixels: true);
+            Assert.Equal(expX, rect.X, 1);
+            Assert.Equal(expY, rect.Y, 1);
+            Assert.Equal(expW, rect.Width, 1);
+            Assert.Equal(expH, rect.Height, 1);
+        }
+
     }
 }

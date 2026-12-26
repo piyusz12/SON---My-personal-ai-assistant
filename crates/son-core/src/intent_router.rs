@@ -109,7 +109,7 @@ impl IntentRouter {
         if let Some(app_name) = lower
             .strip_prefix("open ")
             .or_else(|| lower.strip_prefix("launch "))
-            .map(str::trim)
+            .map(|s| s.trim().trim_end_matches(['.', '!', '?']).trim())
         {
             // Keep fast-path strictly for clean single/two-word application names
             let word_count = app_name.split_whitespace().count();
@@ -317,6 +317,7 @@ fn classify_hindi_hinglish_fast_path(input: &str, lower: &str) -> Option<IntentC
                 "कैलकुलेटर" => "calculator",
                 "क्रोम" => "chrome",
                 "ब्राउज़र" | "ब्राउजर" => "edge",
+                "ओपेरा" => "opera",
                 other => other,
             };
             return Some(IntentClassification {

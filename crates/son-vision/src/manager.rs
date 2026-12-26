@@ -226,6 +226,25 @@ impl VisionManager {
         self.analyze_base64(encoded, w, h, prompt, image_path).await
     }
 
+    /// Validate, downscale if needed, and analyze in-memory image bytes without disk writes.
+    pub async fn analyze_image_bytes(
+        &self,
+        bytes: &[u8],
+        prompt: &str,
+        source_label: &str,
+    ) -> Result<VisionAnalysisResult, VisionError> {
+        if bytes.is_empty() || bytes.len() > MAX_VISION_IMAGE_BYTES {
+            return Err(VisionError::Capture(format!(
+                "Image size {} bytes exceeds valid bounds (1..={} bytes)",
+                bytes.len(),
+                MAX_VISION_IMAGE_BYTES
+            )));
+        }
+        let img = image::load_from_memory(bytes).map_err(|e| VisionError::Capture(e.to_string()))?;
+        let (encoded, w, h) = Self::prepare_image_payload(&img, bytes)?;
+        self.analyze_base64(encoded, w, h, prompt, source_label).await
+    }
+
     /// Capture the primary desktop and analyze it with the active Ollama vision model.
     pub async fn analyze_screen(&self, prompt: &str) -> Result<VisionAnalysisResult, VisionError> {
         let (b64, width, height) = self.capture_screen_base64(75)?;

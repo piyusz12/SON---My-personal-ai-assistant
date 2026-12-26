@@ -507,18 +507,20 @@ impl ScreenInputController {
             }
 
             // Convert 32-bit BGRA top-down DIB pixels to RGB8 while rejecting all-black frames
-            // that indicate a locked/headless desktop surface.
-            let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-            let mut non_zero_pixels = false;
-            for px in bgra.as_chunks::<4>().0 {
-                if px[0] != 0 || px[1] != 0 || px[2] != 0 {
-                    non_zero_pixels = true;
-                }
-                rgb.push(px[2]);
-                rgb.push(px[1]);
-                rgb.push(px[0]);
+            // using branchless bitwise OR over fixed 3-byte output slices.
+            let pixel_count = (width as usize).saturating_mul(height as usize);
+            let mut rgb = vec![0u8; pixel_count * 3];
+            let mut non_zero_bits = 0u8;
+            for (src, dst) in bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(rgb.as_chunks_mut::<3>().0.iter_mut())
+            {
+                non_zero_bits |= src[0] | src[1] | src[2];
+                *dst = [src[2], src[1], src[0]];
             }
-            if !non_zero_pixels {
+            if non_zero_bits == 0 {
                 return Err(InputError::CaptureFailed(
                     "Capture returned an all-black invalid frame (desktop may be locked or offscreen)"
                         .to_string(),

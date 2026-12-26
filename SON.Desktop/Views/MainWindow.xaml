@@ -247,6 +247,11 @@
                                 converters:SonProps.Icon="{StaticResource GeometryChat}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Chat}"
                                 ToolTip="Chat (Ctrl+2)" AutomationProperties.Name="Chat" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Live Computer"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.LiveComputer}"
+                                converters:SonProps.Icon="{StaticResource GeometryComputerUse}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=LiveComputer}"
+                                ToolTip="Live Computer Intelligence (V7.0)" AutomationProperties.Name="Live Computer" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Voice"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Voice}"
                                 converters:SonProps.Icon="{StaticResource GeometryVoice}"
