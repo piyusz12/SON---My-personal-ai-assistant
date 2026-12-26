@@ -54,7 +54,7 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string logsDirectoryPath = SonPaths.LogsDirectory;
         [ObservableProperty] private string screenshotsDirectoryPath = SonPaths.ScreenshotsDirectory;
         [ObservableProperty] private string hardwareSpecs = "Detecting local hardware telemetry...";
-        [ObservableProperty] private string appVersion = "SON Desktop V6.0 (.NET 8 WPF + Local Rust Core)";
+        [ObservableProperty] private string appVersion = "SON — Sentient Operating Nexus V6.0 (.NET 8 WPF + Local Rust Core)";
         [ObservableProperty] private string backendStatus = "Checking...";
         [ObservableProperty] private string maintenanceMessage = string.Empty;
 

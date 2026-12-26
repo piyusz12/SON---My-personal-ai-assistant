@@ -1117,6 +1117,26 @@ async fn execute_resolve_multi_app(
         return Err("Pending multi-app payload unavailable; re-plan required.".to_string());
     }
 
+    // Validate cross-app target binding & payload digest BEFORE marking the approval ticket Approved.
+    if rec.target_path.is_none() {
+        if let Some(expected_hwnd) = rec.target_hwnd {
+            let binding = rec.target_binding.as_ref().ok_or_else(|| {
+                "Missing immutable target_binding for cross_app_transfer; failing closed."
+                    .to_string()
+            })?;
+            let open = orch.computer_use.list_windows("");
+            let target_win = check_target_app_alive(Some(expected_hwnd), binding.app_kind, &open)?;
+            binding.validate_live_target(&target_win, None)?;
+            let actual_sha = sha256_hex_str(&rec.payload_text);
+            if binding.text_sha256.as_deref() != Some(actual_sha.as_str()) {
+                return Err(
+                    "Cross-app text payload digest changed since approval was granted; failing closed."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     orch.approvals
         .resolve_request(&aid, true, actor, &orch.identity, Some(&orch.audit))
         .map_err(|e| format!("Approval ticket resolution failed: {e}"))?;

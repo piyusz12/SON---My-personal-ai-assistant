@@ -323,7 +323,25 @@ namespace SON.Desktop.ViewModels
             MultiAppApprovalDigest = string.Empty;
             HasMultiAppDialogAlert = false;
             MultiAppDialogAlertText = string.Empty;
+            // Immediately reflect cancellation on non-terminal step rows so they never linger stale
+            // as `waiting_for_approval` / `pending` until the next background poll tick.
+            if (MultiAppSteps.Count > 0)
+            {
+                var updated = MultiAppSteps.Select(s =>
+                {
+                    if (!string.Equals(s.Status, "completed", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(s.Status, "failed", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(s.Status, "cancelled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        s.Status = "cancelled";
+                    }
+                    return s;
+                }).ToList();
+                MultiAppSteps.Clear();
+                foreach (var s in updated) MultiAppSteps.Add(s);
+            }
             if (res?.Snapshot != null) ApplySnapshot(res.Snapshot);
+            await RefreshMultiAppStatusAsync();
             StatusBanner = res?.Killed == true
                 ? $"EMERGENCY STOP complete in {res.TotalKillMs:0.0}ms (turns={res.CancelledTurns}, workflows={res.CancelledWorkflows}, browsers={res.BrowserSessionsClosed})."
                 : "Emergency STOP requested (backend IPC unavailable).";
