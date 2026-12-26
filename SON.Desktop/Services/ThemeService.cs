@@ -340,6 +340,16 @@ namespace SON.Desktop.Services
                 (byte)Math.Round(a.B * w + b.B * (1.0 - w)));
         }
 
+        private static void RunOnAppDispatcher(Application app, Action action)
+        {
+            if (app.Dispatcher == null || app.Dispatcher.HasShutdownStarted || app.Dispatcher.HasShutdownFinished)
+                return;
+            if (app.Dispatcher.CheckAccess())
+                action();
+            else
+                app.Dispatcher.Invoke(action);
+        }
+
         private void ApplyThemeToApplication(string normalizedTheme)
         {
             var app = Application.Current;
@@ -351,26 +361,29 @@ namespace SON.Desktop.Services
 
             try
             {
-                var merged = app.Resources.MergedDictionaries;
-                var existing = merged.FirstOrDefault(d =>
-                    d.Source != null &&
-                    (d.Source.OriginalString.Contains("Tokens.Dark.xaml", StringComparison.OrdinalIgnoreCase) ||
-                     d.Source.OriginalString.Contains("Tokens.Light.xaml", StringComparison.OrdinalIgnoreCase)));
+                RunOnAppDispatcher(app, () =>
+                {
+                    var merged = app.Resources.MergedDictionaries;
+                    var existing = merged.FirstOrDefault(d =>
+                        d != null && d.Source != null &&
+                        (d.Source.OriginalString.Contains("Tokens.Dark.xaml", StringComparison.OrdinalIgnoreCase) ||
+                         d.Source.OriginalString.Contains("Tokens.Light.xaml", StringComparison.OrdinalIgnoreCase)));
 
-                var newDict = new ResourceDictionary
-                {
-                    Source = new Uri(targetSource, UriKind.Absolute)
-                };
+                    var newDict = new ResourceDictionary
+                    {
+                        Source = new Uri(targetSource, UriKind.Absolute)
+                    };
 
-                if (existing != null)
-                {
-                    int idx = merged.IndexOf(existing);
-                    merged[idx] = newDict;
-                }
-                else
-                {
-                    merged.Insert(0, newDict);
-                }
+                    if (existing != null)
+                    {
+                        int idx = merged.IndexOf(existing);
+                        merged[idx] = newDict;
+                    }
+                    else
+                    {
+                        merged.Insert(0, newDict);
+                    }
+                });
             }
             catch
             {
@@ -389,26 +402,50 @@ namespace SON.Desktop.Services
 
             try
             {
-                app.Resources["AccentColor"] = p.Accent;
-                app.Resources["AccentHoverColor"] = p.Hover;
-                app.Resources["AccentPressedColor"] = p.Pressed;
-                app.Resources["AccentSubtleColor"] = p.Subtle;
-                app.Resources["AccentTextColor"] = p.AccentText;
-                app.Resources["TextOnAccentColor"] = p.OnAccent;
-                app.Resources["UserBubbleBgColor"] = p.BubbleBg;
-                app.Resources["UserBubbleBorderColor"] = p.BubbleBorder;
+                RunOnAppDispatcher(app, () =>
+                {
+                    app.Resources["AccentColor"] = p.Accent;
+                    app.Resources["AccentHoverColor"] = p.Hover;
+                    app.Resources["AccentPressedColor"] = p.Pressed;
+                    app.Resources["AccentSubtleColor"] = p.Subtle;
+                    app.Resources["AccentTextColor"] = p.AccentText;
+                    app.Resources["TextOnAccentColor"] = p.OnAccent;
+                    app.Resources["UserBubbleBgColor"] = p.BubbleBg;
+                    app.Resources["UserBubbleBorderColor"] = p.BubbleBorder;
 
-                app.Resources["AccentBrush"] = new SolidColorBrush(p.Accent);
-                app.Resources["AccentHoverBrush"] = new SolidColorBrush(p.Hover);
-                app.Resources["AccentPressedBrush"] = new SolidColorBrush(p.Pressed);
-                app.Resources["AccentSubtleBrush"] = new SolidColorBrush(p.Subtle);
-                app.Resources["AccentTextBrush"] = new SolidColorBrush(p.AccentText);
-                app.Resources["TextOnAccentBrush"] = new SolidColorBrush(p.OnAccent);
-                app.Resources["UserBubbleBgBrush"] = new SolidColorBrush(p.BubbleBg);
-                app.Resources["UserBubbleBorderBrush"] = new SolidColorBrush(p.BubbleBorder);
-                app.Resources["GlassBorderAccentBrush"] = new SolidColorBrush(p.Accent);
-                app.Resources["AccentIndigoBrush"] = new SolidColorBrush(p.Accent);
-                app.Resources["AccentCyanBrush"] = new SolidColorBrush(p.AccentText);
+                    app.Resources["AccentBrush"] = new SolidColorBrush(p.Accent);
+                    app.Resources["AccentHoverBrush"] = new SolidColorBrush(p.Hover);
+                    app.Resources["AccentPressedBrush"] = new SolidColorBrush(p.Pressed);
+                    app.Resources["AccentSubtleBrush"] = new SolidColorBrush(p.Subtle);
+                    app.Resources["AccentTextBrush"] = new SolidColorBrush(p.AccentText);
+                    app.Resources["TextOnAccentBrush"] = new SolidColorBrush(p.OnAccent);
+                    app.Resources["UserBubbleBgBrush"] = new SolidColorBrush(p.BubbleBg);
+                    app.Resources["UserBubbleBorderBrush"] = new SolidColorBrush(p.BubbleBorder);
+                    app.Resources["GlassBorderAccentBrush"] = new SolidColorBrush(p.Accent);
+                    app.Resources["AccentIndigoBrush"] = new SolidColorBrush(p.Accent);
+                    app.Resources["AccentCyanBrush"] = new SolidColorBrush(p.AccentText);
+
+                    app.Resources["AccentPillGradientBrush"] = new LinearGradientBrush(
+                        p.Accent,
+                        p.Hover,
+                        new Point(0, 0),
+                        new Point(1, 1));
+
+                    Color secondary = app.Resources["SecondaryAccentColor"] is Color secColor
+                        ? secColor
+                        : Color.FromRgb(0x8B, 0x7C, 0xFF);
+                    var aura = new RadialGradientBrush
+                    {
+                        Center = new Point(0.5, 0.18),
+                        GradientOrigin = new Point(0.5, 0.18),
+                        RadiusX = 0.65,
+                        RadiusY = 0.55
+                    };
+                    aura.GradientStops.Add(new GradientStop(Color.FromArgb(isLight ? (byte)0x1F : (byte)0x26, p.Accent.R, p.Accent.G, p.Accent.B), 0.0));
+                    aura.GradientStops.Add(new GradientStop(Color.FromArgb(isLight ? (byte)0x14 : (byte)0x16, secondary.R, secondary.G, secondary.B), 0.48));
+                    aura.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, isLight ? (byte)0xF5 : (byte)0x09, isLight ? (byte)0xF7 : (byte)0x0E, isLight ? (byte)0xFB : (byte)0x1C), 1.0));
+                    app.Resources["GlassHeroAuraBrush"] = aura;
+                });
             }
             catch { }
         }
@@ -427,15 +464,18 @@ namespace SON.Desktop.Services
 
             try
             {
-                app.Resources["FontSizePageTitle"] = Math.Round(26.0 * mult, 1);
-                app.Resources["FontSizeSectionTitle"] = Math.Round(18.0 * mult, 1);
-                app.Resources["FontSizeSubHeader"] = Math.Round(11.5 * mult, 1);
-                app.Resources["FontSizeBody"] = Math.Round(14.0 * mult, 1);
-                app.Resources["FontSizeSecondary"] = Math.Round(12.5 * mult, 1);
-                app.Resources["FontSizeLabel"] = Math.Round(11.5 * mult, 1);
-                app.Resources["FontSizeMeta"] = Math.Round(11.0 * mult, 1);
-                app.Resources["FontSizeMetric"] = Math.Round(24.0 * mult, 1);
-                app.Resources["FontSizeCode"] = Math.Round(12.5 * mult, 1);
+                RunOnAppDispatcher(app, () =>
+                {
+                    app.Resources["FontSizePageTitle"] = Math.Round(26.0 * mult, 1);
+                    app.Resources["FontSizeSectionTitle"] = Math.Round(18.0 * mult, 1);
+                    app.Resources["FontSizeSubHeader"] = Math.Round(11.5 * mult, 1);
+                    app.Resources["FontSizeBody"] = Math.Round(14.0 * mult, 1);
+                    app.Resources["FontSizeSecondary"] = Math.Round(12.5 * mult, 1);
+                    app.Resources["FontSizeLabel"] = Math.Round(11.5 * mult, 1);
+                    app.Resources["FontSizeMeta"] = Math.Round(11.0 * mult, 1);
+                    app.Resources["FontSizeMetric"] = Math.Round(24.0 * mult, 1);
+                    app.Resources["FontSizeCode"] = Math.Round(12.5 * mult, 1);
+                });
             }
             catch { }
         }

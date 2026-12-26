@@ -14,7 +14,7 @@ pub mod web;
 
 pub use adapters::{DockerAdapter, GitAdapter, VscodeAdapter};
 pub use registry::{
-    DefensiveToolRegistry, SkillManifest, ToolCategory, ToolDefinition, ToolHandler,
-    ToolParameterSpec, ToolRegistryError,
+    DefensiveToolRegistry, SkillManifest, ToolCapabilityDescriptor, ToolCategory, ToolDefinition,
+    ToolHandler, ToolParameterSpec, ToolRegistryError,
 };
 pub use web::{validate_public_url, WebClient, WebError, WebSearchHit};

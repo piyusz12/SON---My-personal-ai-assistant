@@ -40,6 +40,8 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private string routeProviderId = "ollama_local";
         [ObservableProperty] private string routeModelOverride = string.Empty;
 
+        public event EventHandler<ProfileRecordDto>? ExecutionModeChanged;
+
         public ObservableCollection<ProviderConfigDto> Providers { get; } = new();
         public ObservableCollection<ProviderUsageStatsDto> UsageStats { get; } = new();
         public ObservableCollection<string> ProviderKinds { get; } = new()
@@ -121,13 +123,17 @@ namespace SON.Desktop.ViewModels
         {
             if (string.IsNullOrWhiteSpace(mode)) return;
             var active = await _ipcClient.GetActiveProfileAsync();
-            await _ipcClient.UpdatePrivacyAsync(new
+            var updated = await _ipcClient.UpdatePrivacyAsync(new
             {
                 profile_id = active?.ProfileId,
                 operating_mode = mode,
             });
             ApplyExecutionModeLabels(mode);
             StatusMessage = $"AI inference execution mode updated to '{mode}'.";
+            if (updated != null)
+            {
+                ExecutionModeChanged?.Invoke(this, updated);
+            }
         }
 
         [RelayCommand]

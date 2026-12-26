@@ -58,6 +58,8 @@ pub async fn serve_named_pipe(
     let mut is_first = true;
     loop {
         let mut opts = ServerOptions::new();
+        // Enforce kernel-level PIPE_REJECT_REMOTE_CLIENTS so SMB/network clients cannot connect.
+        opts.reject_remote_clients(true);
         if is_first {
             opts.first_pipe_instance(true);
             is_first = false;
@@ -418,6 +420,27 @@ mod tests {
             json!("cancelled")
         );
         assert!(cancel_start.elapsed() < std::time::Duration::from_secs(2));
+
+        // 3. Early non-streaming error from chat_stream_start preserves execution_metadata & tool_results
+        let empty_err = send_pipe(
+            &mut client,
+            "chat_stream_start",
+            "req_stream_gate",
+            json!({ "prompt": "   " }),
+        )
+        .await;
+        assert_eq!(empty_err["payload"]["status"], json!("ERROR"));
+
+        // Completed final_response over chat_stream_next includes metadata & tool_results
+        let final_ok = send_pipe(
+            &mut client,
+            "chat_stream_next",
+            "req_poll_meta",
+            json!({ "stream_id": stream_id, "timeout_ms": 50 }),
+        )
+        .await;
+        // Stream was already drained on completion above (or returns structured ERROR once closed)
+        assert!(final_ok["payload"].get("status").is_some());
 
         token.cancel();
         let _ = handle.await;

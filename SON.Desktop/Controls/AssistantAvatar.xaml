@@ -21,7 +21,7 @@
         </Border.BorderBrush>
         <Border Margin="2"
                 CornerRadius="{Binding InnerCornerRadiusSize, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                Background="{DynamicResource ElevatedSurfaceBrush}">
+                Background="{DynamicResource GlassElevatedBrush}">
             <Grid>
                 <TextBlock x:Name="InitialsText"
                            Text="{Binding Monogram, RelativeSource={RelativeSource AncestorType=UserControl}}"

@@ -149,55 +149,7 @@ pub fn scrub_sensitive_text(raw: &str) -> String {
         if idx > 0 {
             out.push(' ');
         }
-        let w_lower = word.to_ascii_lowercase();
-        if (w_lower.starts_with("sk-") && word.len() >= 16)
-            || (w_lower.starts_with("aiza") && word.len() >= 20)
-        {
-            out.push_str("[REDACTED_API_KEY]");
-        } else if w_lower.starts_with("ghp_") && word.len() >= 16 {
-            out.push_str("[REDACTED_TOKEN]");
-        } else if w_lower.starts_with("e2b_") && word.len() >= 12 {
-            out.push_str("[REDACTED_E2B_KEY]");
-        } else if let Some(eq_pos) = word.find('=') {
-            let key = word[..eq_pos].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-            let key_lower = key.to_ascii_lowercase();
-            if matches!(
-                key_lower.as_str(),
-                "api_key"
-                    | "apikey"
-                    | "token"
-                    | "auth_token"
-                    | "son_ipc_token"
-                    | "password"
-                    | "secret"
-                    | "hmac"
-                    | "approval_token"
-                    | "cookie"
-                    | "set_cookie"
-                    | "authorization"
-                    | "private_key"
-            ) {
-                out.push_str(key);
-                out.push_str("=[REDACTED]");
-            } else {
-                out.push_str(word);
-            }
-        } else if let Some(col_pos) = word.find(':') {
-            let key = word[..col_pos].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
-            let key_lower = key.to_ascii_lowercase();
-            if matches!(
-                key_lower.as_str(),
-                "password" | "token" | "api_key" | "secret" | "cookie" | "authorization"
-            ) && col_pos + 1 < word.len()
-            {
-                out.push_str(key);
-                out.push_str(":[REDACTED]");
-            } else {
-                out.push_str(word);
-            }
-        } else {
-            out.push_str(word);
-        }
+        out.push_str(&scrub_secret_token(word, true));
         if out.len() >= MAX_DIAGNOSTIC_MESSAGE_CHARS {
             out.truncate(MAX_DIAGNOSTIC_MESSAGE_CHARS);
             out.push_str("...");
@@ -305,45 +257,98 @@ fn redact_token_preserve_delimiters(tok: &str) -> String {
     let prefix_len = tok.find(trimmed).unwrap_or(0);
     let prefix = &tok[..prefix_len];
     let suffix = &tok[prefix_len + trimmed.len()..];
-    let t_low = trimmed.to_ascii_lowercase();
-
-    let replaced = if (t_low.starts_with("sk-") && trimmed.len() >= 16)
-        || (t_low.starts_with("aiza") && trimmed.len() >= 20)
-    {
-        "[REDACTED_API_KEY]".to_string()
-    } else if t_low.starts_with("ghp_") && trimmed.len() >= 16 {
-        "[REDACTED_TOKEN]".to_string()
-    } else if t_low.starts_with("e2b_") && trimmed.len() >= 12 {
-        "[REDACTED_E2B_KEY]".to_string()
-    } else if let Some(eq_pos) = trimmed.find('=') {
-        let key = &trimmed[..eq_pos];
-        let kl = key
-            .trim_matches(|c: char| !c.is_alphanumeric() && c != '_')
-            .to_ascii_lowercase();
-        if matches!(
-            kl.as_str(),
-            "api_key"
-                | "apikey"
-                | "token"
-                | "auth_token"
-                | "son_ipc_token"
-                | "password"
-                | "secret"
-                | "hmac"
-                | "approval_token"
-                | "cookie"
-                | "authorization"
-                | "private_key"
-        ) {
-            format!("{key}=[REDACTED]")
-        } else {
-            trimmed.to_string()
-        }
-    } else {
-        trimmed.to_string()
-    };
-
+    let replaced = scrub_secret_token(trimmed, false);
     format!("{prefix}{replaced}{suffix}")
+}
+
+fn scrub_secret_token(word: &str, scrub_colon_kv: bool) -> String {
+    let w_low = word.to_ascii_lowercase();
+    if (w_low.starts_with("sk-") && word.len() >= 16)
+        || (w_low.starts_with("aiza") && word.len() >= 20)
+        || (w_low.starts_with("hf_") && word.len() >= 16)
+    {
+        return "[REDACTED_API_KEY]".to_string();
+    }
+    if (w_low.starts_with("ghp_") && word.len() >= 16)
+        || (w_low.starts_with("github_pat_") && word.len() >= 20)
+        || ((w_low.starts_with("xoxb-")
+            || w_low.starts_with("xoxp-")
+            || w_low.starts_with("xoxa-"))
+            && word.len() >= 16)
+        || (w_low.starts_with("ntn_") && word.len() >= 16)
+    {
+        return "[REDACTED_TOKEN]".to_string();
+    }
+    if w_low.starts_with("e2b_") && word.len() >= 12 {
+        return "[REDACTED_E2B_KEY]".to_string();
+    }
+    if (w_low.starts_with("http://") || w_low.starts_with("https://")) && word.contains('?') {
+        return scrub_url_query_params(word);
+    }
+    if let Some(eq_pos) = word.find('=') {
+        let key = word[..eq_pos].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        let kl = key.to_ascii_lowercase();
+        if is_sensitive_param_name(&kl) {
+            return format!("{key}=[REDACTED]");
+        }
+    }
+    if scrub_colon_kv {
+        if let Some(col_pos) = word.find(':') {
+            let key = word[..col_pos].trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            let kl = key.to_ascii_lowercase();
+            if is_sensitive_param_name(&kl) && col_pos + 1 < word.len() {
+                return format!("{key}:[REDACTED]");
+            }
+        }
+    }
+    word.to_string()
+}
+
+fn is_sensitive_param_name(kl: &str) -> bool {
+    matches!(
+        kl,
+        "api_key"
+            | "apikey"
+            | "token"
+            | "access_token"
+            | "refresh_token"
+            | "auth_token"
+            | "son_ipc_token"
+            | "password"
+            | "secret"
+            | "client_secret"
+            | "hmac"
+            | "approval_token"
+            | "cookie"
+            | "set_cookie"
+            | "authorization"
+            | "private_key"
+    )
+}
+
+fn scrub_url_query_params(url_tok: &str) -> String {
+    let Some(q_pos) = url_tok.find('?') else {
+        return url_tok.to_string();
+    };
+    let base = &url_tok[..q_pos];
+    let query = &url_tok[q_pos + 1..];
+    let mut scrubbed = Vec::new();
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let kl = k.to_ascii_lowercase();
+            if is_sensitive_param_name(&kl)
+                || matches!(kl.as_str(), "key" | "code")
+                || scrub_secret_token(v, false).starts_with("[REDACTED")
+            {
+                scrubbed.push(format!("{k}=[REDACTED]"));
+            } else {
+                scrubbed.push(pair.to_string());
+            }
+        } else {
+            scrubbed.push(pair.to_string());
+        }
+    }
+    format!("{base}?{}", scrubbed.join("&"))
 }
 
 /// Recursively scrubs sensitive JSON field values without mutating object keys or tool call structure.
@@ -613,6 +618,17 @@ mod tests {
         assert!(!scrubbed.contains("abc12345"));
         assert!(!scrubbed.contains("1234567890abcdef"));
         assert!(scrubbed.contains("[REDACTED]"));
+
+        let modern = scrub_sensitive_text(
+            "slack xoxb-1234567890123456 pat github_pat_1234567890abcdef1234 notion ntn_1234567890abcdef \
+             url https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSySecret1234567890123456&code=oauth_code_999 status code=200",
+        );
+        assert!(!modern.contains("xoxb-123456"));
+        assert!(!modern.contains("github_pat_123456"));
+        assert!(!modern.contains("ntn_123456"));
+        assert!(!modern.contains("AIzaSySecret"));
+        assert!(!modern.contains("oauth_code_999"));
+        assert!(modern.contains("code=200"));
 
         let buf = DiagnosticBuffer::new(32, 100.0);
         // Must never panic on non-existent drive/null-like path or repeated records

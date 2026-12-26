@@ -133,6 +133,7 @@ namespace SON.Desktop.Views
             bool isDark = _themeService?.CurrentTheme == null ||
                           !_themeService.CurrentTheme.Contains("Light", StringComparison.OrdinalIgnoreCase);
             WindowBackdropHelper.ApplyModernWindowFrame(this, isDark);
+            _miniWindow?.SyncGlassTheme();
         }
 
         private void MainVm_PropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -285,14 +286,16 @@ namespace SON.Desktop.Views
             _miniWindow ??= App.Services.GetRequiredService<MiniCompanionWindow>();
 
             var workArea = SystemParameters.WorkArea;
+            double targetHeight = _miniWindow.ActualHeight > 60 ? _miniWindow.ActualHeight : 280;
             _miniWindow.Left = workArea.Right - _miniWindow.Width - 24;
-            _miniWindow.Top = Math.Max(workArea.Top + 16, workArea.Bottom - 260);
+            _miniWindow.Top = Math.Max(workArea.Top + 16, workArea.Bottom - targetHeight - 24);
 
             if (WindowState != WindowState.Minimized)
             {
                 WindowState = WindowState.Minimized;
             }
 
+            _miniWindow.SyncGlassTheme();
             _miniWindow.Show();
             _miniWindow.Activate();
         }

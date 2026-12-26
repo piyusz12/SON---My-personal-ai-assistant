@@ -1,0 +1,23 @@
+# SON V7.1 — Real Hardware Integration & Production Hardening Plan
+
+**Date:** 2026-12-23  
+**Branch:** `rustification`  
+**Repository:** `C:\AI\SON`
+
+## 1. Baseline Audit Findings & Root Causes
+
+| V7.0 Gap | Root Cause Verified on Host | V7.1 Remediation Plan |
+|---|---|---|
+| **GDI-only Screen Capture** | `live_capture.rs` only calls `ScreenInputController` (`BitBlt` + `PrintWindow`). `Cargo.toml` does not enable `Graphics_Capture` or `Win32_Graphics_Direct3D11` in `windows = "0.101"`. | Add a `CaptureBackend` abstraction (`WindowsGraphicsCapture` preferred when supported + `GdiBitBlt` fallback) using `windows::Graphics::Capture`, `Direct3D11CaptureFramePool`, staging texture copy, strict RAII cleanup, and existing privacy gates. Benchmark both backends side-by-side on RTX 4060 / `\\.\DISPLAY1`. |
+| **Hindi/Hinglish STT Blocked** | `son-voice/src/stt.rs` only discovers `whisper-cli.exe` + `ggml-*.bin`. Meanwhile, host already has **`faster-whisper 1.2.1` + `ctranslate2 4.8.1` (`cuda=1`) + `torch_cuda=True`** inside `C:\AI\.venv` and HuggingFace cache entries (`Systran/faster-whisper-{base,large-v2,large-v3,medium.en}`). | Extend `OfflineSttEngine` and `SttCapabilityReport` to explicitly discover and diagnose `faster-whisper` (via `C:\AI\.venv\Scripts\python.exe` / `SON_FASTER_WHISPER_PYTHON`) alongside `whisper-cli.exe` + `ggml-*.bin`, **without** silently downloading models or overwriting voice settings. Add microphone permission/readiness diagnostics, partial/final testing via Piper-synthesized WAVs for all 7 required EN/Hindi/Hinglish commands, and verify interruption classification vs execution. |
+| **WPF Overlay Unverified at Runtime** | `LiveOverlayWindow.xaml.cs` was only compiled, never rendered on the physical `125%` DPI desktop (`1536x864` DIPs / `1920x1080` physical, `AppliedDPI = 120`). Also check DPI-awareness mismatch between Win32 `GetWindowRect` (Rust) and WPF DIPs (`LiveOverlayWindow`). | Fix any DPI-awareness/coordinate-transform mismatch (`GetWindowLongPtr`, `IsHitTestVisible`, `WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE`), launch the actual WPF window on the interactive desktop, verify visibility, transparency, click-through hit-test (`WindowFromPoint` passes through!), zero focus steal, resize/reposition alignment, and capture real runtime screenshots. Clearly document single-monitor hardware limit (`\\.\DISPLAY1` only). |
+| **Kill Switch Only Tested Idle** | `verify_v7_live_ipc.py` tested `live.kill_switch` with zero running tasks/inference/browser/TTS/Python workers. | Run active Kill Switch cancellation benchmarks against real running: (1) adaptive capture loop, (2) active Ollama inference stream, (3) UIA/typing task, (4) CDP browser navigation, (5) active `son-workflow` execution, (6) Piper/SAPI TTS playback, and (7) Python worker subprocess. Measure real timestamps across repeated trials and verify zero queued actions fire post-kill. |
+| **No Real E2E Computer-Use Proof** | V7.0 tested unit logic and IPC wiring only. | Execute isolated Scenarios A–E on the live host (`BypassSandbox: true`): **A** Notepad launch + harmless test text + UIA verify; **B** Chromium CDP -> `https://doc.rust-lang.org/`; **C** SON repo read/compile error inspection with approval gate before edit; **D** Mid-task `"STOP. Let me take control."` interruption; **E** Controlled local prompt-injection HTML page ensuring zero permission/approval bypass. |
+| **Ollama / GPU Telemetry Refresh** | Host upgraded to Ollama **`0.40.25`** (from `0.40.22`) at `http://localhost:11434`. | Live-verify all 5 models (`qwen3.5:4b`, `mimo-v2.6:latest`, `Qwen3:8b`, `qwen3-vl:8b`, `nomic-embed-text:latest`), GPU layers, VRAM, TTFT, tok/s, vision output, tool calling, and single-model eviction. |
+
+## 2. Host Constraints Verified Upfront
+
+- **GPU:** NVIDIA GeForce RTX 4060 Laptop GPU, Driver `621.47`, `8,188 MiB` VRAM (`912 MiB` used / `7,045 MiB` free idle, `44.93°C`).
+- **Displays:** `1` physical monitor attached (`\\.\DISPLAY1`, primary, `1536x864` DIPs / `1920x1080` physical at `125%` DPI / `AppliedDPI = 120`). Physical 2-monitor / 100%-150%-200% live display switching cannot be physically attached via software without altering user display settings; coordinate-transform math will be unit-tested across all four DPI scales and multi-monitor negative offsets.
+- **Voice Environment:** `piper.exe` present (`C:\AI\.venv\Scripts\piper.exe`); `ffmpeg.exe` present; `faster-whisper 1.2.1` (`ctranslate2 4.8.1`, CUDA=1) present; `whisper-cli.exe` / `ggml-*.bin` absent.
+- **Preservation:** All existing uncommitted edits (`67` git status entries), user profiles, and `dist\` release binaries remain untouched.

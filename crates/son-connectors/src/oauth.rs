@@ -590,6 +590,7 @@ impl OAuthFlowManager {
 
         let http = Client::builder()
             .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| ConnectorError::Network {
                 connector: connector_id.to_string(),
@@ -708,7 +709,11 @@ impl OAuthFlowManager {
                     .as_deref()
                     .filter(|s| !s.is_empty())
                     .unwrap_or(&ts.access_token);
-                if let Ok(http) = Client::builder().timeout(Duration::from_secs(10)).build() {
+                if let Ok(http) = Client::builder()
+                    .timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                {
                     let encoded = {
                         let mut ser = url::form_urlencoded::Serializer::new(String::new());
                         ser.append_pair("token", target_tok);

@@ -5,7 +5,9 @@
 //! Windows `System.Speech`), and neural/SAPI speech synthesis with barge-in.
 
 pub mod audio;
+pub mod live_voice;
 pub mod manager;
+pub mod speech_ext;
 pub mod stt;
 pub mod tts;
 pub mod vad;
@@ -16,7 +18,15 @@ pub use audio::{
     record_utterance_pcm_i16_on_device, recover_audio_devices, AudioDeviceSummary, AudioError,
     AudioRecoveryReport,
 };
-pub use manager::{VoiceConfig, VoiceManager, VoiceState, VoiceTurnResult};
+pub use live_voice::{
+    detect_voice_interruption, EchoSuppressionGuard, LiveUtteranceTracker, LiveUtteranceUpdate,
+    UtteranceStage, VoiceInterruptionCommand,
+};
+pub use manager::{VoiceConfig, VoiceManager, VoiceSpeakOutcome, VoiceState, VoiceTurnResult};
+pub use speech_ext::{
+    contains_devanagari, devanagari_to_hinglish, has_native_winrt_voice, list_winrt_voices,
+    prepare_speech_text, WinRtVoiceInfo,
+};
 pub use stt::{
     MissingModelDetails, OfflineSttEngine, SttCapabilityReport, SttError, SttResult, SttSegment,
 };

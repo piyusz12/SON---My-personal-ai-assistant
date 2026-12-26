@@ -130,9 +130,11 @@ namespace SON.Desktop.ViewModels
                                 ? "Vision / VQA"
                                 : name.Contains("embed", StringComparison.OrdinalIgnoreCase)
                                     ? "Embeddings"
-                                    : name.Contains("coder", StringComparison.OrdinalIgnoreCase)
-                                        ? "Coding"
-                                        : "Conversation & Planning";
+                                    : name.Contains("coder", StringComparison.OrdinalIgnoreCase) || name.Contains("mimo", StringComparison.OrdinalIgnoreCase)
+                                        ? "Coding & Agent"
+                                        : name.Contains("qwen3:8b", StringComparison.OrdinalIgnoreCase)
+                                            ? "Reasoning & Planning"
+                                            : "General Conversation";
                             InstalledModels.Add(new ModelCatalogEntry
                             {
                                 Name = name,
@@ -340,11 +342,15 @@ namespace SON.Desktop.ViewModels
             if (!_ipcClient.IsConnected) return;
             var (sdkPath, readmePath) = await _ipcClient.GetPythonDocsAsync();
             string? target = File.Exists(sdkPath) ? sdkPath : (File.Exists(readmePath) ? readmePath : null);
-            if (!string.IsNullOrEmpty(target))
+            string? ext = target != null ? Path.GetExtension(target) : null;
+            bool isAllowedDoc = ext != null && (ext.Equals(".md", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".txt", StringComparison.OrdinalIgnoreCase)
+                || ext.Equals(".html", StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(target) && isAllowedDoc)
             {
                 try
                 {
-                    Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo(Path.GetFullPath(target)) { UseShellExecute = true });
                     PythonDiagnosticsText = $"Opened documentation: {target}";
                 }
                 catch (Exception ex)

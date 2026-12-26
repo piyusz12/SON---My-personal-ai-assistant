@@ -3526,10 +3526,13 @@ dependencies = [
 name = "son-core"
 version = "3.0.0"
 dependencies = [
+ "base64",
  "chrono",
  "parking_lot",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "son-automation",
  "son-browser",
  "son-config",
@@ -3643,6 +3646,7 @@ dependencies = [
  "chrono",
  "lru",
  "parking_lot",
+ "rayon",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3833,6 +3837,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "uuid",
+ "windows 0.101.0",
 ]
 
 [[package]]

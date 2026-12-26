@@ -1,0 +1,64 @@
+<Window x:Class="SON.Desktop.Views.LiveOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SON Live Overlay"
+        AllowsTransparency="True"
+        WindowStyle="None"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        IsHitTestVisible="False">
+    <Canvas x:Name="OverlayCanvas" Background="Transparent" IsHitTestVisible="False">
+        <!-- Active Target Bounding Box -->
+        <Border x:Name="TargetRect"
+                Visibility="Collapsed"
+                BorderBrush="#35D6C4"
+                BorderThickness="2"
+                CornerRadius="8"
+                Background="#0D35D6C4">
+            <Border x:Name="TargetBadge"
+                    VerticalAlignment="Top"
+                    HorizontalAlignment="Left"
+                    Margin="8,8,0,0"
+                    Padding="8,3"
+                    CornerRadius="6"
+                    Background="#E60E1424"
+                    BorderBrush="#35D6C4"
+                    BorderThickness="1">
+                <TextBlock x:Name="TargetLabelText"
+                           Foreground="#F5F7FC"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Text="Target" />
+            </Border>
+        </Border>
+
+        <!-- Compact Click Ring Indicator -->
+        <Ellipse x:Name="ClickRing"
+                 Visibility="Collapsed"
+                 Width="28" Height="28"
+                 Stroke="#F07178"
+                 StrokeThickness="2.5"
+                 Fill="#24F07178" />
+
+        <!-- Subtle Bottom-Center Live Status Pill (Non-interactive click-through, avoids title bar) -->
+        <Border x:Name="HudPill"
+                Visibility="Collapsed"
+                Padding="12,5"
+                CornerRadius="12"
+                Background="#EB0B1020"
+                BorderBrush="#35D6C4"
+                BorderThickness="1.2">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Ellipse Width="7" Height="7" Fill="#35D6C4" Margin="0,0,8,0" VerticalAlignment="Center" />
+                <TextBlock x:Name="HudText"
+                           Foreground="#F5F7FC"
+                           FontSize="11.5"
+                           FontWeight="SemiBold"
+                           Text="SON Live" />
+            </StackPanel>
+        </Border>
+    </Canvas>
+</Window>

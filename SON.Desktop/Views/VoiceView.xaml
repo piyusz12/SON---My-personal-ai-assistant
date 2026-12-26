@@ -67,10 +67,23 @@
                                  Visibility="{Binding IsAudioActive, Converter={StaticResource BoolToVisibility}}" />
 
                     <WrapPanel HorizontalAlignment="Center">
-                        <Button Command="{Binding ToggleRecordingCommand}" Padding="22,10" Margin="0,0,8,6">
+                        <Button Command="{Binding ToggleContinuousTalkCommand}" Padding="20,10" Margin="0,0,8,6">
                             <Button.Style>
                                 <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
-                                    <Setter Property="Content" Value="Start Listening" />
+                                    <Setter Property="Content" Value="Talk With Me (Live)" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsContinuousConversation}" Value="True">
+                                            <Setter Property="Content" Value="End Live Talk" />
+                                            <Setter Property="Background" Value="{DynamicResource ErrorBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                        <Button Command="{Binding ToggleRecordingCommand}" Padding="18,10" Margin="0,0,8,6">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                                    <Setter Property="Content" Value="Single Turn" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsRecording}" Value="True">
                                             <Setter Property="Content" Value="Stop Listening" />
@@ -80,10 +93,35 @@
                                 </Style>
                             </Button.Style>
                         </Button>
+                        <Button Command="{Binding ToggleAutoSpeakCommand}" Padding="14,10" Margin="0,0,8,6">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource AppleGlassPillChip}">
+                                    <Setter Property="Content" Value="Auto-Speak: Off" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding AutoSpeakReplies}" Value="True">
+                                            <Setter Property="Content" Value="Auto-Speak: On" />
+                                            <Setter Property="Background" Value="{DynamicResource AccentSubtleBrush}" />
+                                            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
                         <Button Command="{Binding SpeakLastResponseCommand}" Style="{DynamicResource SecondaryButton}"
                                 Content="Replay Response" Padding="14,10" Margin="0,0,8,6" />
                         <Button Command="{Binding StopSpeakingCommand}" Style="{DynamicResource DangerButton}"
                                 Content="Mute Audio" Padding="14,10" Margin="0,0,0,6" />
+                    </WrapPanel>
+
+                    <WrapPanel HorizontalAlignment="Center" Margin="0,12,0,0">
+                        <Button Command="{Binding RunQuickVoicePromptCommand}" CommandParameter="Open Notepad"
+                                Style="{DynamicResource AppleGlassPillChip}" Content="Open Notepad" Margin="0,0,6,6" />
+                        <Button Command="{Binding RunQuickVoicePromptCommand}" CommandParameter="Awaz 35 percent karo"
+                                Style="{DynamicResource AppleGlassPillChip}" Content="Awaz 35% karo" Margin="0,0,6,6" />
+                        <Button Command="{Binding RunQuickVoicePromptCommand}" CommandParameter="Khuli windows dikhao"
+                                Style="{DynamicResource AppleGlassPillChip}" Content="Khuli windows dikhao" Margin="0,0,6,6" />
+                        <Button Command="{Binding RunQuickVoicePromptCommand}" CommandParameter="Roz subah 9 baje mera system check karne ka routine banao"
+                                Style="{DynamicResource AppleGlassPillChip}" Content="Daily AI Routine (Hinglish)" Margin="0,0,0,6" />
                     </WrapPanel>
                 </StackPanel>
             </Border>

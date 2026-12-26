@@ -206,7 +206,7 @@ async fn live_tier_c_local_ollama_streaming_smoke_if_running() {
         "live_ollama",
         ProviderKind::Ollama,
         Some(base_url.clone()),
-        "llama3.2:latest",
+        "qwen3.5:4b",
         None,
     );
     let cancel = CancellationToken::new();

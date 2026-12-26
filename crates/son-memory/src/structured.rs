@@ -28,6 +28,9 @@ pub enum MemoryError {
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("Validation error: {0}")]
+    Validation(String),
 }
 
 /// Row from the `facts` table representing a persisted user or system fact with V6.0 provenance & lifecycle fields.
@@ -298,6 +301,7 @@ impl StructuredMemory {
             CREATE INDEX IF NOT EXISTS idx_whatsapp_contacts_name ON whatsapp_contacts(display_name);",
         )?;
         ensure_fact_v6_columns(&conn)?;
+        ensure_v8_project_tables(&conn)?;
         Ok(())
     }
 
@@ -1082,5 +1086,140 @@ fn ensure_fact_v6_columns(conn: &Connection) -> Result<(), MemoryError> {
             conn.execute(&sql, [])?;
         }
     }
+    // Partial composite covering indexes matching `get_facts` filter + sort order, eliminating O(N) sorts at 100k scale.
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_facts_active_cat_rank
+             ON facts (category, pinned DESC, decay_score DESC, id DESC)
+             WHERE excluded = 0 AND confirmation_status != 'rejected';
+         CREATE INDEX IF NOT EXISTS idx_facts_active_all_rank
+             ON facts (pinned DESC, decay_score DESC, id DESC)
+             WHERE excluded = 0 AND confirmation_status != 'rejected';",
+    )?;
+    Ok(())
+}
+
+/// Additive V8.0 migration introducing full Project/Task/Artifact/Decision/Progress tables
+/// and `memory_scope` classification on `facts` without altering existing user data.
+fn ensure_v8_project_tables(conn: &Connection) -> Result<(), MemoryError> {
+    let mut proj_cols = BTreeSet::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(projects)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(1)?;
+            proj_cols.insert(name);
+        }
+    }
+    let proj_additions: &[(&str, &str)] = &[
+        ("objective", "TEXT NOT NULL DEFAULT ''"),
+        ("deadline", "TEXT"),
+        ("autonomy_level", "INTEGER NOT NULL DEFAULT 1"),
+        ("approval_policy", "TEXT NOT NULL DEFAULT 'ask_protected'"),
+        ("profile_id", "TEXT"),
+    ];
+    for (name, ddl) in proj_additions {
+        if !proj_cols.contains(*name) {
+            let sql = format!("ALTER TABLE projects ADD COLUMN {name} {ddl}");
+            conn.execute(&sql, [])?;
+        }
+    }
+
+    let mut fact_cols = BTreeSet::new();
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(facts)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let name: String = r.get(1)?;
+            fact_cols.insert(name);
+        }
+    }
+    if !fact_cols.contains("memory_scope") {
+        conn.execute(
+            "ALTER TABLE facts ADD COLUMN memory_scope TEXT NOT NULL DEFAULT 'explicit_saved'",
+            [],
+        )?;
+    }
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project_tasks (
+            task_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            goal_id TEXT,
+            milestone_id TEXT,
+            title TEXT NOT NULL,
+            objective TEXT NOT NULL DEFAULT '',
+            execution_plan_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'pending',
+            priority INTEGER NOT NULL DEFAULT 2,
+            complexity TEXT NOT NULL DEFAULT 'medium',
+            depends_on_json TEXT NOT NULL DEFAULT '[]',
+            tool_name TEXT,
+            tool_args_json TEXT NOT NULL DEFAULT '{}',
+            requires_approval INTEGER NOT NULL DEFAULT 0,
+            idempotent INTEGER NOT NULL DEFAULT 1,
+            verification_criteria TEXT NOT NULL DEFAULT '',
+            verification_json TEXT,
+            execution_history_json TEXT NOT NULL DEFAULT '[]',
+            workflow_id TEXT,
+            result_summary TEXT NOT NULL DEFAULT '',
+            recovery_state TEXT,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS project_artifacts (
+            artifact_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT,
+            path TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'file',
+            byte_size INTEGER NOT NULL DEFAULT 0,
+            sha256 TEXT,
+            structurally_valid INTEGER NOT NULL DEFAULT 0,
+            verification_detail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS project_decisions (
+            decision_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            decided_by TEXT NOT NULL DEFAULT 'user',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS project_progress_events (
+            event_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT,
+            event_type TEXT NOT NULL,
+            actor TEXT NOT NULL DEFAULT 'system',
+            summary TEXT NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (project_id) REFERENCES projects(project_id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_project_tasks_project ON project_tasks(project_id, status);
+        CREATE INDEX IF NOT EXISTS idx_project_tasks_workflow ON project_tasks(workflow_id);
+        CREATE INDEX IF NOT EXISTS idx_project_artifacts_project ON project_artifacts(project_id);
+        CREATE INDEX IF NOT EXISTS idx_project_decisions_project ON project_decisions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_project_events_project ON project_progress_events(project_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_facts_project_scope ON facts(project_id, memory_scope) WHERE excluded = 0;
+        CREATE TABLE IF NOT EXISTS idempotency_ledger (
+            idempotency_key TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'in_flight',
+            result_summary TEXT NOT NULL DEFAULT '',
+            artifact_path TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_idempotency_task ON idempotency_ledger(task_id);",
+    )?;
     Ok(())
 }

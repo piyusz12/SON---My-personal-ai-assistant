@@ -2,16 +2,16 @@
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- ACCESSIBLE FOCUS VISUAL STYLE (Keyboard Navigation Ring)         -->
+    <!-- ACCESSIBLE FOCUS VISUAL STYLE (Keyboard Navigation Halo)         -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style x:Key="SonFocusVisualStyle">
         <Setter Property="Control.Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border Margin="-2"
-                            CornerRadius="8"
+                    <Border Margin="-2.5"
+                            CornerRadius="11"
                             BorderBrush="{DynamicResource AccentTextBrush}"
-                            BorderThickness="2"
+                            BorderThickness="1.8"
                             SnapsToDevicePixels="True" />
                 </ControlTemplate>
             </Setter.Value>
@@ -19,29 +19,42 @@
     </Style>
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- CARD, SURFACE & BADGE CONTAINERS                                 -->
+    <!-- LIQUID GLASS CARD, SURFACE & FLOATING SHEET CONTAINERS           -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style x:Key="SectionCard" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="Background" Value="{DynamicResource GlassCardSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="14" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
     </Style>
 
     <Style x:Key="ElevatedCard" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource ElevatedSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+        <Setter Property="Background" Value="{DynamicResource GlassElevatedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassElevatedBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="CornerRadius" Value="16" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <Style x:Key="AppleGlassModalCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource GlassModalSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassElevatedBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="18" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+        <Setter Property="Effect">
+            <Setter.Value>
+                <DropShadowEffect BlurRadius="28" ShadowDepth="8" Direction="270" Opacity="0.35" Color="#000000" />
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <Style x:Key="RecessedSurface" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource SubtleSurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="10" />
         <Setter Property="SnapsToDevicePixels" Value="True" />
     </Style>
 
@@ -49,26 +62,53 @@
         <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
         <Setter Property="RenderTransform">
             <Setter.Value>
-                <TranslateTransform Y="0" />
+                <TransformGroup>
+                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                    <TranslateTransform Y="0" />
+                </TransformGroup>
             </Setter.Value>
         </Setter>
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
-                <Setter Property="Background" Value="{DynamicResource ElevatedSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource GlassElevatedBorderBrush}" />
+                <Setter Property="Background" Value="{DynamicResource GlassElevatedBrush}" />
                 <Trigger.EnterActions>
                     <BeginStoryboard>
                         <Storyboard>
-                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
-                                             To="-2" Duration="0:0:0.12" />
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
+                                             To="-2.5" Duration="0:0:0.16">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)"
+                                             To="1.006" Duration="0:0:0.16">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)"
+                                             To="1.006" Duration="0:0:0.16">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
                         </Storyboard>
                     </BeginStoryboard>
                 </Trigger.EnterActions>
                 <Trigger.ExitActions>
                     <BeginStoryboard>
                         <Storyboard>
-                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
-                                             To="0" Duration="0:0:0.12" />
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
+                                             To="0" Duration="0:0:0.16">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)"
+                                             To="1" Duration="0:0:0.16" />
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)"
+                                             To="1" Duration="0:0:0.16" />
                         </Storyboard>
                     </BeginStoryboard>
                 </Trigger.ExitActions>
@@ -77,18 +117,18 @@
     </Style>
 
     <Style x:Key="StatusPill" TargetType="Border">
-        <Setter Property="Background" Value="{DynamicResource ElevatedSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="Background" Value="{DynamicResource GlassCardSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="14" />
-        <Setter Property="Padding" Value="10,4" />
+        <Setter Property="CornerRadius" Value="16" />
+        <Setter Property="Padding" Value="11,4" />
     </Style>
 
     <Style x:Key="ApprovalCardContainer" TargetType="Border">
         <Setter Property="Background" Value="{DynamicResource WarningSubtleBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="12" />
         <Setter Property="Padding" Value="14,12" />
     </Style>
 
@@ -96,25 +136,25 @@
         <Setter Property="Background" Value="{DynamicResource ErrorSubtleBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource ErrorBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="10" />
         <Setter Property="Padding" Value="12,8" />
     </Style>
 
-    <!-- Legacy Key Aliases -> Clean SectionCard & StatusPill -->
+    <!-- Legacy Key Aliases -> Liquid Glass Cards & Pills -->
     <Style x:Key="GlassCard" BasedOn="{StaticResource SectionCard}" TargetType="Border" />
     <Style x:Key="GlassPill" BasedOn="{StaticResource StatusPill}" TargetType="Border" />
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- INPUT CONTROLS (TextBox, Search, CheckBox, Toggle)               -->
+    <!-- INPUT CONTROLS (TextBox, CheckBox, Apple Glass Pill Switch)      -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style TargetType="TextBox">
         <Setter Property="Background" Value="{DynamicResource SubtleSurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
         <Setter Property="CaretBrush" Value="{DynamicResource AccentTextBrush}" />
         <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Padding" Value="10,8" />
+        <Setter Property="Padding" Value="11,8" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeBody}" />
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="Template">
@@ -124,7 +164,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8"
+                            CornerRadius="10"
                             SnapsToDevicePixels="True">
                         <ScrollViewer x:Name="PART_ContentHost" Margin="0" VerticalAlignment="Center" />
                     </Border>
@@ -157,10 +197,10 @@
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <Border x:Name="box"
-                                Width="17" Height="17"
-                                CornerRadius="4"
+                                Width="18" Height="18"
+                                CornerRadius="5.5"
                                 Background="{DynamicResource SubtleSurfaceBrush}"
-                                BorderBrush="{DynamicResource BorderStrongBrush}"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
                                 BorderThickness="1.2"
                                 VerticalAlignment="Center"
                                 Margin="0,0,8,0">
@@ -177,7 +217,7 @@
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="box" Property="Background" Value="{DynamicResource AccentBrush}" />
+                            <Setter TargetName="box" Property="Background" Value="{DynamicResource AccentPillGradientBrush}" />
                             <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                             <Setter TargetName="check" Property="Visibility" Value="Visible" />
                         </Trigger>
@@ -207,26 +247,31 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <Border x:Name="track"
-                                Width="38" Height="20"
-                                CornerRadius="10"
+                                Width="42" Height="22"
+                                CornerRadius="11"
                                 Background="{DynamicResource SubtleSurfaceBrush}"
-                                BorderBrush="{DynamicResource BorderStrongBrush}"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
                                 BorderThickness="1"
                                 Margin="0,0,10,0">
-                            <Ellipse x:Name="thumb"
-                                     Width="14" Height="14"
-                                     Fill="{DynamicResource TextSecondaryBrush}"
-                                     HorizontalAlignment="Left"
-                                     Margin="2,0,2,0"
-                                     VerticalAlignment="Center" />
+                            <Border x:Name="thumb"
+                                    Width="16" Height="16"
+                                    CornerRadius="8"
+                                    Background="{DynamicResource TextSecondaryBrush}"
+                                    HorizontalAlignment="Left"
+                                    Margin="2.5,0,2.5,0"
+                                    VerticalAlignment="Center">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="6" ShadowDepth="1" Opacity="0.28" Color="#000000" />
+                                </Border.Effect>
+                            </Border>
                         </Border>
                         <ContentPresenter Grid.Column="1" VerticalAlignment="Center" RecognizesAccessKey="True" />
                     </Grid>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="track" Property="Background" Value="{DynamicResource AccentBrush}" />
+                            <Setter TargetName="track" Property="Background" Value="{DynamicResource AccentPillGradientBrush}" />
                             <Setter TargetName="track" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-                            <Setter TargetName="thumb" Property="Fill" Value="{DynamicResource TextOnAccentBrush}" />
+                            <Setter TargetName="thumb" Property="Background" Value="{DynamicResource TextOnAccentBrush}" />
                             <Setter TargetName="thumb" Property="HorizontalAlignment" Value="Right" />
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
@@ -239,19 +284,25 @@
     </Style>
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- BUTTON HIERARCHY                                                 -->
+    <!-- APPLE LIQUID GLASS BUTTON HIERARCHY (TACTILE SPRING INTERACTION) -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style x:Key="PrimaryButton" TargetType="Button">
-        <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Background" Value="{DynamicResource AccentPillGradientBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextOnAccentBrush}" />
         <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeSecondary}" />
-        <Setter Property="Padding" Value="14,7" />
+        <Setter Property="Padding" Value="15,7.5" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{StaticResource SonFocusVisualStyle}" />
+        <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+        <Setter Property="RenderTransform">
+            <Setter.Value>
+                <ScaleTransform ScaleX="1" ScaleY="1" />
+            </Setter.Value>
+        </Setter>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -259,23 +310,44 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8"
-                            Padding="{TemplateBinding Padding}">
-                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                          VerticalAlignment="Center"
-                                          RecognizesAccessKey="True" />
+                            CornerRadius="10"
+                            SnapsToDevicePixels="True">
+                        <Border CornerRadius="9" BorderBrush="{DynamicResource GlassTopSheenBrush}" BorderThickness="0,1,0,0" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Border>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="border" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
-                            <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource AccentHoverBrush}" />
+                            <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource GlassElevatedBorderBrush}" />
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.015" Duration="0:0:0.14">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.015" Duration="0:0:0.14">
+                                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.14" />
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.14" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="border" Property="Background" Value="{DynamicResource AccentPressedBrush}" />
-                            <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
                             <Setter Property="RenderTransform">
                                 <Setter.Value>
-                                    <ScaleTransform ScaleX="0.975" ScaleY="0.975" />
+                                    <ScaleTransform ScaleX="0.965" ScaleY="0.965" />
                                 </Setter.Value>
                             </Setter>
                         </Trigger>
@@ -295,9 +367,9 @@
     <Style x:Key="AppleSendButton" BasedOn="{StaticResource PrimaryButton}" TargetType="Button" />
 
     <Style x:Key="SecondaryButton" TargetType="Button">
-        <Setter Property="Background" Value="{DynamicResource ElevatedSurfaceBrush}" />
+        <Setter Property="Background" Value="{DynamicResource GlassCardSurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
         <Setter Property="FontWeight" Value="Medium" />
@@ -305,6 +377,12 @@
         <Setter Property="Padding" Value="12,7" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="FocusVisualStyle" Value="{StaticResource SonFocusVisualStyle}" />
+        <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+        <Setter Property="RenderTransform">
+            <Setter.Value>
+                <ScaleTransform ScaleX="1" ScaleY="1" />
+            </Setter.Value>
+        </Setter>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
@@ -312,8 +390,9 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8"
-                            Padding="{TemplateBinding Padding}">
+                            CornerRadius="10"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
                         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="Center"
                                           RecognizesAccessKey="True" />
@@ -321,14 +400,71 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="border" Property="Background" Value="{DynamicResource HoverBrush}" />
-                            <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+                            <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource GlassElevatedBorderBrush}" />
                         </Trigger>
                         <Trigger Property="IsPressed" Value="True">
                             <Setter TargetName="border" Property="Background" Value="{DynamicResource SelectedBrush}" />
-                            <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
                             <Setter Property="RenderTransform">
                                 <Setter.Value>
-                                    <ScaleTransform ScaleX="0.98" ScaleY="0.98" />
+                                    <ScaleTransform ScaleX="0.975" ScaleY="0.975" />
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="AppleGlassPillChip" BasedOn="{StaticResource SecondaryButton}" TargetType="Button">
+        <Setter Property="Background" Value="{DynamicResource SubtleSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
+        <Setter Property="Padding" Value="10,5.5" />
+        <Setter Property="FontSize" Value="11.5" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="15"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="Center"
+                                          VerticalAlignment="Center"
+                                          RecognizesAccessKey="True" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="{DynamicResource HoverBrush}" />
+                            <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource AccentTextBrush}" />
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.02" Duration="0:0:0.12" />
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.02" Duration="0:0:0.12" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.12" />
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.12" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="{DynamicResource SelectedBrush}" />
+                            <Setter Property="RenderTransform">
+                                <Setter.Value>
+                                    <ScaleTransform ScaleX="0.96" ScaleY="0.96" />
                                 </Setter.Value>
                             </Setter>
                         </Trigger>
@@ -351,37 +487,79 @@
                 </TransformGroup>
             </Setter.Value>
         </Setter>
-        <Style.Triggers>
-            <Trigger Property="IsMouseOver" Value="True">
-                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-                <Trigger.EnterActions>
-                    <BeginStoryboard>
-                        <Storyboard>
-                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
-                                             To="-2" Duration="0:0:0.12" />
-                        </Storyboard>
-                    </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                    <BeginStoryboard>
-                        <Storyboard>
-                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
-                                             To="0" Duration="0:0:0.12" />
-                        </Storyboard>
-                    </BeginStoryboard>
-                </Trigger.ExitActions>
-            </Trigger>
-            <Trigger Property="IsPressed" Value="True">
-                <Setter Property="RenderTransform">
-                    <Setter.Value>
-                        <TransformGroup>
-                            <ScaleTransform ScaleX="0.97" ScaleY="0.97" />
-                            <TranslateTransform Y="0" />
-                        </TransformGroup>
-                    </Setter.Value>
-                </Setter>
-            </Trigger>
-        </Style.Triggers>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="border"
+                            Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            Padding="{TemplateBinding Padding}"
+                            SnapsToDevicePixels="True">
+                        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalAlignment="Center"
+                                          RecognizesAccessKey="True" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="{DynamicResource GlassElevatedBrush}" />
+                            <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                            <Trigger.EnterActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
+                                                         To="-2.5" Duration="0:0:0.16">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut" />
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)"
+                                                         To="1.012" Duration="0:0:0.16">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut" />
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)"
+                                                         To="1.012" Duration="0:0:0.16">
+                                            <DoubleAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut" />
+                                            </DoubleAnimation.EasingFunction>
+                                        </DoubleAnimation>
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.EnterActions>
+                            <Trigger.ExitActions>
+                                <BeginStoryboard>
+                                    <Storyboard>
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)"
+                                                         To="0" Duration="0:0:0.16" />
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)"
+                                                         To="1" Duration="0:0:0.16" />
+                                        <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)"
+                                                         To="1" Duration="0:0:0.16" />
+                                    </Storyboard>
+                                </BeginStoryboard>
+                            </Trigger.ExitActions>
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="{DynamicResource SelectedBrush}" />
+                            <Setter Property="RenderTransform">
+                                <Setter.Value>
+                                    <TransformGroup>
+                                        <ScaleTransform ScaleX="0.97" ScaleY="0.97" />
+                                        <TranslateTransform Y="0" />
+                                    </TransformGroup>
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.45" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <Style x:Key="GhostButton" BasedOn="{StaticResource SecondaryButton}" TargetType="Button">
@@ -408,7 +586,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8"
+                            CornerRadius="10"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True" />
                     </Border>
@@ -432,19 +610,45 @@
         <Setter Property="Padding" Value="0" />
     </Style>
 
+    <Style x:Key="CloseCaptionButton" BasedOn="{StaticResource IconButton}" TargetType="Button">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="border"
+                            Background="Transparent"
+                            BorderBrush="Transparent"
+                            BorderThickness="1"
+                            CornerRadius="9">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="#D8E84C5C" />
+                        </Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="border" Property="Background" Value="#FFE0384A" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- PROGRESS BAR (Clean Rounded Track Without Static Clip Widths)    -->
+    <!-- GLOSSY LIQUID PROGRESS BAR                                       -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style TargetType="ProgressBar">
         <Setter Property="Height" Value="6" />
         <Setter Property="Background" Value="{DynamicResource SubtleSurfaceBrush}" />
-        <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource AccentPillGradientBrush}" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ProgressBar">
                     <Border x:Name="PART_Track"
                             Background="{TemplateBinding Background}"
+                            BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="0.5"
                             CornerRadius="3"
                             SnapsToDevicePixels="True"
                             ClipToBounds="True">
@@ -461,7 +665,7 @@
     </Style>
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- LISTBOX & LISTBOXITEM (Accessible Focus + Dynamic Selection)     -->
+    <!-- LISTBOX & LISTBOXITEM (Translucent Glass Selection Pills)        -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style TargetType="ListBox">
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
@@ -485,7 +689,7 @@
                             Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="8"
+                            CornerRadius="10"
                             Padding="{TemplateBinding Padding}">
                         <ContentPresenter />
                     </Border>
@@ -504,12 +708,12 @@
     </Style>
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- COMBOBOX (Accessible Clean Dropdown Supporting Light & Dark)      -->
+    <!-- COMBOBOX (Frosted Glass Dropdown Supporting Light & Dark)        -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style TargetType="ComboBox">
         <Setter Property="Background" Value="{DynamicResource SubtleSurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeSecondary}" />
@@ -529,7 +733,7 @@
                                 <Border x:Name="itemBorder"
                                         Background="{TemplateBinding Background}"
                                         Padding="{TemplateBinding Padding}"
-                                        CornerRadius="6"
+                                        CornerRadius="8"
                                         Margin="2,1">
                                     <ContentPresenter />
                                 </Border>
@@ -561,9 +765,9 @@
                                 <ControlTemplate TargetType="ToggleButton">
                                     <Border x:Name="templateRoot"
                                             Background="{DynamicResource SubtleSurfaceBrush}"
-                                            BorderBrush="{DynamicResource BorderStrongBrush}"
+                                            BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
                                             BorderThickness="1"
-                                            CornerRadius="8"
+                                            CornerRadius="10"
                                             Padding="{TemplateBinding Padding}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -608,11 +812,14 @@
                                   MaxHeight="240"
                                   Margin="0,4,0,0">
                                 <Border x:Name="DropDownBorder"
-                                        Background="{DynamicResource ElevatedSurfaceBrush}"
+                                        Background="{DynamicResource GlassModalSurfaceBrush}"
                                         BorderThickness="1"
-                                        BorderBrush="{DynamicResource BorderStrongBrush}"
-                                        CornerRadius="8"
+                                        BorderBrush="{DynamicResource GlassElevatedBorderBrush}"
+                                        CornerRadius="12"
                                         Padding="4">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.28" Color="#000000" />
+                                    </Border.Effect>
                                     <ScrollViewer x:Name="DropDownScrollViewer" Margin="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                         <ItemsPresenter x:Name="ItemsPresenter" KeyboardNavigation.DirectionalNavigation="Contained" />
                                     </ScrollViewer>
@@ -634,16 +841,29 @@
     </Style>
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- TOOLTIP & SLIM SCROLLBARS                                        -->
+    <!-- TOOLTIP & SLIM FLOATING SCROLLBARS                               -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style TargetType="ToolTip">
-        <Setter Property="Background" Value="{DynamicResource ElevatedSurfaceBrush}" />
+        <Setter Property="Background" Value="{DynamicResource GlassModalSurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassElevatedBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="FontSize" Value="{DynamicResource FontSizeLabel}" />
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}"
+                            CornerRadius="9"
+                            Padding="{TemplateBinding Padding}">
+                        <ContentPresenter />
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
     </Style>
 
     <Style x:Key="ScrollBarThumb" TargetType="{x:Type Thumb}">
@@ -686,7 +906,7 @@
     </Style>
 
     <!-- ════════════════════════════════════════════════════════════════ -->
-    <!-- SLIDER & EXPANDER (Clean Progressive Disclosure & Tuning)        -->
+    <!-- SLIDER & EXPANDER (Frosted Glass Progressive Disclosure)         -->
     <!-- ════════════════════════════════════════════════════════════════ -->
     <Style TargetType="Slider">
         <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
@@ -696,9 +916,9 @@
     </Style>
 
     <Style TargetType="Expander">
-        <Setter Property="Background" Value="{DynamicResource SubtleSurfaceBrush}" />
+        <Setter Property="Background" Value="{DynamicResource GlassCardSurfaceBrush}" />
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Padding" Value="12,10" />
         <Setter Property="FontFamily" Value="{StaticResource SonSansFont}" />
@@ -709,7 +929,7 @@
                     <Border Background="{TemplateBinding Background}"
                             BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="{TemplateBinding BorderThickness}"
-                            CornerRadius="10">
+                            CornerRadius="12">
                         <StackPanel>
                             <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
                                           Background="Transparent" Foreground="{DynamicResource TextPrimaryBrush}" BorderThickness="0" Cursor="Hand"

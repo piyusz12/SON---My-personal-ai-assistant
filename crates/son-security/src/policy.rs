@@ -60,6 +60,7 @@ Code execution must never fall back silently to unrestricted host shells."#;
 
 /// Tools that always require explicit human approval (`RiskTier::High`).
 pub const DESTRUCTIVE_TOOLS: &[&str] = &[
+    "power_control",
     "delete_path",
     "delete_file",
     "delete_directory",
@@ -259,6 +260,44 @@ pub fn map_permission(tool_name: &str, risk: RiskTier) -> OperationPermission {
         RiskTier::Medium => OperationPermission::LocalReversible,
         RiskTier::High => OperationPermission::HighImpact,
     }
+}
+
+/// Authoritative shared check blocking empty paths, `..` traversal, bare drive roots,
+/// and protected OS/credential paths across both `PlanValidator` and `son-core::repair_v81`.
+pub fn validate_safe_path_basic(raw_path: &str) -> Result<(), String> {
+    use std::path::{Component, Path};
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("Empty path is not allowed.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase().replace('/', "\\");
+    const BLOCKED_FRAGMENTS: &[&str] = &[
+        "\\windows\\system32",
+        "\\windows\\syswow64",
+        "\\.ssh\\",
+        "\\.aws\\",
+        "\\.gnupg\\",
+        "credentials",
+        "id_rsa",
+        ".env",
+        ".pfx",
+        ".pem",
+    ];
+    for frag in BLOCKED_FRAGMENTS {
+        if lower.contains(frag) {
+            return Err(format!("Protected or sensitive path blocked: '{trimmed}'."));
+        }
+    }
+    let pb = Path::new(trimmed);
+    for comp in pb.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(format!("Path traversal ('..') blocked: '{trimmed}'."));
+        }
+    }
+    if pb.parent().is_none() && pb.is_absolute() {
+        return Err(format!("Drive root path blocked: '{trimmed}'."));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

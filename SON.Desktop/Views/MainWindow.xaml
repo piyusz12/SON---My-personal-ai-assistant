@@ -12,7 +12,7 @@
         Width="1366" Height="840"
         MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource AppBackgroundBrush}"
+        Background="Transparent"
         Foreground="{DynamicResource TextPrimaryBrush}"
         RenderOptions.BitmapScalingMode="HighQuality"
         RenderOptions.ClearTypeHint="Enabled"
@@ -26,27 +26,33 @@
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="54"
                       CornerRadius="0"
-                      GlassFrameThickness="0"
+                      GlassFrameThickness="-1"
                       NonClientFrameEdges="None"
                       ResizeBorderThickness="6"
                       UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
-        <!-- Unified Sidebar Navigation Item -->
+        <!-- Unified Apple Liquid Glass Sidebar Navigation Item -->
         <Style x:Key="SidebarNavButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="Margin" Value="0,1.5" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="FocusVisualStyle" Value="{StaticResource SonFocusVisualStyle}" />
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                </Setter.Value>
+            </Setter>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="navBorder"
                                 Background="Transparent"
-                                CornerRadius="8"
-                                Padding="8,6.5"
+                                CornerRadius="10"
+                                Padding="9,5.5"
                                 BorderThickness="1"
                                 BorderBrush="Transparent">
                             <Grid>
@@ -56,9 +62,9 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
                                     <Border x:Name="indicator"
-                                            Background="{DynamicResource AccentBrush}"
-                                            CornerRadius="1.5"
-                                            Width="3"
+                                            Background="{DynamicResource AccentPillGradientBrush}"
+                                            CornerRadius="2"
+                                            Width="3.5"
                                             Height="16"
                                             Margin="0,0,7,0"
                                             VerticalAlignment="Center"
@@ -86,7 +92,7 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="converters:SonProps.IsNavSelected" Value="True">
                                 <Setter TargetName="navBorder" Property="Background" Value="{DynamicResource SelectedBrush}" />
-                                <Setter TargetName="navBorder" Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                                <Setter TargetName="navBorder" Property="BorderBrush" Value="{DynamicResource GlassSpecularBorderBrush}" />
                                 <Setter TargetName="indicator" Property="Visibility" Value="Visible" />
                                 <Setter TargetName="navIcon" Property="Fill" Value="{DynamicResource AccentTextBrush}" />
                                 <Setter TargetName="navText" Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
@@ -94,7 +100,15 @@
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="navBorder" Property="Background" Value="{DynamicResource HoverBrush}" />
+                                <Setter TargetName="navBorder" Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
                                 <Setter TargetName="navText" Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="RenderTransform">
+                                    <Setter.Value>
+                                        <ScaleTransform ScaleX="0.98" ScaleY="0.98" />
+                                    </Setter.Value>
+                                </Setter>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -103,28 +117,33 @@
         </Style>
 
         <Style x:Key="SidebarGroupCaptionStyle" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="FontSize" Value="10" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
-            <Setter Property="Margin" Value="12,10,8,3" />
+            <Setter Property="Margin" Value="12,7,8,2" />
             <Setter Property="Visibility" Value="{Binding DataContext.IsSidebarCollapsed, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource InverseBoolToVisibility}}" />
         </Style>
     </Window.Resources>
 
-    <Grid Background="{DynamicResource AppBackgroundBrush}">
+    <Grid Background="{DynamicResource WindowShellBackdropBrush}">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
 
+        <!-- Ambient Apple Liquid Glass Radial Refraction Glow -->
+        <Border Grid.ColumnSpan="3"
+                Background="{DynamicResource GlassHeroAuraBrush}"
+                IsHitTestVisible="False" />
+
         <!-- ════════════════════════════════════════════════════════════════ -->
-        <!-- A. LEFT NAVIGATION RAIL (CLEAN, COLLAPSIBLE, PROFILE-AWARE)      -->
+        <!-- A. LEFT NAVIGATION RAIL (FROSTED TRANSLUCENT GLASS SIDEBAR)      -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Border Grid.Column="0"
                 x:Name="SidebarRail"
                 Width="{Binding IsSidebarCollapsed, Converter={StaticResource BoolToSidebarWidth}}"
-                Background="{DynamicResource SidebarBackgroundBrush}"
+                Background="{DynamicResource SidebarGlassBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="0,0,1,0">
             <Grid>
@@ -228,6 +247,11 @@
                                 converters:SonProps.Icon="{StaticResource GeometryChat}"
                                 converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=Chat}"
                                 ToolTip="Chat (Ctrl+2)" AutomationProperties.Name="Chat" />
+                        <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Live Computer"
+                                Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.LiveComputer}"
+                                converters:SonProps.Icon="{StaticResource GeometryComputerUse}"
+                                converters:SonProps.IsNavSelected="{Binding ActivePage, Converter={StaticResource EqualityToBoolConverter}, ConverterParameter=LiveComputer}"
+                                ToolTip="Live Computer Intelligence (V7.0)" AutomationProperties.Name="Live Computer" />
                         <Button Style="{StaticResource SidebarNavButtonStyle}" Content="Voice"
                                 Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Voice}"
                                 converters:SonProps.Icon="{StaticResource GeometryVoice}"
@@ -355,9 +379,9 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Compact Top Application Bar -->
+            <!-- Frosted Apple Liquid Glass Top Application Bar -->
             <Border Grid.Row="0"
-                    Background="{DynamicResource SurfaceBrush}"
+                    Background="{DynamicResource TopbarGlassBrush}"
                     BorderBrush="{DynamicResource BorderBrush}"
                     BorderThickness="0,0,0,1"
                     Padding="18,0"
@@ -369,27 +393,28 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <!-- Left: Workspace Title & Clean Assistant Identity / Privacy Pill -->
+                    <!-- Left: Workspace Title & Assistant Privacy Glass Pill -->
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
-                        <TextBlock Text="{Binding ActivePageTitle}" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="{Binding ActivePageTitle}" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                         <Button Command="{Binding TogglePrivacyPopupCommand}"
-                                Style="{StaticResource SecondaryButton}"
-                                Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center"
-                                ToolTip="Local execution &amp; connection status">
+                                Style="{StaticResource AppleGlassPillChip}"
+                                Padding="10,4" Margin="10,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Local execution &amp; privacy status"
+                                WindowChrome.IsHitTestVisibleInChrome="True">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Ellipse Width="6" Height="6" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
-                                <TextBlock Text="{Binding ActiveAssistantName}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                <Ellipse Width="6.5" Height="6.5" Fill="{Binding IsConnected, Converter={StaticResource ConnectionToBrush}}" Margin="0,0,6,0" />
+                                <TextBlock Text="{Binding ActiveAssistantName}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
                             </StackPanel>
                         </Button>
                     </StackPanel>
 
-                    <!-- Center: Global Command Search (Ctrl+K) -->
+                    <!-- Center: Apple Spotlight-Style Global Search Pill (Ctrl+K) -->
                     <Button Grid.Column="1"
                             Command="{Binding ToggleCommandPaletteCommand}"
                             HorizontalAlignment="Center"
-                            MinWidth="150" MaxWidth="340"
-                            Width="270"
-                            Height="32"
+                            MinWidth="150" MaxWidth="360"
+                            Width="280"
+                            Height="34"
                             Cursor="Hand"
                             ToolTip="Search workspaces, settings &amp; commands (Ctrl+K)"
                             AutomationProperties.Name="Global Search"
@@ -397,26 +422,27 @@
                         <Button.Template>
                             <ControlTemplate TargetType="Button">
                                 <Border x:Name="searchPill"
-                                        Background="{DynamicResource SubtleSurfaceBrush}"
-                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        Background="{DynamicResource GlassCardSurfaceBrush}"
+                                        BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
                                         BorderThickness="1"
-                                        CornerRadius="8"
-                                        Padding="10,0">
+                                        CornerRadius="17"
+                                        Padding="12,0">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="12" Height="12" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="Search SON..." FontSize="12" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                        <Border Grid.Column="2" Background="{DynamicResource ElevatedSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
-                                            <TextBlock Text="Ctrl+K" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <Path Grid.Column="0" Data="{StaticResource GeometrySearch}" Width="12" Height="12" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="Search SON..." FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <Border Grid.Column="2" Background="{DynamicResource SubtleSurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="7,1.5" VerticalAlignment="Center">
+                                            <TextBlock Text="Ctrl+K" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
                                         </Border>
                                     </Grid>
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="searchPill" Property="Background" Value="{DynamicResource GlassElevatedBrush}" />
                                         <Setter TargetName="searchPill" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
                                     </Trigger>
                                 </ControlTemplate.Triggers>
@@ -424,10 +450,10 @@
                         </Button.Template>
                     </Button>
 
-                    <!-- Right: Contextual Model Status, Notifications, Context Toggle, Native Caption Controls -->
+                    <!-- Right: Provider Pill, Alerts, Mini Glass HUD, Window Control Capsule -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" WindowChrome.IsHitTestVisibleInChrome="True">
                         <Button Command="{Binding NavigateCommand}" CommandParameter="{x:Static services:NavigationPage.Providers}"
-                                Style="{StaticResource SecondaryButton}" Padding="9,4" Margin="0,0,6,0"
+                                Style="{StaticResource AppleGlassPillChip}" Padding="10,4.5" Margin="0,0,6,0"
                                 Visibility="{Binding ShowProviderPill, Converter={StaticResource BoolToVisibility}}"
                                 ToolTip="Active AI model &amp; provider">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -437,8 +463,8 @@
                         </Button>
 
                         <Button Command="{Binding ToggleNotificationDrawerCommand}"
-                                Style="{StaticResource SecondaryButton}"
-                                Padding="8,4" Margin="0,0,6,0"
+                                Style="{StaticResource AppleGlassPillChip}"
+                                Padding="9,4.5" Margin="0,0,6,0"
                                 ToolTip="Notifications &amp; Approvals"
                                 AutomationProperties.Name="Notifications">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -458,22 +484,30 @@
                             <Path Data="{StaticResource GeometryPanelRight}" Width="14" Height="14" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                         </Button>
 
-                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0" Padding="6,0,0,0">
+                        <Border Background="{DynamicResource SubtleSurfaceBrush}"
+                                BorderBrush="{DynamicResource GlassSpecularBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="14"
+                                Padding="5,2.5">
                             <StackPanel Orientation="Horizontal">
-                                <Button Click="PinButton_Click" Style="{StaticResource IconButton}" ToolTip="Pin window on top" AutomationProperties.Name="Always on Top">
-                                    <Path Data="{StaticResource GeometryPin}" Width="12" Height="12" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                <Button Click="PinButton_Click" Style="{StaticResource IconButton}" Width="28" Height="28" ToolTip="Pin window on top" AutomationProperties.Name="Always on Top">
+                                    <Path Data="{StaticResource GeometryPin}" Width="11.5" Height="11.5" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
-                                <Button x:Name="TitlebarCompanionButton" Click="CompanionButton_Click" Style="{StaticResource IconButton}" ToolTip="Mini Companion (Ctrl+M)" AutomationProperties.Name="Mini Companion">
-                                    <Path Data="{StaticResource GeometryRestore}" Width="12" Height="12" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                <Button x:Name="TitlebarCompanionButton" Click="CompanionButton_Click" Style="{StaticResource AppleGlassPillChip}" Padding="8,3" Margin="2,0,3,0"
+                                        ToolTip="Minimize to Transparent Apple Glass Mini Window (Ctrl+M)" AutomationProperties.Name="Mini Companion">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Path Data="{StaticResource GeometryRestore}" Width="10.5" Height="10.5" Fill="{DynamicResource AccentTextBrush}" Stretch="Uniform" Margin="0,0,4,0" />
+                                        <TextBlock Text="Glass" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentTextBrush}" />
+                                    </StackPanel>
                                 </Button>
-                                <Button x:Name="TitlebarMinimizeButton" Click="MinimizeButton_Click" Style="{StaticResource IconButton}" ToolTip="Minimize" AutomationProperties.Name="Minimize Window">
-                                    <Path Data="{StaticResource GeometryMinimize}" Width="11" Height="11" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                <Button x:Name="TitlebarMinimizeButton" Click="MinimizeButton_Click" Style="{StaticResource IconButton}" Width="28" Height="28" ToolTip="Minimize to Taskbar" AutomationProperties.Name="Minimize Window">
+                                    <Path Data="{StaticResource GeometryMinimize}" Width="10.5" Height="10.5" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
-                                <Button x:Name="TitlebarMaximizeButton" Click="MaximizeButton_Click" Style="{StaticResource IconButton}" ToolTip="Maximize or Restore" AutomationProperties.Name="Maximize Window">
-                                    <Path Data="{StaticResource GeometryMaximize}" Width="11" Height="11" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                <Button x:Name="TitlebarMaximizeButton" Click="MaximizeButton_Click" Style="{StaticResource IconButton}" Width="28" Height="28" ToolTip="Maximize or Restore" AutomationProperties.Name="Maximize Window">
+                                    <Path Data="{StaticResource GeometryMaximize}" Width="10.5" Height="10.5" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
-                                <Button Click="CloseButton_Click" Style="{StaticResource IconButton}" ToolTip="Close" AutomationProperties.Name="Close Window">
-                                    <Path Data="{StaticResource GeometryClose}" Width="11" Height="11" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
+                                <Button Click="CloseButton_Click" Style="{StaticResource CloseCaptionButton}" Width="28" Height="28" ToolTip="Close" AutomationProperties.Name="Close Window">
+                                    <Path Data="{StaticResource GeometryClose}" Width="10.5" Height="10.5" Fill="{DynamicResource TextSecondaryBrush}" Stretch="Uniform" />
                                 </Button>
                             </StackPanel>
                         </Border>
@@ -494,7 +528,7 @@
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Border Grid.Column="2"
                 Width="296"
-                Background="{DynamicResource SidebarBackgroundBrush}"
+                Background="{DynamicResource SidebarGlassBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1,0,0,0"
                 Visibility="{Binding IsContextPanelOpen, Converter={StaticResource BoolToVisibility}}">
@@ -581,7 +615,7 @@
                 </Border.InputBindings>
             </Border>
             <Border Width="400" HorizontalAlignment="Right" Margin="0,60,16,16"
-                    Style="{StaticResource ElevatedCard}" Padding="16">
+                    Style="{StaticResource AppleGlassModalCard}" Padding="16">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -646,7 +680,7 @@
                 </Border.InputBindings>
             </Border>
             <Border MaxWidth="580" MaxHeight="500" HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="24,84,24,0"
-                    Style="{StaticResource ElevatedCard}">
+                    Style="{StaticResource AppleGlassModalCard}">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -715,7 +749,7 @@
                 </Border.InputBindings>
             </Border>
             <Border Width="420" VerticalAlignment="Top" HorizontalAlignment="Left" Margin="250,58,0,0"
-                    Style="{StaticResource ElevatedCard}" Padding="20">
+                    Style="{StaticResource AppleGlassModalCard}" Padding="20">
                 <StackPanel>
                     <Grid Margin="0,0,0,12">
                         <StackPanel>
@@ -749,7 +783,7 @@
                 </Border.InputBindings>
             </Border>
             <Border Width="480" MaxWidth="540" VerticalAlignment="Center" HorizontalAlignment="Center"
-                    Style="{StaticResource ElevatedCard}" Padding="24" Margin="20">
+                    Style="{StaticResource AppleGlassModalCard}" Padding="24" Margin="20">
                 <StackPanel>
                     <Grid Margin="0,0,0,14">
                         <StackPanel Orientation="Horizontal">
@@ -770,6 +804,7 @@
                             <TextBlock Text="Ctrl+K — Global command search" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
                             <TextBlock Text="Ctrl+B — Collapse or expand navigation sidebar" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
                             <TextBlock Text="Ctrl+J — Toggle context panel" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
+                            <TextBlock Text="Ctrl+M — Transparent Apple Glass Mini Window" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
                             <TextBlock Text="Ctrl+1..0 / Ctrl+, — Quick jump workspaces &amp; settings" Style="{DynamicResource SecondaryTextStyle}" Margin="0,2" />
                         </StackPanel>
                     </Border>
@@ -788,7 +823,7 @@
         <Grid Grid.ColumnSpan="3" Visibility="{Binding Confirmation.IsOpen, Converter={StaticResource BoolToVisibility}, FallbackValue=Collapsed}" Panel.ZIndex="1100">
             <Border Background="{DynamicResource OverlayBackdropBrush}" />
             <Border Width="440" MaxWidth="520" VerticalAlignment="Center" HorizontalAlignment="Center"
-                    Style="{StaticResource ElevatedCard}" Padding="22" Margin="20">
+                    Style="{StaticResource AppleGlassModalCard}" Padding="22" Margin="20">
                 <StackPanel>
                     <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                         <Path Data="{StaticResource GeometryWarning}" Width="18" Height="18" Fill="{DynamicResource WarningBrush}" Stretch="Uniform" Margin="0,0,10,0" VerticalAlignment="Center" />
@@ -807,7 +842,7 @@
         <!-- SUBTLE FLOATING TOAST FEEDBACK PILL                              -->
         <!-- ════════════════════════════════════════════════════════════════ -->
         <Border Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,22"
-                Style="{DynamicResource ElevatedCard}" Padding="14,8" Panel.ZIndex="1050"
+                Style="{StaticResource AppleGlassModalCard}" Padding="16,9" Panel.ZIndex="1050"
                 Visibility="{Binding IsToastVisible, Converter={StaticResource BoolToVisibility}}">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" Margin="0,0,8,0" />

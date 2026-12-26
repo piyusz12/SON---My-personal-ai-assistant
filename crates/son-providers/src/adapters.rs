@@ -10,7 +10,7 @@ use crate::provider::{BoxProviderFuture, ProviderError};
 use crate::sse::{SseEvent, SseParser};
 use crate::types::{
     ModelCapabilities, ProviderConfig, ProviderHealthReport, ProviderKind, ProviderModelInfo,
-    StreamDelta, StreamEvent, TokenUsage, UnifiedChatMessage, UnifiedChatRequest,
+    StreamDelta, StreamEvent, TaskRole, TokenUsage, UnifiedChatMessage, UnifiedChatRequest,
     UnifiedChatResponse, UnifiedToolCall,
 };
 use crate::usage::reference_model_pricing;
@@ -46,7 +46,7 @@ pub fn build_adapter(
         .ok_or_else(|| {
             ProviderError::Unavailable(format!("{} (missing base_url)", cfg.provider_id))
         })?;
-    validate_base_url(&cfg.provider_id, &base_url)?;
+    validate_base_url(&cfg.provider_id, &base_url, !cfg.kind.is_inherently_local())?;
 
     let secret_name = secret_key_for_provider(&cfg.provider_id);
     let api_key = vault
@@ -62,9 +62,11 @@ pub fn build_adapter(
     }
 
     let timeout = Duration::from_secs(cfg.timeout_secs.clamp(5, 600));
+    // Never follow HTTP redirects automatically so credentials/SSRF cannot pivot targets.
     let http = Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| ProviderError::Network {
             provider: cfg.provider_id.clone(),
@@ -105,13 +107,22 @@ pub fn build_adapter(
     Ok(adapter)
 }
 
-fn validate_base_url(provider_id: &str, raw: &str) -> Result<(), ProviderError> {
+fn validate_base_url(
+    provider_id: &str,
+    raw: &str,
+    require_https_remote: bool,
+) -> Result<(), ProviderError> {
     let parsed = Url::parse(raw).map_err(|e| ProviderError::Network {
         provider: provider_id.to_string(),
         message: format!("Invalid provider base_url: {e}"),
     })?;
     match parsed.scheme() {
-        "http" | "https" => Ok(()),
+        "https" => Ok(()),
+        "http" if !require_https_remote || is_url_local_host(raw) => Ok(()),
+        "http" => Err(ProviderError::Network {
+            provider: provider_id.to_string(),
+            message: "Remote cloud provider base_url must use https:// (plaintext http is permitted only for loopback hosts)".to_string(),
+        }),
         other => Err(ProviderError::Network {
             provider: provider_id.to_string(),
             message: format!("Unsupported URL scheme '{other}' (expected http or https)"),
@@ -347,6 +358,23 @@ impl OllamaProviderAdapter {
             &req.model
         }
     }
+
+    fn build_ollama_req(req: &UnifiedChatRequest, model: String) -> OllamaReq {
+        let default_temp = match req.task_role {
+            TaskRole::Coding | TaskRole::Planning | TaskRole::Vision => 0.2,
+            _ => 0.7,
+        };
+        OllamaReq {
+            model,
+            messages: Self::map_messages(&req.messages),
+            tools: req.tools.clone(),
+            temperature: req.temperature.unwrap_or(default_temp),
+            num_ctx: 4096,
+            // Explicitly disable hidden thinking for local Qwen3/Qwen3.5/MiMo chat & tool calls so
+            // tokens stream directly to `message.content` without stalling or exhausting token caps.
+            think: Some(false),
+        }
+    }
 }
 
 impl crate::AIProvider for OllamaProviderAdapter {
@@ -371,7 +399,7 @@ impl crate::AIProvider for OllamaProviderAdapter {
             supports_vision: true,
             supports_embeddings: true,
             supports_audio: false,
-            context_window: Some(32768),
+            context_window: Some(4096),
         }
     }
 
@@ -454,14 +482,7 @@ impl crate::AIProvider for OllamaProviderAdapter {
     ) -> BoxProviderFuture<'a, UnifiedChatResponse> {
         Box::pin(check_cancelled(&self.provider_id, cancel, async {
             let model = self.effective_model(req).to_string();
-            let oreq = OllamaReq {
-                model: model.clone(),
-                messages: Self::map_messages(&req.messages),
-                tools: req.tools.clone(),
-                temperature: req.temperature.unwrap_or(0.3),
-                num_ctx: 8192,
-                think: None,
-            };
+            let oreq = Self::build_ollama_req(req, model);
             let resp = self
                 .client
                 .chat(&oreq)
@@ -523,14 +544,7 @@ impl crate::AIProvider for OllamaProviderAdapter {
             )
             .await;
 
-            let oreq = OllamaReq {
-                model,
-                messages: Self::map_messages(&req.messages),
-                tools: req.tools.clone(),
-                temperature: req.temperature.unwrap_or(0.3),
-                num_ctx: 8192,
-                think: None,
-            };
+            let oreq = Self::build_ollama_req(req, model);
             let (chunk_tx, mut chunk_rx) = mpsc::channel::<son_models::StreamChunk>(64);
             let fwd_tx = tx.clone();
             let fwd = tokio::spawn(async move {
@@ -665,7 +679,7 @@ impl crate::AIProvider for OllamaProviderAdapter {
     ) -> BoxProviderFuture<'a, Vec<f32>> {
         Box::pin(check_cancelled(&self.provider_id, cancel, async move {
             let m = if model.trim().is_empty() {
-                "nomic-embed-text"
+                "nomic-embed-text:latest"
             } else {
                 model
             };
@@ -2774,5 +2788,58 @@ impl crate::AIProvider for GeminiAdapter {
                 }),
             }
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod ollama_adapter_tests {
+    use super::*;
+    use crate::AIProvider;
+
+    #[test]
+    fn ollama_adapter_enforces_4096_context_and_role_defaults() {
+        let adapter = OllamaProviderAdapter::new(
+            "ollama_local".to_string(),
+            "http://localhost:11434".to_string(),
+            "qwen3.5:4b".to_string(),
+        );
+        assert_eq!(adapter.capabilities().context_window, Some(4096));
+
+        let chat_req = UnifiedChatRequest {
+            task_role: TaskRole::DefaultChat,
+            model: String::new(),
+            messages: vec![UnifiedChatMessage {
+                role: "user".to_string(),
+                content: "hello".to_string(),
+                images_base64: Vec::new(),
+                tool_call_id: None,
+                tool_calls: Vec::new(),
+            }],
+            tools: Vec::new(),
+            structured_schema: None,
+            temperature: None,
+            max_tokens: None,
+            has_file_attachments: false,
+            has_image_attachments: false,
+            uses_profile_memory: false,
+            cloud_confirmed: false,
+        };
+        let built_chat = OllamaProviderAdapter::build_ollama_req(
+            &chat_req,
+            adapter.effective_model(&chat_req).to_string(),
+        );
+        assert_eq!(built_chat.model, "qwen3.5:4b");
+        assert_eq!(built_chat.num_ctx, 4096);
+        assert_eq!(built_chat.think, Some(false));
+        assert!((built_chat.temperature - 0.7).abs() < f32::EPSILON);
+
+        let mut coding_req = chat_req.clone();
+        coding_req.task_role = TaskRole::Coding;
+        coding_req.model = "mimo-v2.6".to_string();
+        let built_coding = OllamaProviderAdapter::build_ollama_req(&coding_req, "mimo-v2.6".into());
+        assert_eq!(built_coding.num_ctx, 4096);
+        assert_eq!(built_coding.think, Some(false));
+        assert!((built_coding.temperature - 0.2).abs() < f32::EPSILON);
     }
 }

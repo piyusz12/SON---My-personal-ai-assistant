@@ -48,7 +48,13 @@ namespace SON.Desktop.Views
         {
             if (e.Action == NotifyCollectionChangedAction.Add)
             {
-                Dispatcher.InvokeAsync(() => MessagesScrollViewer.ScrollToEnd());
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (MessagesItemsControl.Template?.FindName("PART_MessagesScrollViewer", MessagesItemsControl) is ScrollViewer sv)
+                    {
+                        sv.ScrollToEnd();
+                    }
+                });
             }
         }
 

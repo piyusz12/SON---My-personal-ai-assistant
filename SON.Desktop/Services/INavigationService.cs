@@ -18,6 +18,7 @@ namespace SON.Desktop.Services
         MyWork,
         GoalsProjects,
         Chat,
+        LiveComputer,
         Voice,
         Memory,
 

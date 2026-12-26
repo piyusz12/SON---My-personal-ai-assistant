@@ -13,7 +13,7 @@ fn vision_ocr_coordinates_diff_and_camera_privacy_gates() {
     let dir = tempfile::tempdir().unwrap();
     let ollama = Arc::new(OllamaClient::new("http://127.0.0.1:11434"));
     let audit = Arc::new(SecurityAuditLogger::new(dir.path().join("audit.jsonl")));
-    let vm = VisionManager::new(ollama, "llama3.2-vision:latest", audit);
+    let vm = VisionManager::new(ollama, "qwen3-vl:8b", audit);
 
     // 1. Privacy gate stays off by default and fails closed when capturing disabled
     assert!(vm.camera.capture_single_frame_and_release(0).is_err());

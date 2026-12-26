@@ -57,6 +57,15 @@ namespace SON.Desktop.ViewModels
         private string selectedLanguage = "English (Offline)";
 
         [ObservableProperty]
+        private bool isContinuousConversation = false;
+
+        [ObservableProperty]
+        private bool autoSpeakReplies = true;
+
+        [ObservableProperty]
+        private int conversationTurnsCount = 0;
+
+        [ObservableProperty]
         private string selectedTtsEngine = "Checking...";
 
         [ObservableProperty]
@@ -79,8 +88,35 @@ namespace SON.Desktop.ViewModels
         public ObservableCollection<string> LanguageChoices { get; } = new()
         {
             "English (Offline)",
+            "English (India / Hinglish Reply)",
             "Hindi / Hinglish (Whisper GGML)"
         };
+
+        private CancellationTokenSource? _talkLoopCts;
+
+        private string ResolveSttLanguageCode()
+        {
+            if (SelectedLanguage.Contains("Whisper", StringComparison.OrdinalIgnoreCase)
+                || SelectedLanguage.StartsWith("Hindi", StringComparison.OrdinalIgnoreCase))
+            {
+                return HindiHinglishAvailable ? "auto" : "hi";
+            }
+            if (SelectedLanguage.Contains("India", StringComparison.OrdinalIgnoreCase))
+            {
+                return "en-IN";
+            }
+            return "en-US";
+        }
+
+        private string ResolveTtsLanguageCode()
+        {
+            if (SelectedLanguage.Contains("India", StringComparison.OrdinalIgnoreCase)
+                || SelectedLanguage.Contains("Hinglish", StringComparison.OrdinalIgnoreCase))
+            {
+                return "hinglish";
+            }
+            return "auto";
+        }
 
         public bool IsAudioActive => IsRecording || IsSpeaking;
 
@@ -176,26 +212,50 @@ namespace SON.Desktop.ViewModels
                 {
                     EnglishAvailable = sttResp.Capabilities.EnglishOfflineAvailable;
                     HindiHinglishAvailable = sttResp.Capabilities.HindiHinglishOfflineAvailable;
+                    var backend = sttResp.Capabilities.ActiveMultilingualBackend;
+                    var fwModel = sttResp.Capabilities.FasterWhisperModel;
+                    var micSuffix = sttResp.Capabilities.MicrophoneDevicesCount > 0
+                        ? $" · {sttResp.Capabilities.MicrophoneDevicesCount} mic(s)"
+                        : " · no mic detected";
                     SelectedSttEngine = HindiHinglishAvailable
-                        ? "Whisper CLI Multilingual + Windows System.Speech (EN)"
-                        : "Windows System.Speech (EN-US / EN-IN)";
+                        ? backend == "faster_whisper_python"
+                            ? $"faster-whisper ({fwModel ?? "local"}) + Windows System.Speech{micSuffix}"
+                            : $"Whisper CLI Multilingual + Windows System.Speech (EN){micSuffix}"
+                        : $"Windows System.Speech (EN-US / EN-IN){micSuffix}";
                 }
 
                 VoiceStateLabel = IsRecording ? "Listening" : (IsSpeaking ? "Speaking" : "Idle");
-                UpdateLanguageHonestyNotice(sttResp?.Capabilities.ProvisioningGuide);
+                UpdateLanguageHonestyNotice(sttResp?.Capabilities);
             });
         }
 
         /// <summary>Updates the UI availability notice so unprovisioned offline language packs are clearly disclosed.</summary>
-        private void UpdateLanguageHonestyNotice(string? guide = null)
+        private void UpdateLanguageHonestyNotice(SttCapabilityReportDto? cap = null)
         {
             if (SelectedLanguage.Contains("Hindi", StringComparison.OrdinalIgnoreCase))
             {
-                LanguageAvailabilityNote = HindiHinglishAvailable
-                    ? "Hindi/Hinglish Whisper GGML model is installed and ready for offline transcription."
-                    : (string.IsNullOrWhiteSpace(guide)
+                if (HindiHinglishAvailable)
+                {
+                    if (cap?.ActiveMultilingualBackend == "faster_whisper_python")
+                    {
+                        var models = cap.FasterWhisperAvailableModels.Count > 0
+                            ? string.Join(", ", cap.FasterWhisperAvailableModels)
+                            : (cap.FasterWhisperModel ?? "local");
+                        LanguageAvailabilityNote =
+                            $"Hindi/Hinglish ready offline via faster-whisper ({cap.FasterWhisperModel ?? "local"}; cached: {models}).";
+                    }
+                    else
+                    {
+                        LanguageAvailabilityNote = "Hindi/Hinglish Whisper GGML model is installed and ready for offline transcription.";
+                    }
+                }
+                else
+                {
+                    var guide = cap?.ProvisioningGuide;
+                    LanguageAvailabilityNote = string.IsNullOrWhiteSpace(guide)
                         ? "Hindi/Hinglish Whisper GGML model is NOT installed. SON will NOT silently substitute English."
-                        : $"Unavailable: Hindi/Hinglish model missing. {guide}");
+                        : $"Unavailable: Hindi/Hinglish model missing. {guide}";
+                }
             }
             else
             {
@@ -227,22 +287,35 @@ namespace SON.Desktop.ViewModels
                 return;
             }
 
-            if (SelectedLanguage.Contains("Hindi", StringComparison.OrdinalIgnoreCase) && !HindiHinglishAvailable)
+            if ((SelectedLanguage.Contains("Whisper", StringComparison.OrdinalIgnoreCase)
+                    || SelectedLanguage.StartsWith("Hindi", StringComparison.OrdinalIgnoreCase))
+                && !HindiHinglishAvailable)
             {
                 VoiceStateLabel = "Model Missing";
                 VoiceStatus = "Hindi/Hinglish Whisper model is not provisioned on this machine. Select English or provision GGML weights.";
                 return;
             }
 
+            string sttLang = ResolveSttLanguageCode();
+            string? inDev = SelectedInputDevice?.Name;
+            string? outDev = SelectedOutputDevice?.Name;
+
             IsRecording = true;
             VoiceStateLabel = "Listening";
-            VoiceStatus = "Listening via local WASAPI microphone...";
+            VoiceStatus = $"Listening via {SelectedAudioDevice} ({sttLang})...";
             _listenCts?.Dispose();
             _listenCts = new CancellationTokenSource();
 
             try
             {
-                var outcome = await _ipcClient.VoiceListenAsync(8, _listenCts.Token);
+                var outcome = await _ipcClient.VoiceListenAdvancedAsync(
+                    8,
+                    sttLang,
+                    inDev,
+                    outDev,
+                    speakResponse: AutoSpeakReplies,
+                    agentMode: "task",
+                    cancellationToken: _listenCts.Token);
                 if (outcome.Success)
                 {
                     RecognizedTranscript = outcome.Transcript;
@@ -250,7 +323,9 @@ namespace SON.Desktop.ViewModels
                     VoiceStateLabel = string.IsNullOrWhiteSpace(outcome.Transcript) ? "Idle" : "Completed";
                     VoiceStatus = string.IsNullOrWhiteSpace(outcome.Transcript)
                         ? "No speech recognized — speak closer to your microphone."
-                        : $"Heard: \"{outcome.Transcript}\"";
+                        : string.IsNullOrWhiteSpace(outcome.FallbackWarning)
+                            ? $"Heard: \"{outcome.Transcript}\""
+                            : $"Heard: \"{outcome.Transcript}\" ({outcome.FallbackWarning})";
                 }
                 else
                 {
@@ -274,6 +349,134 @@ namespace SON.Desktop.ViewModels
             }
         }
 
+        /// <summary>Starts or stops hands-free continuous "Talk With Me" conversation loop.</summary>
+        [RelayCommand(AllowConcurrentExecutions = true)]
+        public async Task ToggleContinuousTalkAsync()
+        {
+            if (IsContinuousConversation)
+            {
+                IsContinuousConversation = false;
+                _talkLoopCts?.Cancel();
+                _listenCts?.Cancel();
+                if (_ipcClient.IsConnected)
+                {
+                    await _ipcClient.VoiceStopAsync();
+                }
+                IsRecording = false;
+                IsSpeaking = false;
+                VoiceStateLabel = "Idle";
+                VoiceStatus = "Hands-free conversation paused.";
+                return;
+            }
+
+            if (!_ipcClient.IsConnected && !await _ipcClient.ConnectAsync())
+            {
+                VoiceStateLabel = "Unavailable";
+                VoiceStatus = "Cannot start Talk With Me: SON Rust backend is offline.";
+                return;
+            }
+
+            if ((SelectedLanguage.Contains("Whisper", StringComparison.OrdinalIgnoreCase)
+                    || SelectedLanguage.StartsWith("Hindi", StringComparison.OrdinalIgnoreCase))
+                && !HindiHinglishAvailable)
+            {
+                VoiceStateLabel = "Model Missing";
+                VoiceStatus = "Hindi/Hinglish Whisper model is not provisioned on this machine. Select 'English (India / Hinglish Reply)' or install Whisper GGML.";
+                return;
+            }
+
+            _talkLoopCts?.Cancel();
+            _talkLoopCts?.Dispose();
+            _talkLoopCts = new CancellationTokenSource();
+            var loopToken = _talkLoopCts.Token;
+
+            IsContinuousConversation = true;
+            VoiceStatus = "Talk With Me active — speak naturally in English or Hinglish anytime...";
+
+            try
+            {
+                while (!loopToken.IsCancellationRequested && IsContinuousConversation)
+                {
+                    string sttLang = ResolveSttLanguageCode();
+                    string? inDev = SelectedInputDevice?.Name;
+                    string? outDev = SelectedOutputDevice?.Name;
+
+                    IsRecording = true;
+                    VoiceStateLabel = "Listening";
+                    VoiceStatus = $"Talk With Me listening ({sttLang})...";
+
+                    var outcome = await _ipcClient.VoiceListenAdvancedAsync(
+                        8,
+                        sttLang,
+                        inDev,
+                        outDev,
+                        speakResponse: AutoSpeakReplies,
+                        agentMode: "task",
+                        cancellationToken: loopToken);
+
+                    IsRecording = false;
+                    if (loopToken.IsCancellationRequested || !IsContinuousConversation) break;
+
+                    if (outcome.Success && !string.IsNullOrWhiteSpace(outcome.Transcript))
+                    {
+                        RecognizedTranscript = outcome.Transcript;
+                        AssistantVoiceResponse = outcome.Response;
+                        ConversationTurnsCount++;
+                        VoiceStateLabel = "Ready";
+                        VoiceStatus = string.IsNullOrWhiteSpace(outcome.FallbackWarning)
+                            ? $"Turn {ConversationTurnsCount}: \"{outcome.Transcript}\""
+                            : $"Turn {ConversationTurnsCount}: {outcome.FallbackWarning}";
+                        await Task.Delay(350, loopToken);
+                    }
+                    else if (outcome.Success)
+                    {
+                        VoiceStatus = "Talk With Me ready — waiting for speech...";
+                        await Task.Delay(300, loopToken);
+                    }
+                    else
+                    {
+                        VoiceStateLabel = "Error";
+                        VoiceStatus = string.IsNullOrWhiteSpace(outcome.Response)
+                            ? "Hands-free capture stopped due to audio error."
+                            : outcome.Response;
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                VoiceStateLabel = "Idle";
+            }
+            finally
+            {
+                IsContinuousConversation = false;
+                IsRecording = false;
+                IsSpeaking = false;
+            }
+        }
+
+        /// <summary>Executes and optionally speaks a quick sample text instruction cleanly.</summary>
+        [RelayCommand]
+        public async Task RunQuickVoicePromptAsync(string? commandText)
+        {
+            if (string.IsNullOrWhiteSpace(commandText) || !_ipcClient.IsConnected) return;
+            RecognizedTranscript = commandText;
+            VoiceStateLabel = "Processing";
+            VoiceStatus = $"Running \"{commandText}\"...";
+            var res = await _ipcClient.SendChatV5Async(commandText, null, "task", null, null, false);
+            if (res != null)
+            {
+                AssistantVoiceResponse = string.IsNullOrWhiteSpace(res.Response)
+                    ? (res.Error ?? "Done.")
+                    : res.Response;
+                VoiceStateLabel = "Completed";
+                if (AutoSpeakReplies && !string.IsNullOrWhiteSpace(AssistantVoiceResponse))
+                {
+                    await SpeakLastResponseAsync();
+                }
+            }
+        }
+
         /// <summary>Speaks the latest assistant voice response (or a readiness test phrase) via local TTS.</summary>
         [RelayCommand]
         public async Task SpeakLastResponseAsync()
@@ -288,9 +491,14 @@ namespace SON.Desktop.ViewModels
             VoiceStatus = "Speaking locally...";
             try
             {
-                var (ok, backend, interrupted) = await _ipcClient.VoiceSpeakAsync(toSpeak);
+                var (ok, backend, interrupted, warning) = await _ipcClient.VoiceSpeakWithOptionsAsync(
+                    toSpeak,
+                    ResolveTtsLanguageCode(),
+                    SelectedOutputDevice?.Name);
                 VoiceStateLabel = interrupted ? "Cancelled" : (ok ? "Idle" : "Error");
-                VoiceStatus = ok ? $"Playback complete ({backend})." : $"Playback failed ({backend}).";
+                VoiceStatus = ok
+                    ? (string.IsNullOrWhiteSpace(warning) ? $"Playback complete ({backend})." : $"Playback ({backend}): {warning}")
+                    : $"Playback failed ({backend}).";
             }
             finally
             {
@@ -302,6 +510,8 @@ namespace SON.Desktop.ViewModels
         [RelayCommand]
         public async Task StopSpeakingAsync()
         {
+            IsContinuousConversation = false;
+            _talkLoopCts?.Cancel();
             _listenCts?.Cancel();
             if (_ipcClient.IsConnected)
             {
@@ -312,6 +522,16 @@ namespace SON.Desktop.ViewModels
             VoiceStateLabel = "Cancelled";
             VoiceStatus = "Audio playback & listening stopped.";
         }
+
+        public override void OnNavigatedFrom()
+        {
+            IsContinuousConversation = false;
+            _talkLoopCts?.Cancel();
+            _listenCts?.Cancel();
+        }
+
+        [RelayCommand]
+        public void ToggleAutoSpeak() => AutoSpeakReplies = !AutoSpeakReplies;
 
         private static void RunOnUi(Action action) => UiThread.Run(action);
     }

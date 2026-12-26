@@ -144,6 +144,34 @@ pub struct ProviderConfig {
     pub timeout_secs: u64,
 }
 
+/// Maps legacy V4.x/early-V5 default model names to the current SON local model stack
+/// while leaving any user-customized model selection unchanged.
+pub fn migrate_legacy_ollama_model_name(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.eq_ignore_ascii_case("llama3.2:latest") || trimmed.eq_ignore_ascii_case("llama3.2") {
+        "qwen3.5:4b".to_string()
+    } else if trimmed.eq_ignore_ascii_case("qwen2.5-coder:7b")
+        || trimmed.eq_ignore_ascii_case("qwen2.5-coder")
+    {
+        "mimo-v2.6".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Default per-task Ollama model routing for the SON local 5-model architecture.
+pub fn default_ollama_task_models() -> BTreeMap<TaskRole, String> {
+    let mut map = BTreeMap::new();
+    map.insert(TaskRole::DefaultChat, "qwen3.5:4b".to_string());
+    map.insert(TaskRole::Coding, "mimo-v2.6".to_string());
+    map.insert(TaskRole::Planning, "Qwen3:8b".to_string());
+    map.insert(TaskRole::Vision, "qwen3-vl:8b".to_string());
+    map.insert(TaskRole::Embedding, "nomic-embed-text:latest".to_string());
+    map.insert(TaskRole::Summarization, "qwen3.5:4b".to_string());
+    map.insert(TaskRole::FastResponse, "qwen3.5:4b".to_string());
+    map
+}
+
 impl Default for ProviderConfig {
     fn default() -> Self {
         Self {
@@ -154,7 +182,7 @@ impl Default for ProviderConfig {
             enabled: true,
             is_primary: true,
             priority: 1,
-            default_model: "llama3.2:latest".to_string(),
+            default_model: "qwen3.5:4b".to_string(),
             task_models: BTreeMap::new(),
             fallback_provider_id: None,
             allow_explicit_fallback: false,

@@ -12,6 +12,7 @@ pub mod computer_use_handlers;
 pub mod diagnostics;
 pub mod dispatcher;
 pub mod http_api;
+pub mod live_handlers;
 pub mod named_pipe;
 pub mod python_handlers;
 pub mod v5_handlers;
@@ -26,4 +27,48 @@ pub use websocket::{active_ws_connections, serve_websocket};
 /// Returns the combined number of currently active Named Pipe and WebSocket IPC connections.
 pub fn active_ipc_connections() -> usize {
     active_pipe_connections() + active_ws_connections()
+}
+
+/// Validates HTTP/WebSocket `Host` and optional `Origin` headers to defend local loopback
+/// endpoints against DNS rebinding and browser cross-origin CSRF / CSWSH attacks.
+pub(crate) fn validate_local_http_headers(
+    host_header: Option<&str>,
+    origin_header: Option<&str>,
+) -> Result<(), &'static str> {
+    if let Some(host) = host_header {
+        let host_clean = strip_optional_port(host.trim()).to_ascii_lowercase();
+        if !is_loopback_host_name(&host_clean) {
+            return Err("Forbidden: non-loopback Host header rejected.");
+        }
+    }
+    if let Some(origin) = origin_header {
+        let origin_trimmed = origin.trim();
+        let after_scheme = origin_trimmed
+            .strip_prefix("http://")
+            .or_else(|| origin_trimmed.strip_prefix("https://"))
+            .ok_or("Forbidden: non-HTTP Origin header rejected.")?;
+        let host_port = after_scheme.split('/').next().unwrap_or_default();
+        let host_clean = strip_optional_port(host_port).to_ascii_lowercase();
+        if !is_loopback_host_name(&host_clean) {
+            return Err("Forbidden: untrusted cross-origin request rejected.");
+        }
+    }
+    Ok(())
+}
+
+fn strip_optional_port(host_port: &str) -> &str {
+    if host_port.starts_with('[') {
+        host_port
+            .find(']')
+            .map(|end| &host_port[..=end])
+            .unwrap_or(host_port)
+    } else if host_port.matches(':').count() == 1 {
+        host_port.split(':').next().unwrap_or(host_port)
+    } else {
+        host_port
+    }
+}
+
+fn is_loopback_host_name(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
 }

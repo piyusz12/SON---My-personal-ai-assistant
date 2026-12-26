@@ -7,9 +7,11 @@
 
 | Check | Command | Duration | Exit | Result |
 |---|---|---:|---:|---|
-| Clippy (All Targets + Features) | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | 7.43s | 0 | **PASS** (0 warnings, 0 errors) |
-| Workspace Release Build | `cargo build --workspace --release` | 266.62s | 0 | **PASS** (zero Rust `src/` changes after Release build) |
-| Full Workspace Test Suite | `cargo test --workspace -j 2 --no-fail-fast -- --test-threads=1` | 201.57s | 0 | **PASS — 161 passed, 0 failed, 0 ignored across 69 suites** |
+| Clippy (All Targets + Features) | `cargo clippy --workspace --all-targets --all-features -- -D warnings` (sandboxed) | 47.14s | 0 | **PASS** (0 warnings, 0 errors) |
+| Workspace Release Build | `cargo build --workspace --release` (sandboxed) | 4m 47s | 0 | **PASS** (`target\release\son-backend.exe` rebuilt after all Rust `src/` edits) |
+| Sandboxed Workspace Tests | `cargo test --workspace --exclude son-browser --exclude son-windows --exclude son-ipc` + non-GUI `--lib`/`--test`/`--doc` targets | 2m 47s | 0 | **PASS — 151 passed, 0 failed, 0 ignored across 61 suites (+3 doc-test suites: 0 failures)** |
+| Desktop UIA & Chrome IPC Suites | `cargo test` (`windows_computer_use_scenarios`, `browser_scenarios`, `automation_v4_2_scenarios`, `computer_use_workflow_scenarios`, `workflow_ipc_tests`) outside sandbox | ~31s | 0 | **PASS — 12 passed, 0 failed, 0 ignored across 5 suites** |
+| **Combined Workspace Total** | Combined sandboxed + desktop-UIA/Chrome suites | — | 0 | **PASS — 163 passed, 0 failed, 0 ignored across 69 suites** |
 
 ## Scope Breakdown Verified
 

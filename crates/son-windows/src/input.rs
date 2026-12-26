@@ -30,7 +30,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
-    VK_CONTROL, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_TAB,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F11, VK_F5, VK_HOME,
+    VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    VK_MEDIA_STOP, VK_MENU, VK_NEXT, VK_OEM_MINUS, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 
@@ -157,16 +160,58 @@ pub struct HotkeySpec {
 }
 
 const APPROVED_HOTKEYS: &[&[&str]] = &[
+    // Editing & clipboard
     &["ctrl", "c"],
     &["ctrl", "v"],
     &["ctrl", "x"],
     &["ctrl", "s"],
     &["ctrl", "z"],
+    &["ctrl", "y"],
     &["ctrl", "a"],
+    &["ctrl", "f"],
+    // Browser / tab management
+    &["ctrl", "t"],
+    &["ctrl", "w"],
+    &["ctrl", "l"],
+    &["ctrl", "r"],
+    &["ctrl", "tab"],
+    &["ctrl", "shift", "tab"],
+    &["ctrl", "plus"],
+    &["ctrl", "minus"],
+    // Window switching & desktop snap
+    &["alt", "tab"],
+    &["win", "d"],
+    &["win", "e"],
+    &["win", "left"],
+    &["win", "right"],
+    &["win", "up"],
+    &["win", "down"],
+    // Single navigation & confirm keys
     &["enter"],
     &["tab"],
     &["esc"],
     &["escape"],
+    &["space"],
+    &["backspace"],
+    &["delete"],
+    &["up"],
+    &["down"],
+    &["left"],
+    &["right"],
+    &["home"],
+    &["end"],
+    &["page_up"],
+    &["page_down"],
+    &["f5"],
+    &["f11"],
+    // Media & volume transport keys
+    &["media_play_pause"],
+    &["media_next"],
+    &["media_prev"],
+    &["media_stop"],
+    &["volume_mute"],
+    &["volume_up"],
+    &["volume_down"],
 ];
 
 /// In-memory GDI screen capture and strictly bounds-checked Win32 `SendInput` controller.
@@ -462,18 +507,20 @@ impl ScreenInputController {
             }
 
             // Convert 32-bit BGRA top-down DIB pixels to RGB8 while rejecting all-black frames
-            // that indicate a locked/headless desktop surface.
-            let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-            let mut non_zero_pixels = false;
-            for px in bgra.as_chunks::<4>().0 {
-                if px[0] != 0 || px[1] != 0 || px[2] != 0 {
-                    non_zero_pixels = true;
-                }
-                rgb.push(px[2]);
-                rgb.push(px[1]);
-                rgb.push(px[0]);
+            // using branchless bitwise OR over fixed 3-byte output slices.
+            let pixel_count = (width as usize).saturating_mul(height as usize);
+            let mut rgb = vec![0u8; pixel_count * 3];
+            let mut non_zero_bits = 0u8;
+            for (src, dst) in bgra
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(rgb.as_chunks_mut::<3>().0.iter_mut())
+            {
+                non_zero_bits |= src[0] | src[1] | src[2];
+                *dst = [src[2], src[1], src[0]];
             }
-            if !non_zero_pixels {
+            if non_zero_bits == 0 {
                 return Err(InputError::CaptureFailed(
                     "Capture returned an all-black invalid frame (desktop may be locked or offscreen)"
                         .to_string(),
@@ -790,9 +837,32 @@ impl ScreenInputController {
                 "ctrl" => Some(VK_CONTROL),
                 "alt" => Some(VK_MENU),
                 "shift" => Some(VK_SHIFT),
+                "win" => Some(VK_LWIN),
                 "enter" => Some(VK_RETURN),
                 "tab" => Some(VK_TAB),
                 "esc" | "escape" => Some(VK_ESCAPE),
+                "space" => Some(VK_SPACE),
+                "backspace" => Some(VK_BACK),
+                "delete" => Some(VK_DELETE),
+                "up" => Some(VK_UP),
+                "down" => Some(VK_DOWN),
+                "left" => Some(VK_LEFT),
+                "right" => Some(VK_RIGHT),
+                "home" => Some(VK_HOME),
+                "end" => Some(VK_END),
+                "page_up" => Some(VK_PRIOR),
+                "page_down" => Some(VK_NEXT),
+                "f5" => Some(VK_F5),
+                "f11" => Some(VK_F11),
+                "plus" => Some(VK_OEM_PLUS),
+                "minus" => Some(VK_OEM_MINUS),
+                "media_play_pause" => Some(VK_MEDIA_PLAY_PAUSE),
+                "media_next" => Some(VK_MEDIA_NEXT_TRACK),
+                "media_prev" => Some(VK_MEDIA_PREV_TRACK),
+                "media_stop" => Some(VK_MEDIA_STOP),
+                "volume_mute" => Some(VK_VOLUME_MUTE),
+                "volume_up" => Some(VK_VOLUME_UP),
+                "volume_down" => Some(VK_VOLUME_DOWN),
                 s if s.len() == 1 => {
                     let b = s.as_bytes()[0].to_ascii_uppercase();
                     Some(VIRTUAL_KEY(u16::from(b)))

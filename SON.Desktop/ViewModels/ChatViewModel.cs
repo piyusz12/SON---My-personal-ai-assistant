@@ -33,6 +33,7 @@ namespace SON.Desktop.ViewModels
         private string _historyPath;
         private string _activeProfileId = "prof_default";
         private CancellationTokenSource? _sendCts;
+        private bool _syncingModelFromBackend;
 
         [ObservableProperty]
         private string inputText = string.Empty;
@@ -50,10 +51,16 @@ namespace SON.Desktop.ViewModels
         private string assistantActivityText = "Ready";
 
         [ObservableProperty]
-        private string selectedModel = "llama3.2:latest";
+        private string selectedModel = "qwen3.5:4b";
 
         [ObservableProperty]
-        private string selectedAgentMode = "ask";
+        private string selectedAgentMode = "task";
+
+        [ObservableProperty]
+        private bool autoSpeakReplies = false;
+
+        [ObservableProperty]
+        private bool isVoiceListening = false;
 
         [ObservableProperty]
         private string activeAssistantName = "Assistant";
@@ -115,6 +122,26 @@ namespace SON.Desktop.ViewModels
                         ? null
                         : "Backend disconnected. Check that the SON Rust backend is running.";
                     AssistantActivityText = connected ? "Ready" : "Backend Offline";
+                    if (connected)
+                    {
+                        _ = SyncBackendConversationsAsync();
+                    }
+                });
+            };
+            _ipcClient.ActiveModelChanged += (_, model) =>
+            {
+                if (string.IsNullOrWhiteSpace(model)) return;
+                UiThread.Run(() =>
+                {
+                    _syncingModelFromBackend = true;
+                    try
+                    {
+                        SelectedModel = model;
+                    }
+                    finally
+                    {
+                        _syncingModelFromBackend = false;
+                    }
                 });
             };
 
@@ -123,7 +150,9 @@ namespace SON.Desktop.ViewModels
             RefreshStarterDeckVisibility();
             if (!string.IsNullOrWhiteSpace(_ipcClient.ActiveModel))
             {
+                _syncingModelFromBackend = true;
                 SelectedModel = _ipcClient.ActiveModel;
+                _syncingModelFromBackend = false;
             }
         }
 
@@ -277,6 +306,7 @@ namespace SON.Desktop.ViewModels
             if (_ipcClient.IsConnected)
             {
                 _ = RefreshModelsAsync();
+                _ = SyncBackendConversationsAsync();
             }
         }
 
@@ -296,7 +326,9 @@ namespace SON.Desktop.ViewModels
                     foreach (var m in res.Models) AvailableModels.Add(m);
                     if (!string.IsNullOrWhiteSpace(res.ActiveModel))
                     {
-                        SelectedModel = res.ActiveModel;
+                        _syncingModelFromBackend = true;
+                        try { SelectedModel = res.ActiveModel; }
+                        finally { _syncingModelFromBackend = false; }
                     }
                 });
             }
@@ -305,7 +337,7 @@ namespace SON.Desktop.ViewModels
 
         partial void OnSelectedModelChanged(string value)
         {
-            if (string.IsNullOrWhiteSpace(value)) return;
+            if (_syncingModelFromBackend || string.IsNullOrWhiteSpace(value)) return;
             if (_ipcClient.IsConnected && !string.Equals(_ipcClient.ActiveModel, value, StringComparison.Ordinal))
             {
                 _ = _ipcClient.SetActiveModelAsync(value);
@@ -316,11 +348,89 @@ namespace SON.Desktop.ViewModels
         public void NewConversation()
         {
             var thread = CreateDefaultConversation();
+            if (string.IsNullOrWhiteSpace(thread.ConversationId))
+            {
+                thread.ConversationId = $"conv_{Guid.NewGuid():N}";
+            }
             thread.Model = SelectedModel;
             Conversations.Insert(0, thread);
             SelectConversation(thread);
             ApplyConversationFilter();
             SaveConversations();
+            if (_ipcClient.IsConnected)
+            {
+                _ = CreateBackendConversationAsync(thread);
+            }
+        }
+
+        private async Task CreateBackendConversationAsync(ConversationThread thread)
+        {
+            try
+            {
+                // Preserve the pre-assigned ConversationId so early messages never race a post-hoc ID swap.
+                var created = await _ipcClient.CreateConversationAsync(thread.Title);
+                if (created == null)
+                {
+                    System.Diagnostics.Debug.WriteLine($"[ChatViewModel] Backend conversation create returned null for '{thread.Title}'.");
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ChatViewModel] Failed creating backend conversation: {ex.Message}");
+            }
+        }
+
+        /// <summary>Synchronizes persisted backend SQLite conversations for the active profile with local UI threads.</summary>
+        public async Task SyncBackendConversationsAsync()
+        {
+            if (!_ipcClient.IsConnected) return;
+            try
+            {
+                var remote = await _ipcClient.ListConversationsAsync();
+                if (remote.Count == 0) return;
+
+                UiThread.Run(() =>
+                {
+                    var existingById = Conversations
+                        .Where(c => !string.IsNullOrWhiteSpace(c.ConversationId))
+                        .ToDictionary(c => c.ConversationId, StringComparer.Ordinal);
+                    bool changed = false;
+                    foreach (var rec in remote)
+                    {
+                        if (rec.Archived || string.IsNullOrWhiteSpace(rec.ConversationId))
+                        {
+                            continue;
+                        }
+                        if (existingById.TryGetValue(rec.ConversationId, out var existing))
+                        {
+                            if (!string.IsNullOrWhiteSpace(rec.Title) && existing.Title != rec.Title)
+                            {
+                                existing.Title = rec.Title;
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        var thread = new ConversationThread
+                        {
+                            ConversationId = rec.ConversationId,
+                            Title = string.IsNullOrWhiteSpace(rec.Title) ? "Conversation" : rec.Title,
+                            LastPreview = string.IsNullOrWhiteSpace(rec.Summary) ? "Synced from backend memory" : rec.Summary,
+                            UpdatedAt = DateTime.TryParse(rec.UpdatedAt, out var dt) ? dt : DateTime.Now,
+                        };
+                        Conversations.Add(thread);
+                        changed = true;
+                    }
+                    if (changed)
+                    {
+                        ApplyConversationFilter();
+                        SaveConversations();
+                    }
+                });
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"[ChatViewModel] Failed syncing backend conversations: {ex.Message}");
+            }
         }
 
         private ConversationThread? _renderedConversation;
@@ -351,6 +461,45 @@ namespace SON.Desktop.ViewModels
             {
                 Messages.Add(m);
             }
+            if (_ipcClient.IsConnected && !thread.Messages.Any(m => m.IsUser))
+            {
+                _ = HydrateBackendConversationMessagesAsync(thread);
+            }
+        }
+
+        private async Task HydrateBackendConversationMessagesAsync(ConversationThread thread)
+        {
+            try
+            {
+                var remoteMsgs = await _ipcClient.GetConversationMessagesAsync(thread.ConversationId, 100);
+                if (remoteMsgs.Count == 0) return;
+
+                UiThread.Run(() =>
+                {
+                    if (thread.Messages.Any(m => m.IsUser)) return;
+                    thread.Messages.Clear();
+                    foreach (var rm in remoteMsgs)
+                    {
+                        bool isUser = string.Equals(rm.Role, "user", StringComparison.OrdinalIgnoreCase);
+                        thread.Messages.Add(new ChatMessage
+                        {
+                            Sender = isUser ? "You" : ActiveAssistantName,
+                            IsUser = isUser,
+                            ActivityPhase = "Completed",
+                            Text = rm.Content,
+                            Timestamp = DateTime.TryParse(rm.CreatedAt, out var dt) ? dt : DateTime.Now,
+                        });
+                    }
+                    if (ReferenceEquals(ActiveConversation, thread))
+                    {
+                        Messages.Clear();
+                        foreach (var m in thread.Messages) Messages.Add(m);
+                        RefreshStarterDeckVisibility();
+                    }
+                    SaveConversations();
+                });
+            }
+            catch { }
         }
 
         [RelayCommand]
@@ -366,13 +515,18 @@ namespace SON.Desktop.ViewModels
         {
             if (ActiveConversation != null && !string.IsNullOrWhiteSpace(RenameTitleInput))
             {
-                ActiveConversation.Title = RenameTitleInput.Trim();
+                string trimmed = RenameTitleInput.Trim();
+                ActiveConversation.Title = trimmed;
                 SaveConversations();
+                if (_ipcClient.IsConnected)
+                {
+                    _ = _ipcClient.RenameConversationAsync(ActiveConversation.ConversationId, trimmed);
+                }
             }
             IsRenamingActive = false;
         }
 
-        /// <summary>Prompts for confirmation (if configured) and removes a conversation thread from local history.</summary>
+        /// <summary>Prompts for confirmation (if configured) and removes a conversation thread from local &amp; backend history.</summary>
         [RelayCommand]
         public async Task DeleteConversationAsync(ConversationThread? thread)
         {
@@ -383,10 +537,15 @@ namespace SON.Desktop.ViewModels
             {
                 bool ok = await _confirmationService.ConfirmAsync(
                     "Delete Conversation",
-                    $"Delete conversation '{target.Title}' from local history? This cannot be undone.",
+                    $"Delete conversation '{target.Title}' from history? This cannot be undone.",
                     "Delete",
                     isDanger: true);
                 if (!ok) return;
+            }
+
+            if (_ipcClient.IsConnected)
+            {
+                _ = _ipcClient.DeleteConversationAsync(target.ConversationId);
             }
 
             Conversations.Remove(target);
@@ -433,7 +592,12 @@ namespace SON.Desktop.ViewModels
             ActiveConversation.Messages.Add(userMsg);
             if (ActiveConversation.Messages.Count(m => m.IsUser) == 1)
             {
-                ActiveConversation.Title = prompt.Length > 34 ? prompt[..34] + "..." : prompt;
+                string autoTitle = prompt.Length > 34 ? prompt[..34] + "..." : prompt;
+                ActiveConversation.Title = autoTitle;
+                if (_ipcClient.IsConnected)
+                {
+                    _ = _ipcClient.RenameConversationAsync(ActiveConversation.ConversationId, autoTitle);
+                }
             }
             ActiveConversation.UpdatedAt = DateTime.Now;
             ActiveConversation.LastPreview = prompt;
@@ -507,6 +671,60 @@ namespace SON.Desktop.ViewModels
                                         AssistantActivityText = $"Executing tool {ev.Name}...";
                                     }
                                     break;
+                                case "tool_result":
+                                    if (!string.IsNullOrWhiteSpace(ev.ToolName))
+                                    {
+                                        var updatedTools = assistantMsg.ToolResults != null
+                                            ? new List<ToolResultItem>(assistantMsg.ToolResults)
+                                            : new List<ToolResultItem>();
+                                        updatedTools.Add(new ToolResultItem
+                                        {
+                                            ToolName = ev.ToolName,
+                                            Success = ev.Success ?? false,
+                                            Output = ev.Preview ?? string.Empty,
+                                        });
+                                        assistantMsg.ToolResults = updatedTools;
+                                        assistantMsg.ActivityPhase = (ev.Success ?? false)
+                                            ? $"Finished `{ev.ToolName}`"
+                                            : $"`{ev.ToolName}` reported an issue";
+                                    }
+                                    break;
+                                case "metadata":
+                                    if (!string.IsNullOrWhiteSpace(ev.AssistantName))
+                                    {
+                                        ActiveAssistantName = ev.AssistantName;
+                                        assistantMsg.Sender = ev.AssistantName;
+                                    }
+                                    if (!string.IsNullOrWhiteSpace(ev.OperatingMode))
+                                    {
+                                        ActiveOperatingModeLabel = ev.OperatingMode switch
+                                        {
+                                            "cloud_powered" => "Cloud",
+                                            "hybrid" => "Hybrid",
+                                            _ => "Local"
+                                        };
+                                    }
+                                    if (!string.IsNullOrWhiteSpace(ev.ProviderId))
+                                    {
+                                        string mName = ev.Model ?? string.Empty;
+                                        assistantMsg.ProviderBadge = ev.IsLocal == true
+                                            ? $"Local ({mName})"
+                                            : $"{ev.ProviderId} ({mName})";
+                                    }
+                                    if (ev.EstimatedCostUsd.HasValue)
+                                    {
+                                        assistantMsg.CostLabel = ev.EstimatedCostUsd.Value == 0
+                                            ? "$0 (local)"
+                                            : $"${ev.EstimatedCostUsd.Value:F4}";
+                                    }
+                                    break;
+                                case "error":
+                                    if (!string.IsNullOrWhiteSpace(ev.Message))
+                                    {
+                                        assistantMsg.Error = ev.Message;
+                                        assistantMsg.ActivityPhase = "Stream Error";
+                                    }
+                                    break;
                                 case "text_delta":
                                     if (!string.IsNullOrEmpty(ev.Text))
                                     {
@@ -566,6 +784,10 @@ namespace SON.Desktop.ViewModels
                     {
                         assistantMsg.ActivityPhase = result.ToolResults?.Count > 0 ? "Executed tool(s) & verified" : "Completed";
                         AssistantActivityText = $"Completed ({result.DurationMs:F0} ms)";
+                        if (AutoSpeakReplies && !string.IsNullOrWhiteSpace(assistantMsg.Text))
+                        {
+                            _ = SpeakTextSafeAsync(assistantMsg.Text);
+                        }
                     }
 
                     ActiveConversation.LastPreview = assistantMsg.Text.Length > 60
@@ -584,7 +806,9 @@ namespace SON.Desktop.ViewModels
             {
                 assistantMsg.IsLoading = false;
                 assistantMsg.ActivityPhase = "Cancelled";
-                assistantMsg.Text = "Generation cancelled by operator.";
+                assistantMsg.Text = string.IsNullOrWhiteSpace(assistantMsg.Text)
+                    ? "Generation cancelled by operator."
+                    : assistantMsg.Text + "\n\n[Generation cancelled by operator]";
                 AssistantActivityText = "Cancelled";
             }
             catch (Exception ex)
@@ -670,6 +894,10 @@ namespace SON.Desktop.ViewModels
                 {
                     msg.DurationMs = result.DurationMs;
                     ApplyExecutionMetadata(msg, result, msg.OriginalPromptForConfirmation);
+                    if (result.ToolResults != null && result.ToolResults.Count > 0)
+                    {
+                        msg.ToolResults = result.ToolResults;
+                    }
                     msg.Text = !string.IsNullOrEmpty(result.Response) ? result.Response : (result.Error ?? "Completed.");
                     msg.ActivityPhase = string.IsNullOrEmpty(result.Error) ? "Completed" : "Failed";
                     msg.Error = result.Error;
@@ -727,6 +955,84 @@ namespace SON.Desktop.ViewModels
 
         [RelayCommand]
         private void ToggleConversationSidebar() => IsConversationSidebarOpen = !IsConversationSidebarOpen;
+
+        [RelayCommand]
+        private void ToggleAutoSpeak() => AutoSpeakReplies = !AutoSpeakReplies;
+
+        [RelayCommand]
+        private async Task SpeakTextSafeAsync(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text) || !_ipcClient.IsConnected) return;
+            try
+            {
+                await _ipcClient.VoiceSpeakWithOptionsAsync(text, "auto", null);
+            }
+            catch { }
+        }
+
+        /// <summary>Captures a voice prompt via WASAPI microphone and executes it in active chat mode.</summary>
+        [RelayCommand(AllowConcurrentExecutions = true)]
+        private async Task ToggleVoicePromptAsync()
+        {
+            if (IsVoiceListening)
+            {
+                await _ipcClient.VoiceStopAsync();
+                IsVoiceListening = false;
+                AssistantActivityText = "Voice stopped";
+                return;
+            }
+            if (IsSending) return;
+            if (!_ipcClient.IsConnected && !await _ipcClient.ConnectAsync())
+            {
+                ErrorMessage = "Connect the SON Rust backend first to use voice.";
+                return;
+            }
+
+            IsVoiceListening = true;
+            AssistantActivityText = "Listening on microphone...";
+            try
+            {
+                var caps = await _ipcClient.GetSttCapabilitiesAsync();
+                string sttLang = caps?.Capabilities.HindiHinglishOfflineAvailable == true ? "auto" : "en-IN";
+                var outcome = await _ipcClient.VoiceListenAdvancedAsync(
+                    8,
+                    sttLang,
+                    null,
+                    null,
+                    speakResponse: false,
+                    agentMode: SelectedAgentMode,
+                    autoChat: false);
+                if (!string.IsNullOrWhiteSpace(outcome.Transcript))
+                {
+                    InputText = outcome.Transcript;
+                    IsVoiceListening = false;
+                    bool prevSpeak = AutoSpeakReplies;
+                    AutoSpeakReplies = true;
+                    try
+                    {
+                        await SendMessageAsync();
+                    }
+                    finally
+                    {
+                        AutoSpeakReplies = prevSpeak;
+                    }
+                }
+                else
+                {
+                    AssistantActivityText = outcome.Success
+                        ? "No speech heard — try speaking again"
+                        : (string.IsNullOrWhiteSpace(outcome.Response) ? "Voice capture failed" : outcome.Response);
+                }
+            }
+            catch (Exception ex)
+            {
+                ErrorMessage = $"Voice input failed: {ex.Message}";
+            }
+            finally
+            {
+                IsVoiceListening = false;
+            }
+        }
 
         [RelayCommand]
         private async Task RetryMessageAsync(ChatMessage? failedMsg)

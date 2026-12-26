@@ -137,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .plan_workflow(
                 &wf.workflow_id,
                 None,
-                Some("llama3.2:latest"),
+                Some("Qwen3:8b"),
                 "usr_primary",
                 false,
             )

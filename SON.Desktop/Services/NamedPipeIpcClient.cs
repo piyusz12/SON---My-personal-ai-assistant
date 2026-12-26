@@ -87,6 +87,18 @@ namespace SON.Desktop.Services
         public string? AuthToken { get; set; }
 
         public event EventHandler<bool>? ConnectionChanged;
+        public event EventHandler<string>? ActiveModelChanged;
+
+        private void UpdateActiveModel(string? model)
+        {
+            if (string.IsNullOrWhiteSpace(model)) return;
+            string trimmed = model.Trim();
+            if (!string.Equals(ActiveModel, trimmed, StringComparison.Ordinal))
+            {
+                ActiveModel = trimmed;
+                ActiveModelChanged?.Invoke(this, trimmed);
+            }
+        }
 
         /// <summary>
         /// Emits <see cref="ConnectionChanged"/> only when the primary connection state actually flips.
@@ -130,6 +142,7 @@ namespace SON.Desktop.Services
         /// </summary>
         public async Task<bool> ConnectAsync(CancellationToken cancellationToken = default)
         {
+            if (_disposed) return false;
             if (IsConnected) return true;
 
             var primary = _slots[0];
@@ -338,6 +351,7 @@ namespace SON.Desktop.Services
         /// </summary>
         private async Task<IpcResponseEnvelope?> SendRequestAsync(string action, object? payload, CancellationToken cancellationToken = default)
         {
+            if (_disposed) return null;
             bool isHandshake = string.Equals(action, "handshake", StringComparison.Ordinal);
             if (!IsConnected && !await ConnectAsync(cancellationToken))
             {
@@ -380,6 +394,11 @@ namespace SON.Desktop.Services
                             string.Equals(hsSt.GetString(), "AUTHENTICATED", StringComparison.Ordinal))
                         {
                             slot.Authenticated = true;
+                        }
+                        else
+                        {
+                            slot.ResetConnection();
+                            return null;
                         }
                     }
                     finally
@@ -439,7 +458,7 @@ namespace SON.Desktop.Services
                     _hasPrimaryHandshake = true;
                     ActiveSessionId = result.SessionId;
                     ActiveUserId = result.UserId;
-                    ActiveModel = result.ActiveModel;
+                    UpdateActiveModel(result.ActiveModel);
                 }
                 else
                 {
@@ -616,15 +635,45 @@ namespace SON.Desktop.Services
 
         public async Task<(bool Success, string Transcript, string Response)> VoiceListenAsync(int maxSeconds = 8, CancellationToken cancellationToken = default)
         {
-            var resp = await SendRequestAsync("voice_listen", new { max_secs = maxSeconds, auto_chat = true, speak_response = true }, cancellationToken);
+            var res = await VoiceListenAdvancedAsync(maxSeconds, null, null, null, speakResponse: true, agentMode: "task", autoChat: true, cancellationToken);
+            return (res.Success, res.Transcript, res.Response);
+        }
+
+        public async Task<VoiceListenOutcomeDto> VoiceListenAdvancedAsync(
+            int maxSeconds = 8,
+            string? language = null,
+            string? inputDevice = null,
+            string? outputDevice = null,
+            bool speakResponse = true,
+            string agentMode = "task",
+            bool autoChat = true,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_listen", new
+            {
+                max_secs = maxSeconds,
+                auto_chat = autoChat,
+                speak_response = speakResponse,
+                language,
+                input_device = inputDevice,
+                output_device = outputDevice,
+                agent_mode = agentMode,
+            }, cancellationToken);
+
             if (IsErrorEnvelope(resp, out var errMsg))
             {
-                return (false, string.Empty, errMsg ?? "Voice request failed.");
+                return new VoiceListenOutcomeDto
+                {
+                    Success = false,
+                    Response = errMsg ?? "Voice request failed.",
+                };
             }
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
                 string transcript = resp.Payload.TryGetProperty("transcript", out var tr) ? (tr.GetString() ?? string.Empty) : string.Empty;
+                string engine = resp.Payload.TryGetProperty("engine", out var eng) ? (eng.GetString() ?? string.Empty) : string.Empty;
+                double sttMs = resp.Payload.TryGetProperty("stt_ms", out var sm) && sm.TryGetDouble(out var d) ? d : 0;
                 string reply = string.Empty;
                 if (resp.Payload.TryGetProperty("chat", out var ch) && ch.ValueKind == JsonValueKind.Object && ch.TryGetProperty("response_text", out var rt))
                 {
@@ -634,9 +683,35 @@ namespace SON.Desktop.Services
                 {
                     reply = msg.GetString() ?? string.Empty;
                 }
-                return (ok, transcript, reply);
+                string spokenBackend = string.Empty;
+                string? fallbackWarning = null;
+                if (resp.Payload.TryGetProperty("spoken", out var sp) && sp.ValueKind == JsonValueKind.Object)
+                {
+                    if (sp.TryGetProperty("backend", out var sb))
+                    {
+                        spokenBackend = sb.GetString() ?? string.Empty;
+                    }
+                    if (sp.TryGetProperty("fallback_warning", out var fw) && fw.ValueKind == JsonValueKind.String)
+                    {
+                        fallbackWarning = fw.GetString();
+                    }
+                }
+                return new VoiceListenOutcomeDto
+                {
+                    Success = ok,
+                    Transcript = transcript,
+                    Response = reply,
+                    Engine = engine,
+                    SpokenBackend = spokenBackend,
+                    FallbackWarning = fallbackWarning,
+                    DurationMs = sttMs,
+                };
             }
-            return (false, string.Empty, resp?.Error ?? "Voice request failed.");
+            return new VoiceListenOutcomeDto
+            {
+                Success = false,
+                Response = resp?.Error ?? "Voice request failed.",
+            };
         }
 
         public async Task<bool> VoiceStopAsync(CancellationToken cancellationToken = default)
@@ -648,7 +723,15 @@ namespace SON.Desktop.Services
         public async Task<bool> SetActiveModelAsync(string modelName, CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("model_set", new { model = modelName }, cancellationToken);
-            return resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
+            if (resp?.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS")
+            {
+                string updated = resp.Payload.TryGetProperty("active_model", out var am) && am.ValueKind == JsonValueKind.String
+                    ? (am.GetString() ?? modelName)
+                    : modelName;
+                UpdateActiveModel(updated);
+                return true;
+            }
+            return false;
         }
 
         public async Task<(bool Enabled, string PrivacyMode, int DeviceCount)> GetCameraStatusAsync(CancellationToken cancellationToken = default)
@@ -1076,7 +1159,7 @@ namespace SON.Desktop.Services
                     var res = resp.Payload.Deserialize<ModelListResultDto>(JsonOptions);
                     if (res != null && !string.IsNullOrWhiteSpace(res.ActiveModel))
                     {
-                        ActiveModel = res.ActiveModel;
+                        UpdateActiveModel(res.ActiveModel);
                     }
                     return res;
                 }
@@ -1107,15 +1190,33 @@ namespace SON.Desktop.Services
 
         public async Task<(bool Success, string Backend, bool Interrupted)> VoiceSpeakAsync(string text, CancellationToken cancellationToken = default)
         {
-            var resp = await SendRequestAsync("voice_speak", new { text }, cancellationToken);
+            var (ok, backend, intr, _) = await VoiceSpeakWithOptionsAsync(text, null, null, cancellationToken);
+            return (ok, backend, intr);
+        }
+
+        public async Task<(bool Success, string Backend, bool Interrupted, string? FallbackWarning)> VoiceSpeakWithOptionsAsync(
+            string text,
+            string? language = null,
+            string? outputDevice = null,
+            CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("voice_speak", new
+            {
+                text,
+                language,
+                output_device = outputDevice,
+            }, cancellationToken);
             if (resp?.Payload.ValueKind == JsonValueKind.Object)
             {
                 bool ok = resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "SUCCESS";
                 string backend = resp.Payload.TryGetProperty("backend", out var b) ? (b.GetString() ?? "local") : "local";
                 bool interrupted = resp.Payload.TryGetProperty("interrupted", out var intr) && intr.GetBoolean();
-                return (ok, backend, interrupted);
+                string? warning = resp.Payload.TryGetProperty("fallback_warning", out var fw) && fw.ValueKind == JsonValueKind.String
+                    ? fw.GetString()
+                    : null;
+                return (ok, backend, interrupted, warning);
             }
-            return (false, resp?.Error ?? "unavailable", false);
+            return (false, resp?.Error ?? "unavailable", false, null);
         }
 
         public async Task<BrowserSessionDto?> CreateBrowserSessionAsync(string? preferredBrowser = null, bool headless = false, string? profileName = null, CancellationToken cancellationToken = default)
@@ -1716,6 +1817,141 @@ namespace SON.Desktop.Services
             return DeserializeNested<ProjectDto>(resp, "project");
         }
 
+        public async Task<ProjectDetailDto?> GetProjectDetailAsync(string projectId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.get_detail", new { project_id = projectId }, cancellationToken);
+            return DeserializeNested<ProjectDetailDto>(resp, "detail");
+        }
+
+        public async Task<bool> SetProjectLifecycleAsync(string projectId, string action, string? summary = null, CancellationToken cancellationToken = default)
+        {
+            var rpc = action.ToLowerInvariant() switch
+            {
+                "pause" => "project.pause",
+                "resume" => "project.resume",
+                "archive" => "project.archive",
+                "complete" => "project.complete",
+                _ => "project.update_status"
+            };
+            var resp = await SendRequestAsync(rpc, new { project_id = projectId, status = action, summary }, cancellationToken);
+            return IsSuccessStatus(resp) && (!resp!.Payload.TryGetProperty("updated", out var u) || u.GetBoolean());
+        }
+
+        public async Task<ProjectDto?> UpdateProjectAutonomyAsync(string projectId, int autonomyLevel, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.update", new { project_id = projectId, autonomy_level = autonomyLevel, initiated_by_agent = false }, cancellationToken);
+            return DeserializeNested<ProjectDto>(resp, "project");
+        }
+
+        public async Task<ProjectPlanDraftDto?> PlanProjectAsync(string projectId, bool persist = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.plan", new { project_id = projectId, persist }, cancellationToken);
+            return DeserializeNested<ProjectPlanDraftDto>(resp, "plan");
+        }
+
+        public async Task<ProjectArtifactDto?> AttachProjectArtifactAsync(string projectId, string path, string kind = "file", CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.attach_artifact", new { project_id = projectId, path, kind }, cancellationToken);
+            return DeserializeNested<ProjectArtifactDto>(resp, "artifact");
+        }
+
+        public async Task<ProjectDecisionDto?> AddProjectDecisionAsync(string projectId, string title, string rationale, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.add_decision", new { project_id = projectId, title, rationale, decided_by = "user" }, cancellationToken);
+            return DeserializeNested<ProjectDecisionDto>(resp, "decision");
+        }
+
+        public async Task<bool> ReconcileProjectAsync(string projectId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.reconcile", new { project_id = projectId }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<ProactiveDigestDto?> GetProactiveDigestAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("coworker.proactive_digest", new { }, cancellationToken);
+            return DeserializeNested<ProactiveDigestDto>(resp, "digest");
+        }
+
+        public async Task<string?> ExecuteProjectTaskAsync(string projectId, string taskId, bool hasExplicitApproval = false, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.execute_task", new { project_id = projectId, task_id = taskId, has_explicit_approval = hasExplicitApproval }, cancellationToken);
+            if (resp == null) return "IPC unavailable";
+            if (!string.IsNullOrEmpty(resp.Error)) return resp.Error;
+            return resp.Payload.ValueKind == JsonValueKind.Object && resp.Payload.TryGetProperty("status", out var st) ? st.GetString() : "SUCCESS";
+        }
+
+        public async Task<bool> ApproveProjectTaskAsync(string projectId, string taskId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.approve_task", new { project_id = projectId, task_id = taskId }, cancellationToken);
+            return resp != null && string.IsNullOrEmpty(resp.Error) && resp.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "APPROVED";
+        }
+
+        public async Task<bool> RejectProjectTaskAsync(string projectId, string taskId, string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.reject_task", new { project_id = projectId, task_id = taskId, reason }, cancellationToken);
+            return resp != null && string.IsNullOrEmpty(resp.Error) && resp.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("status", out var st) && st.GetString() == "REJECTED";
+        }
+
+        public async Task<string?> RetryProjectTaskAsync(string projectId, string taskId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.retry_task", new { project_id = projectId, task_id = taskId }, cancellationToken);
+            if (resp == null) return "IPC unavailable";
+            if (!string.IsNullOrEmpty(resp.Error)) return resp.Error;
+            if (resp.Payload.ValueKind == JsonValueKind.Object)
+            {
+                string status = resp.Payload.TryGetProperty("status", out var st) ? (st.GetString() ?? "UNKNOWN") : "UNKNOWN";
+                if (resp.Payload.TryGetProperty("reason", out var rs) && !string.IsNullOrWhiteSpace(rs.GetString()))
+                {
+                    return $"{status}: {rs.GetString()}";
+                }
+                return status;
+            }
+            return "UNKNOWN";
+        }
+
+        public async Task<bool> VerifyProjectTaskAsync(string projectId, string taskId, string? artifactPath = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.verify_task", new { project_id = projectId, task_id = taskId, artifact_path = artifactPath }, cancellationToken);
+            return resp != null
+                && string.IsNullOrEmpty(resp.Error)
+                && resp.Payload.ValueKind == JsonValueKind.Object
+                && resp.Payload.TryGetProperty("status", out var st)
+                && st.GetString() == "VERIFIED";
+        }
+
+        public async Task<bool> CancelProjectTaskAsync(string projectId, string taskId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.cancel_task", new { project_id = projectId, task_id = taskId }, cancellationToken);
+            return IsSuccessStatus(resp) && (!resp!.Payload.TryGetProperty("cancelled", out var c) || c.GetBoolean());
+        }
+
+        public async Task<bool> AddProjectMemoryAsync(string projectId, string fact, string memoryScope = "project_knowledge", bool pinned = false, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.add_memory", new { project_id = projectId, fact, memory_scope = memoryScope, pinned }, cancellationToken);
+            return IsSuccessStatus(resp);
+        }
+
+        public async Task<bool> DeleteProjectMemoryAsync(string projectId, long memoryId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("project.delete_memory", new { project_id = projectId, id = memoryId }, cancellationToken);
+            return IsSuccessStatus(resp) && (!resp!.Payload.TryGetProperty("deleted", out var d) || d.GetBoolean());
+        }
+
+        public async Task<ProactiveSettingsDto?> GetProactiveSettingsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("coworker.get_proactive_settings", new { }, cancellationToken);
+            return DeserializeNested<ProactiveSettingsDto>(resp, "settings");
+        }
+
+        public async Task<bool> UpdateProactiveSettingsAsync(ProactiveSettingsDto settings, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("coworker.update_proactive_settings", new { settings }, cancellationToken);
+            return resp != null && string.IsNullOrEmpty(resp.Error);
+        }
+
         public async Task<List<GoalDto>> ListGoalsAsync(CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("goal.list", new { }, cancellationToken);
@@ -1770,10 +2006,131 @@ namespace SON.Desktop.Services
             return DeserializeNested<ConversationRecordDto>(resp, "conversation");
         }
 
+        public async Task<List<ConversationMessageRecordDto>> GetConversationMessagesAsync(string conversationId, int limit = 100, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("conversation.messages", new { conversation_id = conversationId, limit }, cancellationToken);
+            return DeserializeNested<List<ConversationMessageRecordDto>>(resp, "messages") ?? new();
+        }
+
+        public async Task<bool> RenameConversationAsync(string conversationId, string title, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("conversation.rename", new { conversation_id = conversationId, title }, cancellationToken);
+            return IsSuccessStatus(resp) && (!resp!.Payload.TryGetProperty("updated", out var u) || u.GetBoolean());
+        }
+
+        public async Task<bool> ArchiveConversationAsync(string conversationId, bool archived = true, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("conversation.archive", new { conversation_id = conversationId, archived }, cancellationToken);
+            return IsSuccessStatus(resp) && (!resp!.Payload.TryGetProperty("updated", out var u) || u.GetBoolean());
+        }
+
+        public async Task<bool> DeleteConversationAsync(string conversationId, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("conversation.delete", new { conversation_id = conversationId }, cancellationToken);
+            return IsSuccessStatus(resp) && (!resp!.Payload.TryGetProperty("deleted", out var d) || d.GetBoolean());
+        }
+
         public async Task<bool> SetRuntimePostureAsync(string posture, CancellationToken cancellationToken = default)
         {
             var resp = await SendRequestAsync("runtime.set_posture", new { posture }, cancellationToken);
             return IsSuccessStatus(resp);
+        }
+
+        // SON V7.0 Live Computer Intelligence IPC Operations
+        public async Task<LiveSessionSnapshotDto?> GetLiveStatusAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.status", new { }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<List<MonitorDescriptorDto>> ListLiveMonitorsAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.list_monitors", new { }, cancellationToken);
+            return DeserializeNested<List<MonitorDescriptorDto>>(resp, "monitors") ?? new List<MonitorDescriptorDto>();
+        }
+
+        public async Task<List<LiveSessionSummaryDto>> ListLiveSessionsAsync(int limit = 20, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.sessions", new { limit }, cancellationToken);
+            return DeserializeNested<List<LiveSessionSummaryDto>>(resp, "sessions") ?? new List<LiveSessionSummaryDto>();
+        }
+
+        public async Task<LiveSessionSnapshotDto?> StartLiveSessionAsync(LiveCaptureSettingsDto? captureSettings = null, LiveAudioSettingsDto? audioSettings = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.start", new { capture_settings = captureSettings, audio_settings = audioSettings }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LiveSessionSnapshotDto?> PauseLiveSessionAsync(string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.pause", new { reason }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LiveSessionSnapshotDto?> ResumeLiveSessionAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.resume", new { }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LiveSessionSnapshotDto?> TakeLiveControlAsync(string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.take_control", new { reason }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LiveSessionSnapshotDto?> StopLiveSessionAsync(string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.stop", new { reason }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LiveKillResultDto?> TriggerLiveKillSwitchAsync(string? reason = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.kill_switch", new { reason }, cancellationToken);
+            return DeserializePayload<LiveKillResultDto>(resp);
+        }
+
+        public async Task<LiveSessionSnapshotDto?> RecoverLiveSessionAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.recover", new { }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LiveSessionSnapshotDto?> UpdateLiveSettingsAsync(LiveCaptureSettingsDto? captureSettings, LiveAudioSettingsDto? audioSettings, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.update_settings", new { capture_settings = captureSettings, audio_settings = audioSettings }, cancellationToken);
+            return DeserializeNested<LiveSessionSnapshotDto>(resp, "snapshot");
+        }
+
+        public async Task<LivePreviewFrameDto?> GetLivePreviewAsync(CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.preview", new { }, cancellationToken);
+            return DeserializeNested<LivePreviewFrameDto>(resp, "frame");
+        }
+
+        public async Task<DesktopObservationDto?> ObserveLiveOnceAsync(bool capturePixels = true, bool useVisionModel = false, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.observe_once", new { capture_pixels = capturePixels, use_vision_model = useVisionModel, allow_when_idle = true }, cancellationToken);
+            return DeserializeNested<DesktopObservationDto>(resp, "observation");
+        }
+
+        public async Task<PartialPreparationDto?> SendLivePartialTranscriptAsync(string text, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.partial_transcript", new { text }, cancellationToken);
+            return DeserializeNested<PartialPreparationDto>(resp, "partial");
+        }
+
+        public async Task<LiveTaskResultDto?> SendLiveVoiceCommandAsync(string text, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.voice_command", new { text }, cancellationToken);
+            return DeserializePayload<LiveTaskResultDto>(resp);
+        }
+
+        public async Task<LiveTaskResultDto?> SubmitLiveTaskAsync(string goal, string? conversationId = null, CancellationToken cancellationToken = default)
+        {
+            var resp = await SendRequestAsync("live.submit_task", new { goal, conversation_id = conversationId }, cancellationToken);
+            return DeserializePayload<LiveTaskResultDto>(resp);
         }
 
         private static T? DeserializePayload<T>(IpcResponseEnvelope? resp)

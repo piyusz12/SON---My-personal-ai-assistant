@@ -38,7 +38,7 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private bool reducedMotion = false;
         [ObservableProperty] private string selectedFontScale = "Standard";
         [ObservableProperty] private string ipcPipeName = @"\\.\pipe\son_desktop_ipc";
-        [ObservableProperty] private string selectedModel = "llama3.2:latest";
+        [ObservableProperty] private string selectedModel = "qwen3.5:4b";
         [ObservableProperty] private string selectedRuntimeMode = "Auto";
         [ObservableProperty] private string runtimeGovernorSummary = "Adaptive governor: Auto";
         [ObservableProperty] private string ollamaHost = "http://localhost:11434";
@@ -118,7 +118,9 @@ namespace SON.Desktop.ViewModels
 
         public ObservableCollection<string> AvailableModels { get; } = new()
         {
-            "llama3.2:latest",
+            "qwen3.5:4b",
+            "mimo-v2.6",
+            "Qwen3:8b",
             "qwen3-vl:8b",
             "nomic-embed-text:latest",
         };
@@ -284,6 +286,22 @@ namespace SON.Desktop.ViewModels
             _ => "auto"
         };
 
+        private static string MigrateLegacyModelName(string model)
+        {
+            string trimmed = model.Trim();
+            if (string.Equals(trimmed, "llama3.2:latest", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "llama3.2", StringComparison.OrdinalIgnoreCase))
+            {
+                return "qwen3.5:4b";
+            }
+            if (string.Equals(trimmed, "qwen2.5-coder:7b", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trimmed, "qwen2.5-coder", StringComparison.OrdinalIgnoreCase))
+            {
+                return "mimo-v2.6";
+            }
+            return trimmed;
+        }
+
         private static string DisplayRuntimeModeKey(string? backendMode) => backendMode switch
         {
             "battery_saver" => "BatterySaver",
@@ -344,7 +362,7 @@ namespace SON.Desktop.ViewModels
                 using var doc = JsonDocument.Parse(File.ReadAllText(_settingsFilePath));
                 var root = doc.RootElement;
                 if (root.TryGetProperty("DefaultModel", out var mp) && mp.GetString() is string m && !string.IsNullOrWhiteSpace(m))
-                    SelectedModel = m;
+                    SelectedModel = MigrateLegacyModelName(m);
                 if (root.TryGetProperty("Theme", out var tp) && tp.GetString() is string ts && !string.IsNullOrWhiteSpace(ts))
                     SelectedTheme = ThemeService.NormalizeThemePreference(ts);
                 if (root.TryGetProperty("AccentColorName", out var acp) && acp.GetString() is string acs && !string.IsNullOrWhiteSpace(acs))

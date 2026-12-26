@@ -33,6 +33,8 @@ chroma.sqlite3
 data/browser_profiles/
 data/downloads/
 data/captures/
+data/*.db-wal
+data/*.db-shm
 
 # .NET Build artifacts
 bin/

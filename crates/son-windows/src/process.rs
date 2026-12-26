@@ -160,12 +160,65 @@ impl NativeProcessManager {
                 },
             );
         }
+        // Dynamically register common per-user browser installs (e.g., Opera / Opera GX)
+        // when present under `%LOCALAPPDATA%\Programs` or `%ProgramFiles%` even without a Start Menu `.lnk`.
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let local_p = std::path::PathBuf::from(local);
+            let opera_candidates: &[(&[&str], std::path::PathBuf, &str)] = &[
+                (
+                    &["opera", "opera browser"],
+                    local_p.join(r"Programs\Opera\opera.exe"),
+                    "Opera Browser",
+                ),
+                (
+                    &["opera gx", "operagx"],
+                    local_p.join(r"Programs\Opera GX\opera.exe"),
+                    "Opera GX Browser",
+                ),
+            ];
+            for (aliases, path, desc) in opera_candidates {
+                if path.is_file() {
+                    let bin = path.to_string_lossy().into_owned();
+                    for alias in *aliases {
+                        map.entry((*alias).to_string()).or_insert_with(|| ExecutableEntry {
+                            key: (*alias).to_string(),
+                            binary: bin.clone(),
+                            is_uri: false,
+                            description: desc.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        // Merge dynamically discovered Start Menu `.lnk` applications (`Programs`) without
+        // overriding curated built-in aliases or allowing script/admin hosts.
+        for app in crate::app_discovery::discover_start_menu_apps() {
+            map.entry(app.key.clone()).or_insert(app);
+        }
         Self { allowlist: map }
     }
 
-    /// Look up an allowlisted application or URI alias case-insensitively.
+    /// Look up an allowlisted or installed Start Menu application alias case-insensitively.
     pub fn resolve(&self, name: &str) -> Option<&ExecutableEntry> {
-        self.allowlist.get(&name.trim().to_ascii_lowercase())
+        let norm = crate::app_discovery::normalize_app_key(name);
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(exact) = self.allowlist.get(&norm) {
+            return Some(exact);
+        }
+        if norm.len() >= 3 {
+            let matches: Vec<&ExecutableEntry> = self
+                .allowlist
+                .iter()
+                .filter(|(k, _)| k.starts_with(&norm) || k.split_whitespace().any(|w| w == norm))
+                .map(|(_, v)| v)
+                .collect();
+            if matches.len() == 1 {
+                return Some(matches[0]);
+            }
+        }
+        None
     }
 
     /// Return all allowlisted executable and URI entries sorted by key.
@@ -332,6 +385,15 @@ mod tests {
     fn enforces_executable_allowlist_and_protects_os_processes() {
         let mgr = NativeProcessManager::new();
         assert!(mgr.resolve("notepad").is_some());
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if std::path::PathBuf::from(local)
+                .join(r"Programs\Opera\opera.exe")
+                .is_file()
+            {
+                assert!(mgr.resolve("opera").is_some());
+                assert!(mgr.resolve("opera browser").is_some());
+            }
+        }
         assert!(mgr.resolve("evil_malware").is_none());
         assert!(matches!(
             mgr.launch_application("unapproved_binary", &[]),

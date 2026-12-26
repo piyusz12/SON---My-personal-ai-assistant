@@ -13,6 +13,48 @@ use tokio::net::windows::named_pipe::ClientOptions;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+static IPC_ENV_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+struct EnvVarGuard {
+    _lock: tokio::sync::MutexGuard<'static, ()>,
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    async fn set(key: &'static str, val: &str) -> Self {
+        let lock = IPC_ENV_LOCK.lock().await;
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, val);
+        Self {
+            _lock: lock,
+            key,
+            prev,
+        }
+    }
+
+    async fn unset(key: &'static str) -> Self {
+        let lock = IPC_ENV_LOCK.lock().await;
+        let prev = std::env::var_os(key);
+        std::env::remove_var(key);
+        Self {
+            _lock: lock,
+            key,
+            prev,
+        }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
 fn test_config(root: &std::path::Path) -> Arc<SonConfig> {
     let mut cfg = SonConfig::load_from_root(root)
         .unwrap_or_else(|_| SonConfig::load().expect("fallback config"));
@@ -62,7 +104,7 @@ async fn scenario_22_unauthenticated_http_and_unauthorized_actor_rejected() {
     let dispatcher = Arc::new(ProtocolDispatcher::new(agent));
     let health = Arc::new(HealthMonitor::default());
 
-    std::env::set_var("SON_IPC_TOKEN", "v4_test_secret_token_999");
+    let _ipc_token_guard = EnvVarGuard::set("SON_IPC_TOKEN", "v4_test_secret_token_999").await;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
@@ -116,7 +158,7 @@ async fn scenario_22_unauthenticated_http_and_unauthorized_actor_rejected() {
     assert!(bad_actor_resp.error.is_some());
 
     cancel.cancel();
-    std::env::remove_var("SON_IPC_TOKEN");
+    drop(_ipc_token_guard);
 }
 
 /// Scenario 19 + Full Harmless Real-Tool Demonstration over Named Pipe IPC:
@@ -126,6 +168,7 @@ async fn scenario_22_unauthenticated_http_and_unauthorized_actor_rejected() {
 /// 4) Drop the Named Pipe client abruptly, reconnect, and verify persisted workflow + events!
 #[tokio::test]
 async fn scenario_19_and_harmless_e2e_demo_over_named_pipe_ipc() {
+    let _ipc_token_guard = EnvVarGuard::unset("SON_IPC_TOKEN").await;
     let dir = TempDir::new().expect("tempdir");
     let demo_dir = dir.path().join("workflow_demo");
     std::fs::create_dir_all(&demo_dir).unwrap();
@@ -281,7 +324,7 @@ async fn computer_use_ipc_auth_and_named_pipe_roundtrip() {
     let dispatcher = Arc::new(ProtocolDispatcher::new(agent));
     let health = Arc::new(HealthMonitor::default());
 
-    std::env::set_var("SON_IPC_TOKEN", "v41_ipc_secret_token");
+    let _ipc_token_guard = EnvVarGuard::set("SON_IPC_TOKEN", "v41_ipc_secret_token").await;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
@@ -402,6 +445,136 @@ async fn computer_use_ipc_auth_and_named_pipe_roundtrip() {
         assert!(orch.browser.list_sessions().is_empty());
     }
 
-    std::env::remove_var("SON_IPC_TOKEN");
+    drop(_ipc_token_guard);
     cancel_pipe.cancel();
+}
+
+#[tokio::test]
+async fn model_routing_and_strict_ollama_model_set_validation() {
+    use axum::{routing::get, Json, Router};
+    use son_providers::TaskRole;
+
+    let app = Router::new().route(
+        "/api/tags",
+        get(|| async {
+            Json(json!({
+                "models": [
+                    { "name": "qwen3.5:4b" },
+                    { "name": "mimo-v2.6:latest" },
+                    { "name": "Qwen3:8b" },
+                    { "name": "qwen3-vl:8b" },
+                    { "name": "nomic-embed-text:latest" }
+                ]
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dir = TempDir::new().unwrap();
+    let mut cfg = SonConfig::load_from_root(dir.path()).unwrap();
+    cfg.paths = son_config::PathsConfig::from_root(dir.path());
+    let _ = cfg.paths.ensure_directories();
+    cfg.models.ollama_host = format!("http://{mock_addr}");
+    assert_eq!(cfg.models.main_model, "qwen3.5:4b");
+    assert_eq!(cfg.models.coding_model, "mimo-v2.6");
+    assert_eq!(cfg.models.planner_model, "Qwen3:8b");
+    assert_eq!(cfg.models.vision_model, "qwen3-vl:8b");
+    assert_eq!(cfg.models.embed_model, "nomic-embed-text:latest");
+    assert_eq!(cfg.models.context_window, 4096);
+
+    let orch = SonOrchestrator::bootstrap(Arc::new(cfg.clone()), Arc::new(EventBus::new(64))).unwrap();
+    let state = orch.active_profile_state().unwrap();
+    let ollama_cfg = state
+        .providers
+        .get_provider_config("ollama_local")
+        .expect("ollama_local exists");
+    assert_eq!(ollama_cfg.default_model, "qwen3.5:4b");
+    assert_eq!(
+        ollama_cfg.task_models.get(&TaskRole::Coding).map(String::as_str),
+        Some("mimo-v2.6")
+    );
+    assert_eq!(
+        ollama_cfg.task_models.get(&TaskRole::Planning).map(String::as_str),
+        Some("Qwen3:8b")
+    );
+    assert_eq!(
+        ollama_cfg.task_models.get(&TaskRole::Vision).map(String::as_str),
+        Some("qwen3-vl:8b")
+    );
+    assert_eq!(
+        ollama_cfg.task_models.get(&TaskRole::Embedding).map(String::as_str),
+        Some("nomic-embed-text:latest")
+    );
+
+    let planner_model = orch
+        .workflow
+        .planner
+        .select_local_model(&orch.ollama, &orch.gpu, None)
+        .await
+        .unwrap();
+    assert_eq!(planner_model, "Qwen3:8b");
+
+    let cap = orch.model_manager.probe_capability(&orch.config.models).await;
+    assert!(cap.liveness_reachable);
+    assert!(cap.main_model_ready);
+    assert!(cap.coding_model_ready);
+    assert!(cap.planner_model_ready);
+    assert!(cap.vision_model_ready);
+    assert!(cap.embed_model_ready);
+
+    let agent = Arc::new(HostAgent::new(Arc::clone(&orch)));
+    let disp = ProtocolDispatcher::new(agent);
+    let env = |action: &str, payload: Value| -> IpcMessageEnvelope {
+        serde_json::from_value(json!({ "action": action, "payload": payload })).unwrap()
+    };
+
+    let listed = disp.dispatch_envelope(env("model_list", json!({}))).await;
+    assert_eq!(listed.payload["status"], "SUCCESS");
+    assert_eq!(listed.payload["role_defaults"]["main"], "qwen3.5:4b");
+    assert_eq!(listed.payload["role_defaults"]["coding"], "mimo-v2.6");
+    assert_eq!(listed.payload["role_defaults"]["planner"], "Qwen3:8b");
+
+    // Valid switch including implicit `:latest` matching (`mimo-v2.6` matches `mimo-v2.6:latest`)
+    let ok_sw = disp
+        .dispatch_envelope(env("model_set", json!({ "model": "mimo-v2.6" })))
+        .await;
+    assert_eq!(ok_sw.payload["status"], "SUCCESS");
+    assert_eq!(ok_sw.payload["active_model"], "mimo-v2.6");
+
+    // Fake/uninstalled models must be rejected explicitly when Ollama is reachable
+    let bad_sw = disp
+        .dispatch_envelope(env("model_set", json!({ "model": "fake-missing-model:7b" })))
+        .await;
+    assert!(bad_sw.error.is_some());
+    assert_eq!(orch.active_model(), "mimo-v2.6");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn live_ollama_five_model_stack_probe_if_running() {
+    let dir = TempDir::new().unwrap();
+    let cfg = Arc::new(SonConfig::load_from_root(dir.path()).unwrap());
+    let orch = SonOrchestrator::bootstrap(Arc::new((*cfg).clone()), Arc::new(EventBus::new(32))).unwrap();
+    if !orch.ollama.is_healthy().await {
+        eprintln!("SKIPPED: live_ollama_five_model_stack_probe_if_running (Ollama offline)");
+        return;
+    }
+    let cap = orch.model_manager.probe_capability(&orch.config.models).await;
+    assert!(cap.main_model_ready, "qwen3.5:4b should be ready");
+    assert!(cap.coding_model_ready, "mimo-v2.6 should be ready");
+    assert!(cap.planner_model_ready, "Qwen3:8b should be ready");
+    assert!(cap.vision_model_ready, "qwen3-vl:8b should be ready");
+    assert!(cap.embed_model_ready, "nomic-embed-text:latest should be ready");
+    let planner = orch
+        .workflow
+        .planner
+        .select_local_model(&orch.ollama, &orch.gpu, None)
+        .await
+        .unwrap();
+    assert_eq!(planner, "Qwen3:8b");
 }

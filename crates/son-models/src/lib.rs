@@ -23,6 +23,6 @@ pub use ollama::{
     OllamaError, OllamaToolCall, RejectedModel, StreamChunk, VisionProbeResult,
 };
 pub use resource_manager::{
-    classify_ollama_error, ModelInferenceGuard, ModelResourceManager, ModelResourceSnapshot,
-    ModelTaskKind, OllamaCapabilitySnapshot, ResidentModelRecord,
+    classify_ollama_error, model_tag_matches, ModelInferenceGuard, ModelResourceManager,
+    ModelResourceSnapshot, ModelTaskKind, OllamaCapabilitySnapshot, ResidentModelRecord,
 };

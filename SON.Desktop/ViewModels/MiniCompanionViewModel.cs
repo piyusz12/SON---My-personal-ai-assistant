@@ -50,7 +50,13 @@ namespace SON.Desktop.ViewModels
         private bool hasResponse = false;
 
         [ObservableProperty]
-        private string activeModel = "llama3.2:latest";
+        private bool isCompactGlassMode = false;
+
+        [ObservableProperty]
+        private bool autoSpeakReplies = true;
+
+        [ObservableProperty]
+        private string activeModel = "qwen3.5:4b";
 
         public event Action? RequestRestoreMainWindow;
         public event Action? RequestMinimizeToTaskbar;
@@ -102,7 +108,12 @@ namespace SON.Desktop.ViewModels
                 {
                     LatestResponse = resp.Response.Trim();
                     HasResponse = true;
+                    IsCompactGlassMode = false;
                     StatusText = "Response ready • SON AI";
+                    if (AutoSpeakReplies)
+                    {
+                        _ = _ipcClient.VoiceSpeakWithOptionsAsync(LatestResponse, "auto", null);
+                    }
                 }
                 else if (resp != null && !string.IsNullOrEmpty(resp.Error))
                 {
@@ -239,27 +250,50 @@ namespace SON.Desktop.ViewModels
             StatusText = "Listening on WASAPI microphone...";
             try
             {
-                var (ok, transcript, response) = await _ipcClient.VoiceListenAsync(8);
-                if (!string.IsNullOrWhiteSpace(transcript))
+                var caps = await _ipcClient.GetSttCapabilitiesAsync();
+                string sttLang = caps?.Capabilities.HindiHinglishOfflineAvailable == true ? "auto" : "en-IN";
+                var outcome = await _ipcClient.VoiceListenAdvancedAsync(
+                    8,
+                    sttLang,
+                    null,
+                    null,
+                    speakResponse: AutoSpeakReplies,
+                    agentMode: "task");
+                if (!string.IsNullOrWhiteSpace(outcome.Transcript))
                 {
-                    LastSubmittedPrompt = transcript;
+                    LastSubmittedPrompt = outcome.Transcript;
                     HasPrompt = true;
                 }
-                if (ok && !string.IsNullOrWhiteSpace(response))
+                if (outcome.Success && !string.IsNullOrWhiteSpace(outcome.Response))
                 {
-                    LatestResponse = response;
+                    LatestResponse = outcome.Response;
                     HasResponse = true;
-                    StatusText = "Voice turn complete";
+                    IsCompactGlassMode = false;
+                    StatusText = string.IsNullOrWhiteSpace(outcome.SpokenBackend)
+                        ? "Voice turn complete"
+                        : $"Spoken via {outcome.SpokenBackend}";
                 }
                 else
                 {
-                    StatusText = ok ? "No speech detected" : "Voice capture failed";
+                    StatusText = outcome.Success ? "No speech detected" : "Voice capture failed";
                 }
             }
             finally
             {
                 IsRecording = false;
             }
+        }
+
+        [RelayCommand]
+        public void ToggleCompactGlassMode()
+        {
+            IsCompactGlassMode = !IsCompactGlassMode;
+        }
+
+        [RelayCommand]
+        public void ToggleAutoSpeak()
+        {
+            AutoSpeakReplies = !AutoSpeakReplies;
         }
 
         [RelayCommand]

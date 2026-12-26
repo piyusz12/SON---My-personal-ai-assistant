@@ -50,6 +50,13 @@ pub struct PlanValidator {
     config: PlanValidationConfig,
 }
 
+/// Returns `true` ONLY for recoverable schema/argument validation errors (`ValidationFailed`).
+/// Security denials (`SecurityRejected`), RBAC denials (`Unauthorized`), DAG errors, and storage
+/// or planning failures are never eligible for automatic self-repair.
+pub fn is_repairable_validation_error(err: &WorkflowError) -> bool {
+    matches!(err, WorkflowError::ValidationFailed(_))
+}
+
 impl Default for PlanValidator {
     fn default() -> Self {
         Self::new(PlanValidationConfig::default())
@@ -184,6 +191,21 @@ impl PlanValidator {
         } else {
             validated_args
         };
+
+        // Explicit path/scope safety check — delegates to shared `son_security::validate_safe_path_basic`
+        // so protected OS/credential paths and traversal are ALWAYS SecurityRejected (never auto-repaired).
+        if let Some(obj) = args_obj.as_object() {
+            for key in ["path", "file_path", "target_path", "output_path", "repo_path"] {
+                if let Some(raw_p) = obj.get(key).and_then(|v| v.as_str()) {
+                    if let Err(msg) = son_security::validate_safe_path_basic(raw_p) {
+                        return Err(WorkflowError::SecurityRejected(format!(
+                            "Step '{}' parameter '{key}': {msg}",
+                            step.step_id
+                        )));
+                    }
+                }
+            }
+        }
 
         // Authoritative risk classification — LLM cannot lower risk below PolicyEngine classification.
         let effective_risk = classify_risk(tool_name, &args_obj, Some(def.risk_tier));

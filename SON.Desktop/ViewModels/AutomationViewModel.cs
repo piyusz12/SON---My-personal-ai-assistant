@@ -39,6 +39,7 @@ namespace SON.Desktop.ViewModels
         [ObservableProperty] private BackgroundRoutineDto? selectedRoutine;
         [ObservableProperty] private bool isBusy = false;
         [ObservableProperty] private string statusMessage = "SON V4.2 Automation Center ready.";
+        [ObservableProperty] private string naturalRoutinePrompt = string.Empty;
 
         // Dashboard & Scheduler State
         [ObservableProperty] private bool backendOnline = true;
@@ -728,6 +729,38 @@ namespace SON.Desktop.ViewModels
                 StartAtLoginEnabled = StartupManager.IsStartAtLoginEnabled();
             }
             StatusMessage = msg;
+        }
+
+        [RelayCommand]
+        public async Task CreateNaturalRoutineAsync()
+        {
+            if (string.IsNullOrWhiteSpace(NaturalRoutinePrompt)) return;
+            if (!_ipcClient.IsConnected)
+            {
+                StatusMessage = "Connect the SON Rust backend before creating an AI routine.";
+                return;
+            }
+            string reqText = NaturalRoutinePrompt.Trim();
+            IsBusy = true;
+            StatusMessage = "Scheduling durable background routine with AI...";
+            try
+            {
+                string prompt = $"Create and enable a durable scheduled routine using schedule_routine for: {reqText}";
+                var chat = await _ipcClient.SendChatV5Async(prompt, null, "automation", null, null, false);
+                NaturalRoutinePrompt = string.Empty;
+                StatusMessage = chat != null && !string.IsNullOrWhiteSpace(chat.Response)
+                    ? chat.Response
+                    : (chat?.Error ?? "Routine request processed.");
+                await RefreshCenterAsync();
+            }
+            catch (Exception ex)
+            {
+                StatusMessage = $"AI routine error: {ex.Message}";
+            }
+            finally
+            {
+                IsBusy = false;
+            }
         }
 
         [RelayCommand]

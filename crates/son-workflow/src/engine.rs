@@ -307,10 +307,11 @@ impl WorkflowEngine {
                     None
                 };
                 self.planner
-                    .generate_plan(
+                    .generate_plan_with_policy(
                         &wf.objective,
                         &ctx,
                         &self.registry,
+                        Some(&self.policy),
                         &self.ollama,
                         &self.gpu,
                         preferred_model,

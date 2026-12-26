@@ -29,8 +29,10 @@ use crate::v5_platform::{filter_tools_for_agent_mode, ProfileRuntimeState, V5Pla
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
 use son_automation::{
-    AutomationEngine, AutomationEngineConfig, DesktopAutomationStore, RoutineManager,
-    WhatsAppService,
+    ApprovalPolicy, AutomationEngine, AutomationEngineConfig, AutonomyProfile,
+    CreateRoutineRequest, DesktopAutomationStore, DstAmbiguousPolicy, DstNonexistentPolicy,
+    ExecutionLimits, MissedRunPolicy, OverlapPolicy, RetryPolicy, RoutineManager,
+    TriggerDefinition, WhatsAppService, WorkflowTemplateSpec,
 };
 use son_browser::BrowserManager;
 use son_config::SonConfig;
@@ -43,8 +45,7 @@ use son_memory::MemoryManager;
 use son_models::{GpuManager, ModelResourceManager, OllamaClient};
 use son_profiles::{AgentMode, OperatingMode, PromptBuilder};
 use son_providers::{
-    ProviderConfig, ProviderError, ProviderKind, StreamEvent, TaskRole, UnifiedChatMessage,
-    UnifiedChatRequest,
+    ProviderError, ProviderKind, StreamEvent, TaskRole, UnifiedChatMessage, UnifiedChatRequest,
 };
 use son_python_runtime::PythonRuntimeManager;
 use son_runtime::{
@@ -70,8 +71,8 @@ use son_tools::{
 use son_vision::VisionManager;
 use son_voice::VoiceManager;
 use son_windows::{
-    AudioVolumeController, ClipboardController, NativeProcessManager, OfficeDocFormat,
-    SafeFilesystem, ScreenInputController, SystemMonitor, UiaClient, WindowManager,
+    AudioVolumeController, ClipboardController, NativeProcessManager, OfficeDocFormat, PowerAction,
+    PowerController, SafeFilesystem, ScreenInputController, SystemMonitor, UiaClient, WindowManager,
     WindowsComputerUse,
 };
 use son_workflow::{WorkflowEngine, WorkflowEngineConfig};
@@ -184,6 +185,7 @@ pub struct SonOrchestrator {
     pub computer_router: Arc<ComputerUseRouter>,
     pub python_runtime: Arc<PythonRuntimeManager>,
     pub v5: Arc<V5PlatformController>,
+    pub live: Arc<crate::live_computer::LiveSessionManager>,
     pub lease_store: Arc<RuntimeLeaseStore>,
     pub boot_id: String,
     ui_posture: RwLock<UiLifecyclePosture>,
@@ -280,21 +282,14 @@ impl SonOrchestrator {
         );
         active_v5_state.connectors.allow_tools_in_policy(&policy);
         // Align seeded default Ollama config with runtime son.toml host/model if uncustomized.
-        if let Some(mut ollama_cfg) = active_v5_state
-            .providers
-            .get_provider_config("ollama_local")
-        {
-            if ollama_cfg.kind == ProviderKind::Ollama
-                && ollama_cfg.base_url.as_deref() == Some("http://localhost:11434")
-                && ollama_cfg.default_model == "llama3.2:latest"
-            {
-                ollama_cfg.base_url = Some(config.models.ollama_host.clone());
-                ollama_cfg.default_model = config.models.main_model.clone();
-                let _ = active_v5_state
-                    .providers
-                    .upsert_provider(ProviderConfig { ..ollama_cfg }, None);
-            }
-        }
+        active_v5_state.providers.sync_ollama_defaults(
+            &config.models.ollama_host,
+            &config.models.main_model,
+            &config.models.coding_model,
+            &config.models.planner_model,
+            &config.models.vision_model,
+            &config.models.embed_model,
+        );
         let memory = Arc::clone(&active_v5_state.memory);
         supervision
             .advance_stage(
@@ -373,7 +368,7 @@ impl SonOrchestrator {
         };
 
         let mut wf_cfg = WorkflowEngineConfig::default();
-        wf_cfg.planner.default_model = config.models.main_model.clone();
+        wf_cfg.planner.default_model = config.models.planner_model.clone();
         wf_cfg.planner.context_window = (config.models.context_window as usize).clamp(2048, 8192);
         let workflow = WorkflowEngine::open(
             wf_db_path,
@@ -438,6 +433,13 @@ impl SonOrchestrator {
             Arc::clone(&circuit_breakers),
         ));
 
+        let live = crate::live_computer::LiveSessionManager::open(
+            &config.paths.memory_dir,
+            &active_v5_state.profile_id,
+            Arc::clone(&audit),
+            Arc::clone(&governor),
+        )?;
+
         let orch = Arc::new(Self {
             config,
             identity,
@@ -474,6 +476,7 @@ impl SonOrchestrator {
             computer_router,
             python_runtime,
             v5,
+            live,
             lease_store,
             boot_id,
             ui_posture: RwLock::new(UiLifecyclePosture::DesktopUiActive),
@@ -1422,6 +1425,36 @@ impl SonOrchestrator {
                 let w = WindowManager::snap_window(&title, &pos)
                     .map_err(|e| tool_err("snap_window", e))?;
                 Ok(json!({ "snapped": w.title, "position": pos }))
+            },
+        );
+
+        self.bind_tool(
+            "restore_window",
+            "Restore a minimized or maximized window matching title.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("title", "string", "Window title substring", true)],
+            |_, args| async move {
+                let title = str_arg(&args, "title")?;
+                let w = WindowManager::restore_window(&title)
+                    .map_err(|e| tool_err("restore_window", e))?;
+                Ok(json!({ "restored": w.title }))
+            },
+        );
+
+        self.bind_tool(
+            "activate_window",
+            "Bring an open window matching title to the foreground.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("title", "string", "Window title or app name", true)],
+            |_, args| async move {
+                let title = str_arg(&args, "title")?;
+                let w = WindowManager::activate_window(&title)
+                    .map_err(|e| tool_err("activate_window", e))?;
+                Ok(json!({ "activated": w.title, "process": w.process_name }))
             },
         );
 
@@ -2534,21 +2567,458 @@ impl SonOrchestrator {
         );
 
         self.bind_tool(
+            "discover_installed_apps",
+            "Discover installed Windows applications (Start Menu shortcuts + built-in aliases) optionally matching query.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Low,
+            &[("query", "string", "Optional app filter keyword", false)],
+            |_, args| async move {
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let mut apps: Vec<Value> = NativeProcessManager::new()
+                    .list_approved()
+                    .into_iter()
+                    .filter(|a| {
+                        q.is_empty()
+                            || a.key.contains(&q)
+                            || a.description.to_ascii_lowercase().contains(&q)
+                    })
+                    .take(50)
+                    .map(|a| json!({ "key": a.key, "description": a.description, "binary": a.binary }))
+                    .collect();
+                apps.shrink_to_fit();
+                Ok(json!({ "apps": apps, "count": apps.len() }))
+            },
+        );
+
+        self.bind_tool(
+            "get_volume",
+            "Read current master speaker volume percent, mute status, and display brightness if available.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Low,
+            &[],
+            |_, _| async move {
+                let vol = AudioVolumeController::get_volume_percent()
+                    .map_err(|e| tool_err("get_volume", e))?;
+                let muted = AudioVolumeController::get_mute()
+                    .map_err(|e| tool_err("get_volume", e))?;
+                let brightness = PowerController::get_brightness_percent();
+                Ok(json!({
+                    "volume_percent": vol,
+                    "muted": muted,
+                    "brightness_percent": brightness,
+                }))
+            },
+        );
+
+        self.bind_tool(
+            "set_mute",
+            "Mute or unmute Windows master audio output.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("muted", "boolean", "True to mute, false to unmute", true)],
+            |_, args| async move {
+                let muted = args
+                    .get("muted")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| tool_err("set_mute", "Missing boolean argument 'muted'"))?;
+                let applied = AudioVolumeController::set_mute(muted)
+                    .map_err(|e| tool_err("set_mute", e))?;
+                Ok(json!({ "muted": applied }))
+            },
+        );
+
+        self.bind_tool(
+            "adjust_volume",
+            "Increase or decrease Windows speaker volume relatively (delta -100..=100).",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("delta", "integer", "Relative percent change e.g. +15 or -15", true)],
+            |_, args| async move {
+                let delta = args
+                    .get("delta")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| tool_err("adjust_volume", "Missing integer argument 'delta'"))?
+                    .clamp(-100, 100) as i32;
+                let applied = AudioVolumeController::adjust_volume_percent(delta)
+                    .map_err(|e| tool_err("adjust_volume", e))?;
+                Ok(json!({ "volume_percent": applied, "delta": delta }))
+            },
+        );
+
+        self.bind_tool(
+            "media_control",
+            "Control active desktop media playback (play_pause, next, prev, stop, mute, vol_up, vol_down).",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[(
+                "action",
+                "string",
+                "One of: play_pause, next, prev, stop, mute, vol_up, vol_down",
+                true,
+            )],
+            |_, args| async move {
+                let raw = str_arg(&args, "action")?;
+                let vk = match raw.trim().to_ascii_lowercase().as_str() {
+                    "play" | "pause" | "play_pause" | "toggle" => "media_play_pause",
+                    "next" | "skip" | "agla" => "media_next",
+                    "prev" | "previous" | "pichla" => "media_prev",
+                    "stop" => "media_stop",
+                    "mute" => "volume_mute",
+                    "vol_up" | "volume_up" => "volume_up",
+                    "vol_down" | "volume_down" => "volume_down",
+                    other => {
+                        return Err(tool_err(
+                            "media_control",
+                            format!("Unsupported media action '{other}'"),
+                        ))
+                    }
+                };
+                ScreenInputController::send_approved_hotkey(&[vk.to_string()])
+                    .map_err(|e| tool_err("media_control", e))?;
+                Ok(json!({ "action": raw, "key": vk, "dispatched": true }))
+            },
+        );
+
+        self.bind_tool(
+            "set_brightness",
+            "Set internal laptop/display brightness percent (0..=100).",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("percent", "integer", "Target brightness percent (0..=100)", true)],
+            |_, args| async move {
+                let p = args
+                    .get("percent")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| tool_err("set_brightness", "Missing integer 'percent'"))?;
+                let applied = PowerController::set_brightness_percent(p.clamp(0, 100) as i32)
+                    .map_err(|e| tool_err("set_brightness", e))?;
+                Ok(json!({ "brightness_percent": applied }))
+            },
+        );
+
+        self.bind_tool(
+            "lock_pc",
+            "Lock the Windows 11 workstation immediately.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[],
+            |_, _| async move {
+                PowerController::lock_workstation().map_err(|e| tool_err("lock_pc", e))?;
+                Ok(json!({ "locked": true }))
+            },
+        );
+
+        self.bind_tool(
+            "power_control",
+            "Execute High-risk PC power transition (sleep, restart, shutdown, abort_shutdown, lock). Requires human confirmation.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::High,
+            &[(
+                "action",
+                "string",
+                "One of: lock, sleep, restart, shutdown, abort_shutdown",
+                true,
+            )],
+            |_, args| async move {
+                let raw = str_arg(&args, "action")?;
+                let act = PowerAction::parse(&raw).map_err(|e| tool_err("power_control", e))?;
+                let detail = PowerController::execute(act).map_err(|e| tool_err("power_control", e))?;
+                Ok(json!({ "action": act.as_str(), "detail": detail }))
+            },
+        );
+
+        self.bind_tool(
+            "send_hotkey",
+            "Send a safe approved Windows keyboard shortcut (e.g. 'alt,tab', 'win,d', 'ctrl,t', 'ctrl,w', 'space', 'f5').",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("keys", "string", "Plus or comma separated key sequence e.g. 'alt+tab' or 'ctrl+t'", true)],
+            |_, args| async move {
+                let keys: Vec<String> = if let Some(arr) = args.get("keys").and_then(|v| v.as_array()) {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_ascii_lowercase()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                } else {
+                    let raw = str_arg(&args, "keys")?;
+                    raw.split([',', '+'])
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                };
+                ScreenInputController::send_approved_hotkey(&keys)
+                    .map_err(|e| tool_err("send_hotkey", e))?;
+                Ok(json!({ "keys": keys, "sent": true }))
+            },
+        );
+
+        self.bind_tool(
+            "click_screen",
+            "Click at validated desktop coordinates (x, y) within virtual display bounds.",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("x", "integer", "Screen X coordinate", true),
+                ("y", "integer", "Screen Y coordinate", true),
+                ("double_click", "boolean", "True for double-click", false),
+            ],
+            |_, args| async move {
+                let x = args
+                    .get("x")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| tool_err("click_screen", "Missing integer 'x'"))? as i32;
+                let y = args
+                    .get("y")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| tool_err("click_screen", "Missing integer 'y'"))? as i32;
+                let dbl = args
+                    .get("double_click")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                ScreenInputController::click_validated(x, y, dbl, None)
+                    .map_err(|e| tool_err("click_screen", e))?;
+                Ok(json!({ "clicked": true, "x": x, "y": y, "double_click": dbl }))
+            },
+        );
+
+        self.bind_tool(
+            "scroll_screen",
+            "Scroll the active window vertically by wheel notches (positive=up, negative=down).",
+            ToolCategory::Windows,
+            "tier1_native",
+            RiskTier::Medium,
+            &[(
+                "delta",
+                "integer",
+                "Wheel notches (e.g. -3 to scroll down, 3 to scroll up)",
+                true,
+            )],
+            |_, args| async move {
+                let delta = args
+                    .get("delta")
+                    .and_then(|v| v.as_i64())
+                    .ok_or_else(|| tool_err("scroll_screen", "Missing integer 'delta'"))?
+                    .clamp(-25, 25) as i32;
+                ScreenInputController::scroll(delta)
+                    .map_err(|e| tool_err("scroll_screen", e))?;
+                Ok(json!({ "scrolled": true, "delta": delta }))
+            },
+        );
+
+        self.bind_tool(
+            "schedule_routine",
+            "Create and enable a durable background automation routine from a task description and schedule.",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Medium,
+            &[
+                ("name", "string", "Short unique routine title", true),
+                ("objective", "string", "Task objective executed each time the routine triggers", true),
+                (
+                    "schedule_type",
+                    "string",
+                    "One of: interval, daily, manual, one_time",
+                    true,
+                ),
+                ("interval_minutes", "integer", "Interval minutes when schedule_type=interval", false),
+                ("daily_hour", "integer", "Hour 0..23 in local time when schedule_type=daily", false),
+                ("daily_minute", "integer", "Minute 0..59 when schedule_type=daily", false),
+                ("one_time_iso_utc", "string", "RFC3339 UTC timestamp when schedule_type=one_time", false),
+                ("allowed_tools", "string", "Optional comma-separated allowed tool names", false),
+            ],
+            |orch, args| async move {
+                let name = str_arg(&args, "name")?;
+                let objective = str_arg(&args, "objective")?;
+                let stype = str_arg(&args, "schedule_type")?.trim().to_ascii_lowercase();
+                let trigger = match stype.as_str() {
+                    "interval" => {
+                        let mins = args
+                            .get("interval_minutes")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(60)
+                            .clamp(1, 10_080) as u32;
+                        TriggerDefinition::Interval {
+                            every_minutes: mins,
+                            start_at_utc: None,
+                            end_at_utc: None,
+                        }
+                    }
+                    "daily" | "calendar" => {
+                        let hr = args
+                            .get("daily_hour")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(9)
+                            .min(23) as u8;
+                        let min = args
+                            .get("daily_minute")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0)
+                            .min(59) as u8;
+                        TriggerDefinition::Calendar {
+                            hour: hr,
+                            minute: min,
+                            weekdays: Vec::new(),
+                            weekly_interval: 1,
+                            start_date: None,
+                            end_date: None,
+                            dst_ambiguous: DstAmbiguousPolicy::default(),
+                            dst_nonexistent: DstNonexistentPolicy::default(),
+                        }
+                    }
+                    "one_time" => {
+                        let iso = args
+                            .get("one_time_iso_utc")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned)
+                            .unwrap_or_else(|| {
+                                (chrono::Utc::now() + chrono::Duration::minutes(5)).to_rfc3339()
+                            });
+                        TriggerDefinition::OneTime {
+                            run_at_utc: iso,
+                            executed: false,
+                        }
+                    }
+                    "manual" => TriggerDefinition::Manual,
+                    other => {
+                        return Err(tool_err(
+                            "schedule_routine",
+                            format!("Unknown schedule_type '{other}'. Expected: interval, daily, one_time, manual"),
+                        ))
+                    }
+                };
+
+                let requested_tools: Vec<String> = args
+                    .get("allowed_tools")
+                    .and_then(|v| v.as_str())
+                    .map(|s| {
+                        s.split(',')
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                            .collect()
+                    })
+                    .filter(|v: &Vec<String>| !v.is_empty())
+                    .unwrap_or_else(|| {
+                        vec![
+                            "get_system_info".to_string(),
+                            "list_open_windows".to_string(),
+                            "get_volume".to_string(),
+                            "list_processes".to_string(),
+                            "discover_installed_apps".to_string(),
+                            "speak_text".to_string(),
+                        ]
+                    });
+
+                let auto_engine = orch.active_automation();
+                let req = CreateRoutineRequest {
+                    name: name.clone(),
+                    description: objective.clone(),
+                    enabled: true,
+                    user_id: "usr_primary".to_string(),
+                    trigger,
+                    workflow_template: WorkflowTemplateSpec {
+                        objective_template: objective,
+                        plan: None,
+                        auto_execute: true,
+                    },
+                    allowed_tools: requested_tools,
+                    allowed_roots: Vec::new(),
+                    autonomy_profile: AutonomyProfile::Assisted,
+                    approval_policy: ApprovalPolicy::AlwaysAskProtected,
+                    timezone: "Local".to_string(),
+                    missed_run_policy: MissedRunPolicy::default(),
+                    overlap_policy: OverlapPolicy::default(),
+                    limits: ExecutionLimits::default(),
+                    retry_policy: RetryPolicy::default(),
+                    notify_on_start: false,
+                    idempotent_safe: true,
+                };
+
+                let created = auto_engine
+                    .create_routine(req)
+                    .map_err(|e| tool_err("schedule_routine", e))?;
+                Ok(json!({
+                    "created": true,
+                    "routine_id": created.routine_id,
+                    "name": created.name,
+                    "state": created.state,
+                    "next_run_at": created.next_run_at,
+                }))
+            },
+        );
+
+        self.bind_tool(
+            "pause_routine",
+            "Pause a background automation routine by routine_id.",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("routine_id", "string", "Routine ID (e.g. rtn_...)", true)],
+            |orch, args| async move {
+                let rid = str_arg(&args, "routine_id")?;
+                let updated = orch
+                    .active_automation()
+                    .pause_routine(&rid, "tool:pause_routine")
+                    .map_err(|e| tool_err("pause_routine", e))?;
+                Ok(json!({ "routine_id": updated.routine_id, "state": updated.state }))
+            },
+        );
+
+        self.bind_tool(
+            "resume_routine",
+            "Resume a paused background automation routine by routine_id.",
+            ToolCategory::Automation,
+            "tier1_native",
+            RiskTier::Medium,
+            &[("routine_id", "string", "Routine ID (e.g. rtn_...)", true)],
+            |orch, args| async move {
+                let rid = str_arg(&args, "routine_id")?;
+                let updated = orch
+                    .active_automation()
+                    .resume_routine(&rid, "tool:resume_routine")
+                    .map_err(|e| tool_err("resume_routine", e))?;
+                Ok(json!({ "routine_id": updated.routine_id, "state": updated.state, "next_run_at": updated.next_run_at }))
+            },
+        );
+
+        self.bind_tool(
             "speak_text",
-            "Speak text locally through Piper/Windows SAPI via WASAPI output.",
+            "Speak text locally through WinRT OneCore / Piper / SAPI via WASAPI output in English, Hindi, or Hinglish.",
             ToolCategory::General,
             "tier1_native",
             RiskTier::Low,
-            &[("text", "string", "Spoken response text", true)],
+            &[
+                ("text", "string", "Spoken response text", true),
+                ("language", "string", "Optional language: auto, en-US, en-IN, hinglish, hi-IN", false),
+            ],
             |orch, args| async move {
                 let text = str_arg(&args, "text")?;
+                let lang = args
+                    .get("language")
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned);
                 let o2 = Arc::clone(&orch);
-                let (backend, interrupted) =
-                    tokio::task::spawn_blocking(move || o2.voice.speak_interruptible(&text))
-                        .await
-                        .map_err(|e| tool_err("speak_text", e))?
-                        .map_err(|e| tool_err("speak_text", e))?;
-                Ok(json!({ "spoken": true, "backend": backend, "interrupted": interrupted }))
+                let outcome = tokio::task::spawn_blocking(move || {
+                    o2.voice.speak_conversational(&text, lang.as_deref(), None)
+                })
+                .await
+                .map_err(|e| tool_err("speak_text", e))?
+                .map_err(|e| tool_err("speak_text", e))?;
+                Ok(serde_json::to_value(outcome).unwrap_or_else(|_| json!({ "spoken": true })))
             },
         );
     }
@@ -2730,6 +3200,14 @@ impl SonOrchestrator {
             return Ok(pair);
         }
         let state = self.v5.state_for_profile(profile_id, &self.registry)?;
+        state.providers.sync_ollama_defaults(
+            &self.config.models.ollama_host,
+            &self.config.models.main_model,
+            &self.config.models.coding_model,
+            &self.config.models.planner_model,
+            &self.config.models.vision_model,
+            &self.config.models.embed_model,
+        );
         let layout = self
             .v5
             .profiles
@@ -2753,7 +3231,7 @@ impl SonOrchestrator {
         };
 
         let mut wf_cfg = WorkflowEngineConfig::default();
-        wf_cfg.planner.default_model = self.config.models.main_model.clone();
+        wf_cfg.planner.default_model = self.config.models.planner_model.clone();
         wf_cfg.planner.context_window = (self.config.models.context_window as usize).clamp(2048, 8192);
         let wf = WorkflowEngine::open(
             wf_db_path,
@@ -2888,6 +3366,22 @@ impl SonOrchestrator {
         triggered
     }
 
+    /// Cancels all currently active orchestration requests and streaming turns atomically.
+    pub fn cancel_all_active_requests(&self) -> usize {
+        let mut count = 0usize;
+        let tokens: Vec<CancellationToken> = self.active_cancels.lock().values().cloned().collect();
+        for tok in tokens {
+            tok.cancel();
+            count += 1;
+        }
+        let sessions: Vec<Arc<StreamSessionState>> =
+            self.stream_sessions.lock().values().cloned().collect();
+        for sess in sessions {
+            sess.cancel.cancel();
+        }
+        count
+    }
+
     /// Waits up to `timeout_ms` for new stream events (or returns immediately if queued/done).
     pub async fn poll_stream_events(
         &self,
@@ -3012,7 +3506,21 @@ impl SonOrchestrator {
             PromptBuilder::answer_identity_query(&profile_rec.identity, &req.message)
         {
             if privacy.memory_enabled {
-                active_mem.record_exchange(&req.message, &id_reply);
+                let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
+                active_mem.record_conversation_exchange(cid, &req.message, &id_reply);
+            }
+            if let Some(sess) = &stream {
+                sess.push(ChatStreamWireEvent::Metadata {
+                    provider_id: "local_identity".to_string(),
+                    model: "identity_fast_path".to_string(),
+                    is_local: true,
+                    assistant_name: profile_rec.identity.name.clone(),
+                    operating_mode: op_mode.as_str().to_string(),
+                    estimated_cost_usd: Some(0.0),
+                });
+                sess.push(ChatStreamWireEvent::TextDelta {
+                    text: id_reply.clone(),
+                });
             }
             let mut m = base_meta.clone();
             m.insert(
@@ -3153,8 +3661,36 @@ impl SonOrchestrator {
                         .clone()
                         .unwrap_or_else(|| "Command failed".to_string())
                 };
+                if let Some(sess) = &stream {
+                    sess.push(ChatStreamWireEvent::ToolCallStart {
+                        name: tool.clone(),
+                    });
+                    let preview_out = res
+                        .output
+                        .as_ref()
+                        .map(|v| serde_json::to_string(v).unwrap_or_default())
+                        .unwrap_or_default();
+                    let clipped: String = preview_out.chars().take(240).collect();
+                    sess.push(ChatStreamWireEvent::ToolResult {
+                        tool_name: tool.clone(),
+                        success: ok,
+                        preview: clipped,
+                    });
+                    sess.push(ChatStreamWireEvent::Metadata {
+                        provider_id: "native_rust".to_string(),
+                        model: "fast_path".to_string(),
+                        is_local: true,
+                        assistant_name: profile_rec.identity.name.clone(),
+                        operating_mode: op_mode.as_str().to_string(),
+                        estimated_cost_usd: Some(0.0),
+                    });
+                    sess.push(ChatStreamWireEvent::TextDelta {
+                        text: reply.clone(),
+                    });
+                }
                 if privacy.memory_enabled {
-                    active_mem.record_exchange(&req.message, &reply);
+                    let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
+                    active_mem.record_conversation_exchange(cid, &req.message, &reply);
                 }
                 let mut m = base_meta.clone();
                 m.insert(
@@ -3267,18 +3803,41 @@ impl SonOrchestrator {
         }
         let mem_ctx_joined = memory_context_sections.join("\n\n");
 
-        let system_prompt = PromptBuilder::build_system_prompt(
+        let mut comm_override = profile_rec.communication.clone();
+        if let Some(req_lang) = req
+            .metadata
+            .get("language")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            comm_override.preferred_language = match req_lang.to_ascii_lowercase().as_str() {
+                "hi" | "hi-in" | "hindi" => "Hindi (Devanagari)".to_string(),
+                "hinglish" => "Hinglish (Hindi + English natural mix)".to_string(),
+                "en-in" => "English / Hinglish".to_string(),
+                "auto" => "Auto (Match user English, Hindi, or Hinglish)".to_string(),
+                _ => req_lang.to_string(),
+            };
+        }
+
+        let mut system_prompt = PromptBuilder::build_system_prompt(
             V5_PLATFORM_POLICY,
             &profile_rec.owner_display_name,
             &profile_rec.identity,
             &profile_rec.personality,
-            &profile_rec.communication,
+            &comm_override,
             if mem_ctx_joined.is_empty() {
                 None
             } else {
                 Some(mem_ctx_joined.as_str())
             },
         );
+        if req.interface.eq_ignore_ascii_case("voice") {
+            system_prompt.push_str(
+                "\n\n[ACTIVE SURFACE: REAL-TIME VOICE CONVERSATION]\n\
+                 The user is talking to you live. Give concise, natural spoken answers cleanly without markdown formatting.",
+            );
+        }
 
         let mut messages = vec![UnifiedChatMessage {
             role: "system".to_string(),
@@ -3336,7 +3895,16 @@ impl SonOrchestrator {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
-            .or_else(|| self.active_model_override.read().clone())
+            .or_else(|| {
+                if matches!(
+                    task_role,
+                    TaskRole::DefaultChat | TaskRole::FastResponse | TaskRole::Summarization
+                ) {
+                    self.active_model_override.read().clone()
+                } else {
+                    None
+                }
+            })
             .unwrap_or_default();
 
         let mut extra_ctx = String::new();
@@ -3503,13 +4071,17 @@ impl SonOrchestrator {
                     execution_metadata: m,
                 };
             }
+            let role_temperature = match task_role {
+                TaskRole::Coding | TaskRole::Planning | TaskRole::Vision => 0.2,
+                _ => self.config.models.temperature,
+            };
             let chat_req = UnifiedChatRequest {
                 task_role,
                 model: requested_model.clone(),
                 messages: messages.clone(),
                 tools: tools.clone(),
                 structured_schema: None,
-                temperature: Some(self.config.models.temperature),
+                temperature: Some(role_temperature),
                 max_tokens: None,
                 has_file_attachments,
                 has_image_attachments,
@@ -3717,6 +4289,16 @@ impl SonOrchestrator {
                 if privacy.memory_enabled {
                     let cid = req.conversation_id.as_deref().unwrap_or("conv_main");
                     active_mem.record_conversation_exchange(cid, &req.message, &text);
+                }
+                if let Some(sess) = &stream {
+                    sess.push(ChatStreamWireEvent::Metadata {
+                        provider_id: resp.provider_id.clone(),
+                        model: resp.model.clone(),
+                        is_local: resp.is_local,
+                        assistant_name: profile_rec.identity.name.clone(),
+                        operating_mode: op_mode.as_str().to_string(),
+                        estimated_cost_usd: resp.estimated_cost_usd,
+                    });
                 }
                 let mut m = base_meta.clone();
                 m.insert("provider_id".to_string(), json!(resp.provider_id));
@@ -3936,13 +4518,17 @@ impl SonOrchestrator {
 
         // Synthesize final natural-language answer once tool loop budget ends.
         let mut final_text = String::new();
+        let synth_temperature = match task_role {
+            TaskRole::Coding | TaskRole::Planning | TaskRole::Vision => 0.2,
+            _ => self.config.models.temperature,
+        };
         let synth_req = UnifiedChatRequest {
             task_role,
             model: requested_model,
             messages,
             tools: Vec::new(),
             structured_schema: None,
-            temperature: Some(self.config.models.temperature),
+            temperature: Some(synth_temperature),
             max_tokens: None,
             has_file_attachments,
             has_image_attachments,
@@ -3983,6 +4569,16 @@ impl SonOrchestrator {
         };
         if let Ok(synth_resp) = synth_res {
             let _ = loop_guard.record_usage(&synth_resp.usage, synth_resp.estimated_cost_usd);
+            if let Some(sess) = &stream {
+                sess.push(ChatStreamWireEvent::Metadata {
+                    provider_id: synth_resp.provider_id.clone(),
+                    model: synth_resp.model.clone(),
+                    is_local: synth_resp.is_local,
+                    assistant_name: profile_rec.identity.name.clone(),
+                    operating_mode: op_mode.as_str().to_string(),
+                    estimated_cost_usd: synth_resp.estimated_cost_usd,
+                });
+            }
             if !synth_resp.content.trim().is_empty() {
                 final_text = synth_resp.content;
             }

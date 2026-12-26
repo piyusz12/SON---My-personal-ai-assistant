@@ -71,6 +71,8 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Ensure Win32 window bounds, capture, SendInput, and WPF overlays share physical pixel coordinates.
+    let _ = son_windows::enable_per_monitor_dpi_awareness();
     let cli = Cli::parse();
 
     let cfg = match &cli.root_dir {

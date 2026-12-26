@@ -47,16 +47,29 @@ pub fn compute_image_delta(
         });
     }
 
+    let bw = before.width() as usize * 3;
+    let aw = after.width() as usize * 3;
+    let row_bytes = w as usize * 3;
+    let b_raw = before.as_raw();
+    let a_raw = after.as_raw();
     let mut total_diff = 0u64;
     let mut samples = 0u64;
-    // Subsample every 2nd pixel in X and Y (25% pixel coverage) for fast O(W*H/4) diffing.
-    for y in (0..h).step_by(2) {
-        for x in (0..w).step_by(2) {
-            let p1 = before.get_pixel(x, y);
-            let p2 = after.get_pixel(x, y);
-            total_diff += u64::from(p1[0].abs_diff(p2[0]))
-                + u64::from(p1[1].abs_diff(p2[1]))
-                + u64::from(p1[2].abs_diff(p2[2]));
+    // Subsample every 2nd pixel in X and Y (25% pixel coverage) via direct slice scanning
+    // instead of per-pixel bounds-checked `get_pixel(x, y)`.
+    for y in (0..h as usize).step_by(2) {
+        let b_row = &b_raw[y * bw..y * bw + row_bytes];
+        let a_row = &a_raw[y * aw..y * aw + row_bytes];
+        for (bp, ap) in b_row.as_chunks::<6>().0.iter().zip(a_row.as_chunks::<6>().0.iter()) {
+            total_diff += u64::from(bp[0].abs_diff(ap[0]))
+                + u64::from(bp[1].abs_diff(ap[1]))
+                + u64::from(bp[2].abs_diff(ap[2]));
+            samples += 3;
+        }
+        if (w as usize) % 2 == 1 {
+            let last = row_bytes - 3;
+            total_diff += u64::from(b_row[last].abs_diff(a_row[last]))
+                + u64::from(b_row[last + 1].abs_diff(a_row[last + 1]))
+                + u64::from(b_row[last + 2].abs_diff(a_row[last + 2]));
             samples += 3;
         }
     }

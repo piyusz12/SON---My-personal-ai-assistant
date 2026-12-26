@@ -317,18 +317,18 @@ impl WindowManager {
         Ok(info)
     }
 
-    /// Locate a native child edit control (`RichEditD2DPT`, `Edit`, `RICHEDIT50W`) and deliver
+    /// Locate a visible active child edit control (`RichEditD2DPT`, `Edit`, `RICHEDIT50W`) and deliver
     /// UTF-16 `WM_CHAR` messages directly without stealing global desktop foreground focus.
+    /// Checking `IsWindowVisible` ensures Windows 11 tabbed Notepad targets the active tab rather than
+    /// a hidden background tab control.
     pub fn send_text_to_child_edit(parent_hwnd: isize, text: &str) -> Result<String, WindowError> {
         struct EditProbe {
-            found: Option<(HWND, String)>,
+            visible: Option<(HWND, String)>,
+            fallback: Option<(HWND, String)>,
         }
         // SAFETY: Child enumeration callback matching standard Win32 edit classes.
         unsafe extern "system" fn enum_edit_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let probe = &mut *(lparam.0 as *mut EditProbe);
-            if probe.found.is_some() {
-                return BOOL(0);
-            }
             let mut cls_buf = [0u16; 128];
             let cls_len = GetClassNameW(hwnd, &mut cls_buf);
             let cls = if cls_len > 0 {
@@ -338,13 +338,20 @@ impl WindowManager {
             };
             let lower = cls.to_ascii_lowercase();
             if lower == "richeditd2dpt" || lower == "edit" || lower.starts_with("richedit") {
-                probe.found = Some((hwnd, cls));
-                return BOOL(0);
+                if IsWindowVisible(hwnd).as_bool() {
+                    probe.visible = Some((hwnd, cls));
+                    return BOOL(0);
+                } else if probe.fallback.is_none() {
+                    probe.fallback = Some((hwnd, cls));
+                }
             }
             BOOL(1)
         }
 
-        let mut probe = EditProbe { found: None };
+        let mut probe = EditProbe {
+            visible: None,
+            fallback: None,
+        };
         // SAFETY: Valid parent HWND queried from `EnumWindows`.
         unsafe {
             let _ = EnumChildWindows(
@@ -354,7 +361,7 @@ impl WindowManager {
             );
         }
 
-        let (edit_hwnd, class_name) = probe.found.ok_or_else(|| {
+        let (edit_hwnd, class_name) = probe.visible.or(probe.fallback).ok_or_else(|| {
             WindowError::NotFound("No native Edit/RichEdit child control found".to_string())
         })?;
 

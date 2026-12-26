@@ -43,7 +43,7 @@ namespace SON.Desktop.Models
         private string title = "New Conversation";
 
         [ObservableProperty]
-        private string model = "llama3.2:latest";
+        private string model = "qwen3.5:4b";
 
         [ObservableProperty]
         private DateTime updatedAt = DateTime.Now;

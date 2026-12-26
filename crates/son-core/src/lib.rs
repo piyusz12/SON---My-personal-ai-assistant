@@ -18,10 +18,13 @@
 pub mod agent_engine;
 pub mod computer_use_tools;
 pub mod contracts;
+pub mod coworker_v8;
 pub mod host_agent;
 pub mod intent_router;
+pub mod live_computer;
 pub mod orchestrator;
 pub mod planner;
+pub mod repair_v81;
 pub mod research;
 pub mod skills;
 pub mod v5_platform;
@@ -39,10 +42,28 @@ pub use contracts::{
     InterfaceRequest, InterfaceResponse, InterfaceType, IpcMessageEnvelope, IpcResponseEnvelope,
     OrchestrationStatus, VALID_INTERFACE_IDENTIFIERS,
 };
+pub use coworker_v8::{
+    build_proactive_digest, build_project_plan_draft, collect_authorized_repo_digest_items,
+    commit_verified_task_completion, compute_file_sha256, evaluate_autonomy, is_high_impact_action,
+    is_quiet_hour, is_read_only_tool, ready_project_tasks, reconcile_project_after_restart,
+    select_installed_model_for_role, validate_autonomy_change, verify_artifact_outcome,
+    verify_browser_outcome, verify_code_test_outcome, verify_workflow_outcome, AutonomyDecision,
+    AutonomyLevel, PlannedTaskBlueprint, ProactiveDigest, ProactiveDigestItem, ProactiveSettings,
+    ProjectPlanDraft, ProjectRecoverySummary, VerificationOutcome,
+};
 pub use host_agent::HostAgent;
 pub use intent_router::{IntentClassification, IntentRouter, IntentType};
+pub use live_computer::{
+    FencedContent, LiveActionItem, LiveAudioSettings, LiveCaptureSettings, LiveLatencyMetrics,
+    LiveRiskTier, LiveSafetySupervisor, LiveSessionEvent, LiveSessionManager,
+    LiveSessionSnapshot, LiveSessionState, LiveSessionSummary, OverlayHint, PartialPreparation,
+};
 pub use orchestrator::SonOrchestrator;
 pub use planner::{ExecutionPlan, ThinkingStep, ThinkingTracker};
+pub use repair_v81::{
+    can_attempt_single_repair, compute_idempotency_key, is_non_repairable_tool, is_path_grounded,
+    is_safe_workspace_path, validate_repaired_tool_call, RepairAttemptRecord, ValidationErrorKind,
+};
 pub use research::{verify_generated_artifact, ArtifactVerificationReport};
 pub use skills::{
     SkillKind, SkillProposal, SkillStaticAnalysisReport, SkillsManager, V5SkillRecord,

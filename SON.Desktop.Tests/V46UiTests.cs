@@ -81,7 +81,7 @@ namespace SON.Desktop.Tests
                 _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             }
             var app = Application.Current!;
-            if (!app.Resources.MergedDictionaries.Any(d => d.Source?.OriginalString.Contains("Controls.xaml") == true))
+            if (!app.Resources.MergedDictionaries.Any(d => d != null && d.Source?.OriginalString.Contains("Controls.xaml") == true))
             {
                 string[] dicts =
                 {
@@ -806,7 +806,7 @@ namespace SON.Desktop.Tests
                         }
 
                         string reply = action == "handshake"
-                            ? "{\"action\":\"handshake\",\"payload\":{\"status\":\"AUTHENTICATED\",\"session_id\":\"s1\",\"user_id\":\"usr_primary\",\"active_model\":\"llama3.2:latest\"}}"
+                            ? "{\"action\":\"handshake\",\"payload\":{\"status\":\"AUTHENTICATED\",\"session_id\":\"s1\",\"user_id\":\"usr_primary\",\"active_model\":\"qwen3.5:4b\"}}"
                             : "{\"action\":\"hardware_telemetry\",\"payload\":{\"cpu_percent\":12.5,\"ram_used_bytes\":1000,\"ram_total_bytes\":2000,\"ram_used_gb\":1.0,\"ram_total_gb\":2.0,\"vram_used_mb\":100,\"vram_total_mb\":8188,\"gpu_percent\":5.0,\"ollama_healthy\":true,\"telemetry_interval_ms\":2000}}";
                         byte[] respBytes = System.Text.Encoding.UTF8.GetBytes(reply);
                         byte[] framed = new byte[4 + respBytes.Length];

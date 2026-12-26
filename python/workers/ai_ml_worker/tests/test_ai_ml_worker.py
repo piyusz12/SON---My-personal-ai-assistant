@@ -148,3 +148,62 @@ def test_jsonschema_manifest_and_response_compliance() -> None:
     jsonschema.validate(instance=resp, schema=resp_schema)
     assert resp["result"]["fields"]["owner"] == "Dad"
     assert isinstance(resp["metadata"].get("rss_mb"), float)
+
+
+def test_ml_ops_rejects_nan_bool_and_handles_nested_json(tmp_path: Path) -> None:
+    host = build_host()
+
+    # Nested dict/list cells in JSON datasets must not crash distinct counting
+    nested_json = tmp_path / "nested.json"
+    nested_json.write_text(
+        '[{"id": 1, "meta": {"a": 1}}, {"id": 2, "meta": {"a": 1}}, {"id": 3, "meta": [1, 2]}]',
+        encoding="utf-8",
+    )
+    prof = host.handle_request_dict(
+        _req("profile_tabular_dataset", {"path": str(nested_json)}, [str(tmp_path)])
+    )
+    assert prof["status"] == "ok"
+    assert prof["result"]["columns"]["meta"]["distinct_count"] == 2
+
+    # Non-finite vectors, booleans, and invalid top_k/lambda must fail cleanly as validation errors
+    for bad_op, bad_args in [
+        (
+            "score_embeddings",
+            {"query_vector": [float("nan"), 1.0], "candidate_vectors": [[1.0, 0.0]]},
+        ),
+        (
+            "score_embeddings",
+            {"query_vector": [True, 1.0], "candidate_vectors": [[1.0, 0.0]]},
+        ),
+        (
+            "score_embeddings",
+            {"query_vector": [1.0, 0.0], "candidate_vectors": [["x", 0.0]]},
+        ),
+        (
+            "rerank_documents",
+            {"query": "rust", "documents": ["rust"], "diversity_lambda": float("nan")},
+        ),
+        (
+            "rerank_documents",
+            {"query": "rust", "documents": ["rust"], "top_k": True},
+        ),
+        (
+            "evaluate_retrieval_metrics",
+            {"cases": [{"relevant_ids": ["a"], "retrieved_ids": ["a"]}], "k": "bad"},
+        ),
+        (
+            "profile_tabular_dataset",
+            {"path": str(nested_json), "max_rows": True},
+        ),
+        (
+            "profile_tabular_dataset",
+            {"path": str(nested_json), "max_rows": "abc"},
+        ),
+        (
+            "extract_structured_fields",
+            {"text": "Email: a@b.com", "fields": "email"},
+        ),
+    ]:
+        out = host.handle_request_dict(_req(bad_op, bad_args, [str(tmp_path)]))
+        assert out["status"] == "error", f"Expected error for {bad_op} {bad_args}"
+        assert out["error_category"] == "invalid_request", f"Got {out}"

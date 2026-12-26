@@ -20,6 +20,7 @@ son-core = { path = "../../crates/son-core" }
 son-ipc = { path = "../../crates/son-ipc" }
 son-runtime = { path = "../../crates/son-runtime" }
 son-telemetry = { path = "../../crates/son-telemetry" }
+son-windows = { path = "../../crates/son-windows" }
 tokio.workspace = true
 tracing.workspace = true
 

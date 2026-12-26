@@ -19,6 +19,28 @@ fn repo_python_dir() -> PathBuf {
     PathBuf::from(r"C:\AI\SON\python")
 }
 
+struct EnvVarGuard {
+    key: &'static str,
+    prev: Option<std::ffi::OsString>,
+}
+
+impl EnvVarGuard {
+    fn set(key: &'static str, val: &str) -> Self {
+        let prev = std::env::var_os(key);
+        std::env::set_var(key, val);
+        Self { key, prev }
+    }
+}
+
+impl Drop for EnvVarGuard {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
 fn setup_test_manager(temp: &TempDir) -> (Arc<SonConfig>, Arc<PythonRuntimeManager>, PathBuf) {
     let mut cfg = SonConfig::load_from_root(temp.path()).expect("load config");
     cfg.paths.ensure_directories().expect("dirs");
@@ -204,8 +226,8 @@ async fn scenarios_12_to_18_secret_redaction_crash_restart_timeout_and_network_i
     let temp = TempDir::new().expect("tempdir");
 
     // Set sensitive parent env vars and ensure spawned Python workers do NOT receive them!
-    std::env::set_var("SON_IPC_TOKEN", "super_secret_ipc_token_12345");
-    std::env::set_var("E2B_API_KEY", "e2b_secret_key_do_not_leak");
+    let _ipc_token_guard = EnvVarGuard::set("SON_IPC_TOKEN", "super_secret_ipc_token_12345");
+    let _e2b_key_guard = EnvVarGuard::set("E2B_API_KEY", "e2b_secret_key_do_not_leak");
 
     let custom_py_dir = temp.path().join("py_custom");
     let worker_dir = custom_py_dir.join("workers").join("probe_worker");

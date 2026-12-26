@@ -104,12 +104,23 @@ def _validate_docx_archive(path: Path, ctx: WorkerRequestContext) -> zipfile.Zip
     return zf
 
 
+def _read_zip_member_bounded(zf: zipfile.ZipFile, member: str, max_bytes: int) -> bytes:
+    """Read a ZIP member up to `max_bytes` actual decompressed bytes to defeat spoofed headers."""
+    with zf.open(member, "r") as stream:
+        data = stream.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise WorkerSizeLimitError(
+            f"Archive member '{member}' exceeded decompressed limit ({max_bytes} bytes)."
+        )
+    return data
+
+
 def _parse_docx_with_archive(
     path: Path, ctx: WorkerRequestContext, max_chars: int, max_rows: int
 ) -> dict[str, Any]:
     zf = _validate_docx_archive(path, ctx)
     try:
-        doc_bytes = zf.read("word/document.xml")
+        doc_bytes = _read_zip_member_bounded(zf, "word/document.xml", MAX_DECOMPRESSED_BYTES)
         try:
             root = ET.fromstring(doc_bytes)
         except ET.ParseError as exc:
@@ -147,7 +158,9 @@ def _parse_docx_with_archive(
         metadata: dict[str, Any] = {}
         if "docProps/core.xml" in zf.namelist():
             try:
-                core_root = ET.fromstring(zf.read("docProps/core.xml"))
+                core_root = ET.fromstring(
+                    _read_zip_member_bounded(zf, "docProps/core.xml", 1_048_576)
+                )
                 for label, tag in [
                     ("title", f"{_DC_NS}title"),
                     ("creator", f"{_DC_NS}creator"),

@@ -118,8 +118,10 @@ async fn collect_bundle_payloads(
     let config_metadata = json!({
         "main_model": orch.config.models.main_model,
         "coding_model": orch.config.models.coding_model,
+        "planner_model": orch.config.models.planner_model,
         "vision_model": orch.config.models.vision_model,
         "embed_model": orch.config.models.embed_model,
+        "context_window": orch.config.models.context_window,
         "internet_enabled": orch.config.runtime.internet_enabled,
         "ws_port": orch.config.runtime.ws_port,
         "max_ipc_message_bytes": orch.config.runtime.max_ipc_message_bytes,

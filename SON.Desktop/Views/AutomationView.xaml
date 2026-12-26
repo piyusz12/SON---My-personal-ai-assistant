@@ -28,6 +28,32 @@
             </controls:WorkspaceHeader.ActionContent>
         </controls:WorkspaceHeader>
 
+        <!-- NATURAL LANGUAGE AI ROUTINE CREATOR (ENGLISH / HINDI / HINGLISH) -->
+        <Grid Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Style="{DynamicResource ElevatedCard}" Padding="12,9" Margin="0,0,0,14">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid Grid.Column="0" Margin="0,0,10,0">
+                        <TextBox Text="{Binding NaturalRoutinePrompt, UpdateSourceTrigger=PropertyChanged}"
+                                 Background="Transparent" BorderThickness="0" Padding="4,5" FontSize="12.5"
+                                 AutomationProperties.Name="Natural Language AI Routine Input" />
+                        <TextBlock Text="Automate anything in English, Hindi, or Hinglish (e.g. 'Every day at 9am check CPU/GPU' or 'Har 30 min me system status check karo')..."
+                                   Foreground="{DynamicResource TextMutedBrush}" FontSize="12" Padding="6,6" IsHitTestVisible="False" VerticalAlignment="Center"
+                                   Visibility="{Binding NaturalRoutinePrompt, Converter={StaticResource NullToVisibility}}" />
+                    </Grid>
+                    <Button Grid.Column="1" Command="{Binding CreateNaturalRoutineCommand}"
+                            Style="{DynamicResource PrimaryButton}" Content="Automate with AI" Padding="14,7" />
+                </Grid>
+            </Border>
+
         <!-- CLEAN 2-COLUMN AUTOMATION LAYOUT -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
@@ -195,6 +221,7 @@
                     </StackPanel>
                 </ScrollViewer>
             </Border>
+        </Grid>
         </Grid>
 
         <TextBlock Grid.Row="2" Text="{Binding StatusMessage}" Style="{DynamicResource SecondaryTextStyle}" Margin="2,10,0,0" />

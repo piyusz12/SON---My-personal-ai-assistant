@@ -202,9 +202,15 @@ pub fn filter_tools_for_agent_mode(tools: Vec<Value>, mode: AgentMode) -> Vec<Va
                     || name.contains("window")
                     || name.contains("screen")
                     || name.contains("click")
+                    || name.contains("scroll")
                     || name.contains("type")
                     || name.contains("hotkey")
                     || name.contains("app")
+                    || name.contains("volume")
+                    || name.contains("mute")
+                    || name.contains("media")
+                    || name.contains("brightness")
+                    || name == "lock_pc"
             })
             .collect(),
         AgentMode::Developer => tools

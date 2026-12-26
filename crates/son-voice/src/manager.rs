@@ -135,10 +135,20 @@ impl VoiceManager {
         self.barge_in_requested.swap(false, Ordering::SeqCst)
     }
 
-    /// Case-insensitive substring check for the configured wake word.
+    /// Word-boundary case-insensitive check for the configured wake word, including safe
+    /// acoustic homophones (`"sun"`, `"san"`) when `wake_word` is `"son"` (e.g., `faster-whisper base`).
     pub fn contains_wake_word(&self, transcript: &str) -> bool {
-        let clean = transcript.trim().to_ascii_lowercase();
-        clean.contains(&self.config.wake_word.to_ascii_lowercase())
+        let target = self.config.wake_word.trim().to_ascii_lowercase();
+        if target.is_empty() {
+            return false;
+        }
+        transcript
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .any(|word| {
+                let lw = word.to_ascii_lowercase();
+                lw == target || (target == "son" && matches!(lw.as_str(), "sun" | "san"))
+            })
     }
 
     /// Record a VAD-endpointed microphone utterance and transcribe it offline.
@@ -186,6 +196,144 @@ impl VoiceManager {
         self.set_state(VoiceState::Idle);
         res
     }
+
+    /// Capture one VAD-endpointed utterance using optional preferred `input_device` and `language`.
+    pub fn capture_and_transcribe_with_options(
+        &self,
+        max_secs: u64,
+        language: Option<&str>,
+        input_device: Option<&str>,
+    ) -> Result<crate::stt::SttResult, SttError> {
+        self.listen_stop_requested.store(false, Ordering::SeqCst);
+        self.set_state(VoiceState::Listening);
+        let cap = crate::audio::record_utterance_pcm_i16_on_device(
+            input_device.map(str::trim).filter(|s| !s.is_empty()),
+            Duration::from_secs(max_secs.clamp(1, 30)),
+            Duration::from_millis(1100),
+            self.config.vad_threshold,
+            &self.listen_stop_requested,
+        );
+        self.set_state(VoiceState::Processing);
+
+        let (samples, _) = cap.map_err(|e| {
+            self.set_state(VoiceState::Idle);
+            SttError::RecognitionFailed(e.to_string())
+        })?;
+        let eff_lang = language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.config.language);
+        let res = self.stt.transcribe_pcm16_cancellable(
+            &samples,
+            eff_lang,
+            &self.listen_stop_requested,
+        );
+        self.set_state(VoiceState::Idle);
+        res
+    }
+
+    /// Speak conversational text aloud in English, Hindi, or Hinglish using WinRT OneCore / Piper / SAPI.
+    /// Cleans Markdown syntax automatically and uses honest phonetic Hinglish fallback for Devanagari
+    /// when no native `hi-IN` voice pack is provisioned on the host.
+    pub fn speak_conversational(
+        &self,
+        text: &str,
+        language: Option<&str>,
+        output_device: Option<&str>,
+    ) -> Result<VoiceSpeakOutcome, TtsError> {
+        let mut clean = crate::speech_ext::prepare_speech_text(text);
+        if clean.is_empty() {
+            return Err(TtsError::SynthesisFailed(
+                "No speakable text after formatting.".to_string(),
+            ));
+        }
+
+        let eff_lang = language
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.config.language);
+        let eff_lower = eff_lang.to_ascii_lowercase();
+        let out_dev = output_device.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut warning: Option<String> = None;
+        let has_devanagari = crate::speech_ext::contains_devanagari(&clean);
+        let wants_hi = matches!(eff_lower.as_str(), "hi" | "hi-in" | "hindi");
+        let native_hi_available = crate::speech_ext::has_native_winrt_voice("hi")
+            || LocalTtsEngine::list_sapi_voices()
+                .iter()
+                .any(|v| v.to_ascii_lowercase().starts_with("hi"));
+
+        let mut target_lang = eff_lang.to_string();
+        if (has_devanagari || wants_hi) && !native_hi_available {
+            if has_devanagari {
+                clean = crate::speech_ext::devanagari_to_hinglish(&clean);
+            }
+            target_lang = "hinglish".to_string();
+            warning = Some(
+                "No native hi-IN voice pack installed; speaking with English-India Hinglish voice."
+                    .to_string(),
+            );
+        } else if has_devanagari && !wants_hi {
+            target_lang = "hi-IN".to_string();
+        }
+
+        self.barge_in_requested.store(false, Ordering::SeqCst);
+        self.set_state(VoiceState::Speaking);
+
+        // Prefer sub-20ms in-process WinRT OneCore voices (`Microsoft Heera - English (India)` / Zira)
+        // when Piper neural ONNX isn't explicitly configured.
+        let res = if let Ok((pcm, sr, voice_name)) =
+            crate::speech_ext::synthesize_winrt_pcm_for_language(&clean, &target_lang, None)
+        {
+            let interrupted = crate::audio::play_pcm_i16_interruptible_on_device(
+                out_dev,
+                &pcm,
+                sr,
+                &self.barge_in_requested,
+            )
+            .map_err(|e| TtsError::SynthesisFailed(e.to_string()))?;
+            let label = if voice_name.is_empty() {
+                "Windows WinRT Neural Voice".to_string()
+            } else {
+                format!("WinRT ({voice_name})")
+            };
+            Ok(VoiceSpeakOutcome {
+                spoken: !interrupted,
+                backend: label,
+                interrupted,
+                spoken_text: clean,
+                fallback_warning: warning,
+            })
+        } else {
+            let (backend, interrupted) = self
+                .tts
+                .speak_interruptible_on_device(&clean, out_dev, &self.barge_in_requested)?;
+            let label = match backend {
+                TtsBackendUsed::PiperOnnx => "Piper ONNX".to_string(),
+                TtsBackendUsed::WindowsSapi => "Windows SAPI5".to_string(),
+            };
+            Ok(VoiceSpeakOutcome {
+                spoken: !interrupted,
+                backend: label,
+                interrupted,
+                spoken_text: clean,
+                fallback_warning: warning,
+            })
+        };
+
+        self.set_state(VoiceState::Idle);
+        res
+    }
+}
+
+/// Outcome metadata produced by conversational trilingual speech playback.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VoiceSpeakOutcome {
+    pub spoken: bool,
+    pub backend: String,
+    pub interrupted: bool,
+    pub spoken_text: String,
+    pub fallback_warning: Option<String>,
 }
 
 #[cfg(test)]
@@ -208,13 +356,27 @@ mod tests {
         assert!(rms > 0.1);
         assert!(mgr.consume_barge_in());
         assert!(mgr.contains_wake_word("Hey SON, open Notepad"));
+        assert!(mgr.contains_wake_word("Sun, Open Visual Studio Code"));
+        assert!(!mgr.contains_wake_word("It is a sunny personal day"));
 
-        // Verify Hindi without Whisper weights fails honestly instead of faking with English recognizer
+        // Verify Hindi uses a genuine local multilingual backend when available,
+        // or fails honestly instead of faking with the English System.Speech recognizer.
+        let cap = mgr.stt.capability_report();
         let hi_res = mgr.stt.transcribe_pcm16(&vec![0i16; 1600], "hi");
-        assert!(matches!(
-            hi_res,
-            Err(SttError::MissingMultilingualModel(_) | SttError::UnsupportedLanguage(_, _))
-        ));
+        if cap.hindi_hinglish_offline_available {
+            let ok = hi_res.expect("multilingual backend reported ready");
+            assert!(
+                ok.engine.starts_with("whisper_cpp_cli")
+                    || ok.engine.starts_with("faster_whisper_"),
+                "unexpected multilingual engine: {}",
+                ok.engine
+            );
+        } else {
+            assert!(matches!(
+                hi_res,
+                Err(SttError::MissingMultilingualModel(_) | SttError::UnsupportedLanguage(_, _))
+            ));
+        }
 
         // Verify real neural TTS synthesis (Piper ONNX or SAPI) -> WAV -> Offline STT transcription
         let synth = mgr.tts.synthesize("Open notepad please").unwrap();

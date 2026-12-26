@@ -128,6 +128,32 @@ namespace SON.Desktop.ViewModels
             _ipcClient = ipcClient;
             _navigationService = navigationService;
             _ipcClient.ConnectionChanged += OnConnectionChanged;
+            _ipcClient.ActiveModelChanged += (_, model) =>
+            {
+                if (!string.IsNullOrWhiteSpace(model))
+                {
+                    RunOnUi(() => ActiveModel = model);
+                }
+            };
+        }
+
+        /// <summary>Synchronizes the greeting and assistant identity immediately when profiles or privacy settings change.</summary>
+        public void SyncProfileIdentity(ProfileRecordDto rec)
+        {
+            RunOnUi(() =>
+            {
+                ActiveUser = string.IsNullOrWhiteSpace(rec.OwnerDisplayName) ? "Owner" : rec.OwnerDisplayName;
+                ActiveAssistantName = string.IsNullOrWhiteSpace(rec.Identity.Name) ? "Assistant" : rec.Identity.Name;
+                ActiveAvatarId = rec.Identity.Avatar ?? "monogram";
+                ActiveOperatingModeLabel = rec.OperatingMode switch
+                {
+                    "cloud_powered" => "Cloud Powered",
+                    "hybrid" => "Hybrid",
+                    _ => "Local Only"
+                };
+                GreetingTitle = $"{BuildTimeGreeting()}, {ActiveUser}";
+                GreetingSubheadline = $"{ActiveAssistantName} is ready — what would you like to work on?";
+            });
         }
 
         private static string BuildTimeGreeting()

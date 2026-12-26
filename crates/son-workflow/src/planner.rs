@@ -26,7 +26,7 @@ use crate::model::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use son_models::{ChatMessage, ChatRequest, GpuManager, OllamaClient};
+use son_models::{model_tag_matches, ChatMessage, ChatRequest, GpuManager, OllamaClient};
 use son_tools::DefensiveToolRegistry;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -44,12 +44,11 @@ pub struct WorkflowPlannerConfig {
 impl Default for WorkflowPlannerConfig {
     fn default() -> Self {
         Self {
-            default_model: "llama3.2:latest".to_string(),
+            default_model: "Qwen3:8b".to_string(),
             preferred_models: vec![
-                "qwen2.5-coder:7b".to_string(),
                 "Qwen3:8b".to_string(),
-                "llama3.2:latest".to_string(),
-                "llama3.1:latest".to_string(),
+                "mimo-v2.6".to_string(),
+                "qwen3.5:4b".to_string(),
             ],
             planner_timeout_secs: 45.0,
             context_window: 4096,
@@ -97,7 +96,9 @@ impl WorkflowPlanner {
         requested_model: Option<&str>,
     ) -> Result<String, WorkflowError> {
         let gpu_snap = gpu.snapshot();
-        if !gpu_snap.within_95pct_ceiling {
+        // Gate strictly on VRAM occupancy (>95%); transient high compute util (98%) while the
+        // planner model is already resident in VRAM must NOT block subsequent warm planning calls.
+        if gpu_snap.vram_used_percent > 95.0 {
             return Err(WorkflowError::PlanningFailed(format!(
                 "VRAM usage ({:.1}%) exceeds 95% hardware ceiling on {}.",
                 gpu_snap.vram_used_percent, gpu_snap.device_name
@@ -116,16 +117,19 @@ impl WorkflowPlanner {
             .map_err(|e| WorkflowError::PlanningFailed(e.to_string()))?;
 
         if let Some(req) = requested_model {
-            if installed.iter().any(|m| m == req) {
-                return Ok(req.to_string());
+            if let Some(matched) = installed.iter().find(|m| model_tag_matches(m, req)) {
+                return Ok(matched.clone());
             }
         }
-        if installed.iter().any(|m| m == &self.config.default_model) {
-            return Ok(self.config.default_model.clone());
+        if let Some(matched) = installed
+            .iter()
+            .find(|m| model_tag_matches(m, &self.config.default_model))
+        {
+            return Ok(matched.clone());
         }
         for candidate in &self.config.preferred_models {
-            if installed.iter().any(|m| m == candidate) {
-                return Ok(candidate.clone());
+            if let Some(matched) = installed.iter().find(|m| model_tag_matches(m, candidate)) {
+                return Ok(matched.clone());
             }
         }
         installed
@@ -138,15 +142,42 @@ impl WorkflowPlanner {
             })
     }
 
-    /// Generate a structured `WorkflowPlan` for `objective` using either:
-    /// 1) Deterministic local task synthesis when matched or Ollama is unavailable, OR
-    /// 2) Local Ollama JSON planning with timeout + cancellation + zero cloud fallback.
+    /// Generate a structured `WorkflowPlan` for `objective` (compatibility wrapper without policy pre-filter).
     #[allow(clippy::too_many_arguments)]
     pub async fn generate_plan(
         &self,
         objective: &str,
         context: &WorkflowPlanningContext,
         registry: &DefensiveToolRegistry,
+        ollama: &OllamaClient,
+        gpu: &GpuManager,
+        preferred_model: Option<&str>,
+        previous_failure: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> Result<PlanGenerationResult, WorkflowError> {
+        self.generate_plan_with_policy(
+            objective,
+            context,
+            registry,
+            None,
+            ollama,
+            gpu,
+            preferred_model,
+            previous_failure,
+            cancel,
+        )
+        .await
+    }
+
+    /// Generate a structured `WorkflowPlan` while optionally passing `policy` so unauthorized tools
+    /// are excluded from the LLM prompt before ranking and truncation.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn generate_plan_with_policy(
+        &self,
+        objective: &str,
+        context: &WorkflowPlanningContext,
+        registry: &DefensiveToolRegistry,
+        policy: Option<&son_security::SecurityPolicyEngine>,
         ollama: &OllamaClient,
         gpu: &GpuManager,
         preferred_model: Option<&str>,
@@ -180,7 +211,7 @@ impl WorkflowPlanner {
         let model = self
             .select_local_model(ollama, gpu, preferred_model)
             .await?;
-        let prompt = build_planner_prompt(objective, context, registry, previous_failure);
+        let prompt = build_planner_prompt(objective, context, registry, policy, previous_failure);
         let req = ChatRequest {
             model: model.clone(),
             messages: vec![
@@ -249,18 +280,82 @@ impl WorkflowPlanner {
     }
 }
 
-// Serialize up to 35 enabled tool schemas plus distilled context into a single JSON-only prompt.
+/// Dynamically retrieves up to `limit` relevance-ranked enabled tool definitions from the
+/// authoritative registry while filtering out denied operations and (when `policy` is supplied)
+/// unauthorized tools before ranking/truncation so disallowed tools are never exposed.
+pub fn discover_relevant_tools(
+    objective: &str,
+    registry: &DefensiveToolRegistry,
+    policy: Option<&son_security::SecurityPolicyEngine>,
+    limit: usize,
+) -> Vec<son_tools::ToolDefinition> {
+    let obj_lower = objective.to_ascii_lowercase();
+    let tokens: Vec<&str> = obj_lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 3)
+        .collect();
+    let core_priority: &[&str] = &[
+        "get_system_info",
+        "list_directory",
+        "read_file",
+        "create_file",
+        "write_file",
+        "search_files",
+        "delete_path",
+        "git_status",
+        "git_diff",
+        "git_log",
+        "git_push",
+        "web_search",
+        "fetch_url",
+        "run_shell",
+        "list_open_windows",
+        "create_office_document",
+    ];
+    let mut ranked: Vec<_> = registry
+        .list_definitions()
+        .into_iter()
+        .filter(|d| {
+            d.enabled
+                && !son_security::policy::is_denied_operation(&d.name)
+                && policy.is_none_or(|p| p.is_tool_authorized(&d.name))
+        })
+        .map(|d| {
+            let hay = format!("{} {}", d.name, d.description).to_ascii_lowercase();
+            let mut score: i32 = 0;
+            if core_priority.contains(&d.name.as_str()) {
+                score += 50;
+            }
+            for tok in &tokens {
+                if hay.contains(tok) {
+                    score += 10;
+                }
+            }
+            if d.name.contains("file") || d.name.contains("dir") || d.name.contains("git") {
+                score += 5;
+            }
+            (score, d)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+    ranked
+        .into_iter()
+        .take(limit.max(1))
+        .map(|(_, d)| d)
+        .collect()
+}
+
+// Serialize up to 45 relevance-ranked enabled tool schemas (avoiding alphabetical starvation of
+// core filesystem/git/system/web/safety tools) plus distilled context into a JSON-only prompt.
 fn build_planner_prompt(
     objective: &str,
     context: &WorkflowPlanningContext,
     registry: &DefensiveToolRegistry,
+    policy: Option<&son_security::SecurityPolicyEngine>,
     previous_failure: Option<&str>,
 ) -> String {
-    let tools: Vec<_> = registry
-        .list_definitions()
+    let tools: Vec<_> = discover_relevant_tools(objective, registry, policy, 45)
         .into_iter()
-        .filter(|d| d.enabled)
-        .take(35)
         .map(|d| {
             let params: Vec<String> = d
                 .parameters
@@ -285,14 +380,29 @@ fn build_planner_prompt(
 
     format!(
         "OBJECTIVE:\n{objective}\n{revision_note}\nRELEVANT_CONTEXT:\n{ctx_json}\n\nAVAILABLE_TOOLS:\n{tools_json}\n\n\
+        RULES:\n\
+        - Use ONLY exact tool names listed in AVAILABLE_TOOLS. Never invent tool names like 'computer.list_files'.\n\
+        - Always include EVERY parameter listed in a tool's 'required' array with exact types.\n\
+        - Do NOT call 'create_file' or 'write_file' unless a concrete file path is grounded in OBJECTIVE or RELEVANT_CONTEXT; if missing, emit a read-only inspection step instead.\n\
+        - Prefer filesystem/git/system/web tools over UI typing whenever available.\n\
+        - Independent read-only steps MUST have dependencies: [] so they can run in parallel.\n\
+        - High-impact destructive or external actions MUST set risk_tier='high' and requires_approval=true.\n\
         Return strictly a single JSON object matching this exact shape:\n\
         {{\"schema_version\":\"1.0\",\"summary\":\"...\",\"steps\":[{{\"step_id\":\"step_1\",\"title\":\"...\",\"description\":\"...\",\"tool_name\":\"exact_tool_name\",\"arguments\":{{}},\"dependencies\":[],\"expected_result\":\"...\",\"risk_tier\":\"low\",\"requires_approval\":false,\"retry_eligible\":true,\"idempotent\":true,\"max_retries\":1,\"timeout_seconds\":15.0,\"required\":true,\"completion_condition\":{{\"type\":\"non_empty_output\"}}}}]}}"
     )
 }
 
-/// Robustly extract a top-level `{...}` JSON object even if the model wraps it in markdown fences.
+/// Robustly extract a top-level `{...}` JSON object even if the model wraps it in markdown fences
+/// or `<think>...</think>` reasoning blocks.
 pub fn extract_json_object(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let without_think = if let Some(end_idx) = raw.rfind("</think>") {
+        &raw[end_idx + "</think>".len()..]
+    } else if raw.contains("<think>") {
+        return None;
+    } else {
+        raw
+    };
+    let trimmed = without_think.trim();
     let stripped = if let Some(rest) = trimmed.strip_prefix("```json") {
         rest.trim_end_matches("```").trim()
     } else if let Some(rest) = trimmed.strip_prefix("```") {
@@ -464,5 +574,13 @@ mod tests {
         let raw = "Sure, here is your plan:\n```json\n{\"schema_version\":\"1.0\",\"summary\":\"hi\",\"steps\":[]}\n```";
         let extracted = extract_json_object(raw).expect("json");
         assert!(extracted.starts_with("{\"schema_version\":\"1.0\""));
+    }
+
+    #[test]
+    fn strips_qwen3_think_blocks_and_rejects_unclosed_think() {
+        let raw = "<think>considering {fake: true} draft</think>\n{\"schema_version\":\"1.0\",\"summary\":\"ok\",\"steps\":[]}";
+        let extracted = extract_json_object(raw).expect("json after think");
+        assert!(extracted.contains("\"summary\":\"ok\""));
+        assert!(extract_json_object("<think>truncated {\"a\":1}").is_none());
     }
 }

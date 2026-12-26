@@ -20,8 +20,9 @@ pub use context::{
 };
 pub use identity::{IdentityManager, UserProfile, UserRole};
 pub use policy::{
-    classify_risk, is_denied_operation, OperationPermission, RiskTier, DENIED_OPERATIONS,
-    DESTRUCTIVE_PATTERNS, DESTRUCTIVE_TOOLS, POLICY_VERSION, SYSTEM_INSTRUCTIONS_POLICY,
+    classify_risk, is_denied_operation, validate_safe_path_basic, OperationPermission, RiskTier,
+    DENIED_OPERATIONS, DESTRUCTIVE_PATTERNS, DESTRUCTIVE_TOOLS, POLICY_VERSION,
+    SYSTEM_INSTRUCTIONS_POLICY,
 };
 pub use policy_engine::{PolicyDecision, SecurityPolicyEngine};
 pub use sanitizer::{detect_prompt_injection, escape_untrusted_delimiters, wrap_untrusted_content};

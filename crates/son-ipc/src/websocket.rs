@@ -8,6 +8,7 @@
 //!   are suppressed until the client authenticates via `handshake`.
 
 use crate::dispatcher::ProtocolDispatcher;
+use crate::validate_local_http_headers;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use son_core::{IpcMessageEnvelope, IpcResponseEnvelope};
@@ -16,7 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
-use tokio_tungstenite::accept_async;
+use tokio_tungstenite::accept_hdr_async;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -70,7 +73,19 @@ pub async fn serve_websocket(
                     let _permit = permit;
                     ACTIVE_WS_CONNECTIONS.fetch_add(1, Ordering::Relaxed);
                     let _conn_guard = WsConnGuard;
-                    let Ok(ws_stream) = accept_async(stream).await else {
+                    #[allow(clippy::result_large_err)]
+                    let ws_res = accept_hdr_async(stream, |req: &Request, resp: Response| {
+                        let host = req.headers().get("host").and_then(|v| v.to_str().ok());
+                        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+                        if let Err(msg) = validate_local_http_headers(host, origin) {
+                            let mut err_resp = ErrorResponse::new(Some(msg.to_string()));
+                            *err_resp.status_mut() = StatusCode::FORBIDDEN;
+                            return Err(err_resp);
+                        }
+                        Ok(resp)
+                    })
+                    .await;
+                    let Ok(ws_stream) = ws_res else {
                         return;
                     };
                     let mut authenticated = !token_required;

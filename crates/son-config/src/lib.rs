@@ -255,6 +255,25 @@ impl PathsConfig {
     }
 }
 
+fn default_planner_model() -> String {
+    "Qwen3:8b".to_string()
+}
+
+/// Migrate deprecated local default model tags to the current 5-model stack while preserving
+/// any explicit custom user selections.
+pub fn migrate_legacy_model_name(model: &str) -> String {
+    let trimmed = model.trim();
+    if trimmed.eq_ignore_ascii_case("llama3.2:latest") || trimmed.eq_ignore_ascii_case("llama3.2") {
+        "qwen3.5:4b".to_string()
+    } else if trimmed.eq_ignore_ascii_case("qwen2.5-coder:7b")
+        || trimmed.eq_ignore_ascii_case("qwen2.5-coder")
+    {
+        "mimo-v2.6".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Local LLM & Ollama model settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -262,6 +281,8 @@ pub struct ModelsConfig {
     pub ollama_host: String,
     pub main_model: String,
     pub coding_model: String,
+    #[serde(default = "default_planner_model")]
+    pub planner_model: String,
     pub vision_model: String,
     pub embed_model: String,
     pub temperature: f32,
@@ -280,8 +301,9 @@ impl Default for ModelsConfig {
     fn default() -> Self {
         Self {
             ollama_host: "http://localhost:11434".to_string(),
-            main_model: "llama3.2:latest".to_string(),
-            coding_model: "qwen2.5-coder:7b".to_string(),
+            main_model: "qwen3.5:4b".to_string(),
+            coding_model: "mimo-v2.6".to_string(),
+            planner_model: "Qwen3:8b".to_string(),
             vision_model: "qwen3-vl:8b".to_string(),
             embed_model: "nomic-embed-text:latest".to_string(),
             temperature: 0.7,
@@ -580,6 +602,11 @@ impl SonConfig {
         // Standard environment variable overrides (matching core/config.py)
         apply_env_overrides(&mut schema);
 
+        // Migrate legacy default model tags non-destructively without touching custom choices.
+        schema.models.main_model = migrate_legacy_model_name(&schema.models.main_model);
+        schema.models.coding_model = migrate_legacy_model_name(&schema.models.coding_model);
+        schema.models.planner_model = migrate_legacy_model_name(&schema.models.planner_model);
+
         // Secret aliases only name environment variables; values are resolved lazily via `SecretRef::resolve`.
         let mut secret_refs = BTreeMap::new();
         secret_refs.insert("ipc_token".to_string(), SecretRef::new("SON_IPC_TOKEN"));
@@ -755,8 +782,13 @@ fn detect_root_dir() -> PathBuf {
 
 fn apply_env_overrides(schema: &mut TomlFileSchema) {
     if let Ok(v) = env::var("OLLAMA_HOST") {
-        if !v.trim().is_empty() {
-            schema.models.ollama_host = v;
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            schema.models.ollama_host = if trimmed.contains("://") {
+                trimmed.to_string()
+            } else {
+                format!("http://{trimmed}")
+            };
         }
     }
     if let Ok(v) = env::var("SON_MAIN_MODEL") {
@@ -767,6 +799,11 @@ fn apply_env_overrides(schema: &mut TomlFileSchema) {
     if let Ok(v) = env::var("SON_CODING_MODEL") {
         if !v.trim().is_empty() {
             schema.models.coding_model = v;
+        }
+    }
+    if let Ok(v) = env::var("SON_PLANNER_MODEL") {
+        if !v.trim().is_empty() {
+            schema.models.planner_model = v;
         }
     }
     if let Ok(v) = env::var("SON_VISION_MODEL") {
@@ -859,12 +896,40 @@ mod tests {
     fn loads_defaults_when_no_toml_exists() {
         let dir = TempDir::new().expect("temp dir");
         let cfg = SonConfig::load_from_root(dir.path()).expect("default config");
-        assert_eq!(cfg.models.main_model, "llama3.2:latest");
-        assert_eq!(cfg.models.coding_model, "qwen2.5-coder:7b");
+        assert_eq!(cfg.models.main_model, "qwen3.5:4b");
+        assert_eq!(cfg.models.coding_model, "mimo-v2.6");
+        assert_eq!(cfg.models.planner_model, "Qwen3:8b");
+        assert_eq!(cfg.models.vision_model, "qwen3-vl:8b");
+        assert_eq!(cfg.models.embed_model, "nomic-embed-text:latest");
+        assert_eq!(cfg.models.context_window, 4096);
         assert!((cfg.gpu.max_vram_percent - 95.0).abs() < f64::EPSILON);
         assert_eq!(cfg.runtime.ipc_pipe_name, r"\\.\pipe\son_desktop_ipc");
         assert_eq!(cfg.runtime.ws_host, "127.0.0.1");
         assert_eq!(cfg.runtime.ws_port, 8765);
+    }
+
+    #[test]
+    fn migrates_legacy_default_models_while_preserving_custom_models() {
+        let dir = TempDir::new().expect("temp dir");
+        let cfg_dir = dir.path().join("config");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&cfg_dir).expect("mkdir config");
+        fs::create_dir_all(&data_dir).expect("mkdir data");
+        fs::write(
+            cfg_dir.join("son.toml"),
+            "[models]\nmain_model = \"llama3.2:latest\"\ncoding_model = \"qwen2.5-coder:7b\"\n",
+        )
+        .expect("write toml");
+        fs::write(
+            data_dir.join("app_settings.json"),
+            r#"{"DefaultModel": "llama3.2:latest"}"#,
+        )
+        .expect("write settings");
+
+        let cfg = SonConfig::load_from_root(dir.path()).expect("migrated config");
+        assert_eq!(cfg.models.main_model, "qwen3.5:4b");
+        assert_eq!(cfg.models.coding_model, "mimo-v2.6");
+        assert_eq!(cfg.models.planner_model, "Qwen3:8b");
     }
 
     #[test]
