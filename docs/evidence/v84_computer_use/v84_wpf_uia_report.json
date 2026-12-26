@@ -1,0 +1,15 @@
+{
+  "backend": "C:\\AI\\SON\\target\\debug\\son-backend.exe",
+  "desktop": "C:\\AI\\SON\\SON.Desktop\\bin\\Debug\\net8.0-windows\\SON.Desktop.exe",
+  "pipe": "son_v84_ui_c09b702df8",
+  "checks": {
+    "multi_app_plan_btn_found": true,
+    "multi_app_cancel_btn_found": true,
+    "multi_app_combo_found": true,
+    "multi_app_active_app_value": "SON Desktop",
+    "multi_app_status_value": "idle",
+    "dark_screenshot_saved": true,
+    "light_screenshot_saved": true
+  },
+  "ok": true
+}

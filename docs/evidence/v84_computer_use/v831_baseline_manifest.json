@@ -1,0 +1,15 @@
+{
+  "captured_utc": "2026-12-26T19:36:16.1440513Z",
+  "git_branch": "rustification",
+  "git_head": "0f191f7",
+  "note": "Non-destructive backup snapshot of accepted V8.3.1 working tree (no tag created on uncommitted diff to avoid mislabeling HEAD 0f191f7)",
+  "v831_release_backend_sha256": "5dab5212ca2365b5c613592aa983f1614405496911901c66346aff0bee284ac5",
+  "v831_release_desktop_sha256": "c1553b3e2de5c6ae76cd7b26beb1e6aa592dde3029d483dd718b9469b95e22e7",
+  "pre_existing_user_pids": [
+    27736,
+    7520,
+    17768,
+    30024
+  ],
+  "ollama_pid": 9888
+}

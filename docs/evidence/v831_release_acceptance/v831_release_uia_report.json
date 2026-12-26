@@ -1,0 +1,117 @@
+{
+  "timestamp_utc": "2026-12-26T19:25:49.7561271Z",
+  "backend_exe": "C:\\AI\\SON\\target-v831-release-acceptance\\release\\son-backend.exe",
+  "desktop_exe": "C:\\AI\\SON\\build-v831-release-acceptance\\bin\\SON.Desktop\\release\\SON.Desktop.exe",
+  "method": "windows_ui_automation_real_visible_release_controls",
+  "pipe_name": "\\\\.\\pipe\\son_v831_rel_06b7927b44",
+  "test_pids": {
+    "http_server": 26600,
+    "release_backend": 26792,
+    "release_desktop": 29232
+  },
+  "steps": {
+    "01_open_live_session_and_telemetry": {
+      "passed": true,
+      "details": {
+        "stage": "Idle",
+        "has_vram_or_ram": true
+      }
+    },
+    "02_start_live_session": {
+      "passed": true,
+      "details": {
+        "stage": "Observing"
+      }
+    },
+    "03_open_and_navigate_portal": {
+      "passed": true,
+      "details": {
+        "portal_url": "http://127.0.0.1:54979/portal",
+        "injection_fenced": true
+      }
+    },
+    "04_reject_plan_writes_no_file": {
+      "passed": true,
+      "details": {
+        "file_exists": false,
+        "pending_seen": true
+      }
+    },
+    "05_plan_and_approval_gate": {
+      "passed": true,
+      "details": {
+        "existed_before_approve": false,
+        "stage": "Waiting for Approval"
+      }
+    },
+    "06_approve_save_and_sha256_verify": {
+      "passed": true,
+      "details": {
+        "file_exists": true,
+        "sha256": "36066384d7622d2e6cb52964725fcbc19406946301b77b2a0f4427b5afe83809",
+        "bytes": 1639,
+        "sha_prefix_shown_in_ui": true
+      }
+    },
+    "07_open_file_and_show_folder": {
+      "passed": true,
+      "details": {
+        "open_file_invoked": true,
+        "show_folder_invoked": true,
+        "new_notepad_count": 0
+      }
+    },
+    "08_theme_toggle_porcelain_light": {
+      "passed": true,
+      "details": {
+        "toggled_via_uia": true
+      }
+    },
+    "09_kill_switch_immediate_interrupted_ui": {
+      "passed": true,
+      "details": {
+        "banner_has_stop": true,
+        "stage_badge": "Interrupted"
+      }
+    },
+    "10_post_kill_navigation_and_approve_blocked": {
+      "passed": false,
+      "details": {
+        "evil_status": "UNAUTHORIZED",
+        "nav_status": "UNAUTHORIZED",
+        "approve_status": "UNAUTHORIZED"
+      }
+    }
+  },
+  "cleanup": {
+    "release_desktop": {
+      "pid": 29232,
+      "exited": true
+    },
+    "release_backend": {
+      "pid": 26792,
+      "exited": true
+    },
+    "http_server": {
+      "pid": 26600,
+      "exited": true
+    }
+  },
+  "passed": 9,
+  "failed": 1,
+  "pre_existing_user_pids": [
+    27736,
+    7520,
+    17768,
+    30024
+  ],
+  "portal_url": "http://127.0.0.1:54979/portal",
+  "desktop_actual_exe": "C:\\AI\\SON\\build-v831-release-acceptance\\bin\\SON.Desktop\\release\\SON.Desktop.exe",
+  "backend_actual_exe": "C:\\AI\\SON\\target-v831-release-acceptance\\release\\son-backend.exe",
+  "post_existing_user_pids": [
+    27736,
+    7520,
+    17768,
+    30024
+  ]
+}

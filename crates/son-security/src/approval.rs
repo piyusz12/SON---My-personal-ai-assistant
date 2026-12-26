@@ -266,7 +266,7 @@ impl ApprovalManager {
         Ok(new_status)
     }
 
-    /// Cancel a pending approval ticket.
+    /// Cancel a pending or unconsumed approved ticket.
     pub fn cancel_request(&self, approval_id: &str, actor: &str) -> Result<(), String> {
         // Hold the DashMap shard lock across all state checks so concurrent consumers cannot race.
         let mut entry = self
@@ -280,6 +280,27 @@ impl ApprovalManager {
         entry.resolved_at = Some(now_secs());
         entry.resolved_by = Some(actor.to_string());
         Ok(())
+    }
+
+    /// Revoke all pending or unconsumed approved tickets whose `tool_name` starts with `prefix`.
+    /// Used by the emergency Kill Switch to atomically invalidate every raw computer-use grant.
+    pub fn revoke_by_prefix(&self, prefix: &str, actor: &str) -> usize {
+        let now = now_secs();
+        let mut revoked = 0usize;
+        for mut entry in self.requests.iter_mut() {
+            if entry.tool_name.starts_with(prefix)
+                && matches!(
+                    entry.status,
+                    ApprovalStatus::Pending | ApprovalStatus::Approved
+                )
+            {
+                entry.status = ApprovalStatus::Cancelled;
+                entry.resolved_at = Some(now);
+                entry.resolved_by = Some(actor.to_string());
+                revoked += 1;
+            }
+        }
+        revoked
     }
 
     /// Atomically verify ticket state, expiration, argument hash, user, session, tool,
@@ -547,5 +568,53 @@ mod tests {
             .filter(|&ok| ok)
             .count();
         assert_eq!(wins, 1);
+    }
+
+    #[test]
+    fn rejects_corrupted_hmac_signature_and_revokes_by_prefix() {
+        let id = IdentityManager::new();
+        let mgr = ApprovalManager::new(120.0);
+        let args = json!({"hwnd": 42, "text_sha256": "abc"});
+        let req = mgr.create_request(
+            "computer.enter_text",
+            &args,
+            "sess_1",
+            "primary_user",
+            RiskTier::High,
+            None,
+            None,
+        );
+        mgr.resolve_request(&req.approval_id, true, "primary_user", &id, None)
+            .expect("approve");
+        // Tamper stored HMAC signature directly in memory
+        if let Some(mut entry) = mgr.requests.get_mut(&req.approval_id) {
+            entry.signature_hex = "0".repeat(64);
+        }
+        let err = mgr
+            .verify_and_consume(
+                &req.approval_id,
+                &args,
+                Some("computer.enter_text"),
+                Some("sess_1"),
+                Some("primary_user"),
+                None,
+            )
+            .expect_err("tampered HMAC must fail closed");
+        assert!(err.contains("HMAC"));
+
+        let req2 = mgr.create_request(
+            "computer.click_element",
+            &json!({"hwnd": 99}),
+            "sess_1",
+            "primary_user",
+            RiskTier::High,
+            None,
+            None,
+        );
+        assert_eq!(mgr.revoke_by_prefix("computer.", "kill_switch"), 2);
+        let rev_err = mgr
+            .resolve_request(&req2.approval_id, true, "primary_user", &id, None)
+            .expect_err("revoked ticket cannot be approved");
+        assert!(rev_err.contains("Cancelled"));
     }
 }

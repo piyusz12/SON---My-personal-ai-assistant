@@ -1,0 +1,83 @@
+{
+  "backend": "C:\\AI\\SON\\target\\debug\\son-backend.exe",
+  "timestamp_utc": "2026-12-26T18:33:30Z",
+  "tests": {
+    "01_scenario_f_live_ipc_fixed": {
+      "task_status": "success",
+      "tools": [
+        "list_open_windows"
+      ],
+      "verified": true,
+      "execution_path": "fast_path",
+      "duration_ms": 4.2,
+      "passed": true
+    },
+    "02_conversational_stays_no_tools": {
+      "tools": [],
+      "response_preview": "Hello. I'm doing well, thank you for asking. How about you, Owner? Is there anything specific you'd like to work on or need help with today?",
+      "passed": true
+    },
+    "03_missing_output_folder_rejected": {
+      "status": "ERROR",
+      "message": "Explicit output_folder is required before saving a summary file. Please pick a destination folder first.",
+      "passed": true
+    },
+    "04_workflow_a_browser_to_markdown_verified": {
+      "source_kind": "desktop_observation_fallback",
+      "cdp_session_created": true,
+      "prompt_injection_detected": true,
+      "model_used": "qwen3.5:4b",
+      "vision_triggered": false,
+      "vision_reason": "not_needed",
+      "existed_before_approval": false,
+      "planning_ms": 7564.6,
+      "execution_ms": 1.0,
+      "verify_ms": 5.3,
+      "total_wall_ms": 7576.9,
+      "artifact_path": "\\\\?\\C:\\Users\\piyush\\AppData\\Local\\Temp\\son_v83_e2e_ky0hsw4j\\selected_output\\browser_summary.md",
+      "artifact_bytes": 1755,
+      "sha_match": true,
+      "vram_used_mib": 4608,
+      "gpu_util_pct": 92,
+      "gpu_temp_c": 69.0,
+      "system_ram_used_mb": 12456,
+      "system_ram_total_mb": 15654,
+      "passed": true
+    },
+    "05_rejection_writes_no_file": {
+      "status": "REJECTED",
+      "file_exists": false,
+      "passed": true
+    },
+    "06_workflow_b_visual_assist_readonly": {
+      "status": "WAITING_FOR_APPROVAL",
+      "model_used": "Qwen3:8b",
+      "vision_triggered": true,
+      "proposed_path": null,
+      "planning_ms": 47397.6,
+      "passed": true
+    },
+    "07_workflow_c_document_summary_verified": {
+      "model_used": "qwen3.5:4b",
+      "planning_ms": 6916.0,
+      "execution_ms": 0.7,
+      "verify_ms": 5.6,
+      "artifact_bytes": 377,
+      "passed": true
+    },
+    "08_kill_switch_revokes_pending_approval": {
+      "kill_ms": 88.5,
+      "post_kill_approve_status": "ERROR",
+      "file_exists": false,
+      "passed": true
+    },
+    "09_restart_recovery_required": {
+      "state_after_restart": "recovery_required",
+      "cleared_sessions": 1,
+      "state_after_recover": "idle",
+      "passed": true
+    }
+  },
+  "passed": 9,
+  "failed": 0
+}

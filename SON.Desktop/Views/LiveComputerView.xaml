@@ -17,33 +17,348 @@
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                             <Ellipse Width="10" Height="10" Margin="0,0,8,0" VerticalAlignment="Center"
                                      Fill="{Binding IsCaptureActive, Converter={StaticResource ConnectionToBrush}}" />
-                            <TextBlock Text="Live Computer Intelligence" FontSize="18" FontWeight="SemiBold"
+                            <TextBlock Text="Live Session" FontSize="18" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" />
                             <Border Margin="10,0,0,0" Padding="8,2" CornerRadius="999"
                                     Background="{DynamicResource ElevatedSurfaceBrush}"
                                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                                <TextBlock Text="{Binding SessionState}" FontSize="11" FontWeight="SemiBold"
+                                <TextBlock Text="{Binding ActivityLabel}" FontSize="11" FontWeight="SemiBold"
                                            Foreground="{DynamicResource AccentBrush}" />
+                            </Border>
+                            <Border Margin="6,0,0,0" Padding="8,2" CornerRadius="999"
+                                    Background="{DynamicResource ElevatedSurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                <TextBlock Text="{Binding ScreenStatusLabel}" FontSize="11"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </Border>
+                            <Border Margin="6,0,0,0" Padding="8,2" CornerRadius="999"
+                                    Background="{DynamicResource ElevatedSurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                <TextBlock Text="{Binding MicStatusLabel}" FontSize="11"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
                             </Border>
                         </StackPanel>
                         <TextBlock Text="{Binding StatusBanner}" FontSize="12.5" TextWrapping="Wrap"
                                    Foreground="{DynamicResource TextSecondaryBrush}" />
                     </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="Start" Command="{Binding StartSessionCommand}"
-                                Style="{StaticResource PrimaryButton}" Padding="14,7" Margin="0,0,6,0" />
+                    <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="Start" AutomationProperties.AutomationId="LiveStartBtn" Command="{Binding StartSessionCommand}"
+                                Style="{StaticResource PrimaryButton}" Padding="12,6" Margin="0,0,5,0" />
+                        <Button Content="End" Command="{Binding StopSessionCommand}"
+                                Style="{StaticResource SecondaryButton}" Padding="10,6" Margin="0,0,5,0" />
                         <Button Content="Pause" Command="{Binding PauseSessionCommand}"
-                                Style="{StaticResource SecondaryButton}" Padding="12,7" Margin="0,0,6,0" />
+                                Style="{StaticResource SecondaryButton}" Padding="10,6" Margin="0,0,5,0" />
                         <Button Content="Resume" Command="{Binding ResumeSessionCommand}"
-                                Style="{StaticResource SecondaryButton}" Padding="12,7" Margin="0,0,6,0" />
+                                Style="{StaticResource SecondaryButton}" Padding="10,6" Margin="0,0,5,0" />
+                        <Button Content="Mic Mute" Command="{Binding ToggleMicMuteCommand}"
+                                Style="{StaticResource SecondaryButton}" Padding="10,6" Margin="0,0,5,0" />
+                        <Button Content="Stop Gen" Command="{Binding StopGenerationCommand}"
+                                Style="{StaticResource SecondaryButton}" Padding="10,6" Margin="0,0,5,0" />
                         <Button Content="Take Control" Command="{Binding TakeControlCommand}"
-                                Style="{StaticResource SecondaryButton}" Padding="12,7" Margin="0,0,8,0" />
-                        <Button Content="STOP" Command="{Binding KillSwitchCommand}"
+                                Style="{StaticResource SecondaryButton}" Padding="10,6" Margin="0,0,6,0" />
+                        <Button Content="STOP" AutomationProperties.AutomationId="LiveKillSwitchBtn" Command="{Binding KillSwitchCommand}"
                                 Background="#D74350" Foreground="#FFFFFF" FontWeight="Bold"
-                                Padding="16,7" BorderThickness="0"
+                                Padding="14,6" BorderThickness="0"
                                 ToolTip="Emergency Kill Switch: halts capture, voice, turns, workflows, browser, and Python workers" />
-                    </StackPanel>
+                    </WrapPanel>
                 </Grid>
+            </Border>
+
+            <!-- Resource Scheduler & Real Hardware Telemetry Strip (VRAM vs GPU Util vs RAM) -->
+            <Border CornerRadius="12" Padding="12,10" Margin="0,0,0,12"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                <UniformGrid Columns="7">
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="STAGE" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock x:Name="LiveStageBadge" AutomationProperties.AutomationId="LiveStageBadge" Text="{Binding WorkflowStageText}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="ACTIVE MODEL" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock Text="{Binding ActiveModelDisplay}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="INFERENCE STATUS" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock Text="{Binding InferenceStatus}" FontSize="12" Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="GPU VRAM" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock Text="{Binding VramDisplay}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    </StackPanel>
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="GPU UTIL / TEMP" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}">
+                            <Run Text="{Binding GpuUtilDisplay, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding GpuTempDisplay, Mode=OneWay}" />
+                        </TextBlock>
+                    </StackPanel>
+                    <StackPanel Margin="0,0,6,0">
+                        <TextBlock Text="SYSTEM RAM" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock Text="{Binding RamDisplay}" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Text="SWAPS / DROPS" FontSize="10" Foreground="{DynamicResource TextMutedBrush}" />
+                        <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}">
+                            <Run Text="{Binding SwapCount, Mode=OneWay}" /><Run Text=" / " /><Run Text="{Binding DroppedVisualFrames, Mode=OneWay}" />
+                        </TextBlock>
+                    </StackPanel>
+                </UniformGrid>
+            </Border>
+
+            <!-- V8.3 Primary Coworker Workflow: Task -> Plan -> Approval -> Verified Artifact -->
+            <Border CornerRadius="14" Padding="14" Margin="0,0,0,12"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <ComboBox ItemsSource="{Binding WorkflowKinds}" SelectedItem="{Binding SelectedWorkflowKind}" Width="188" Margin="0,0,8,0" />
+                            <Button Content="Plan Workflow" AutomationProperties.AutomationId="LivePlanWorkflowBtn" Command="{Binding PlanWorkflowCommand}"
+                                    Style="{StaticResource PrimaryButton}" Padding="14,6" />
+                        </StackPanel>
+                        <TextBlock Text="Task, Action Plan &amp; Approval" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <TextBox AutomationProperties.AutomationId="LiveWorkflowGoalBox" Text="{Binding WorkflowGoalText, UpdateSourceTrigger=PropertyChanged}"
+                             TextWrapping="Wrap" AcceptsReturn="False" Margin="0,0,0,8"
+                             ToolTip="Describe the workflow goal (browser summary, visual assistance, or document summary)" />
+                    <!-- V8.3.1 Policy-Gated Browser URL Bar -->
+                    <DockPanel Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Open &amp; Navigate" AutomationProperties.AutomationId="LiveOpenNavigateBtn" Command="{Binding NavigateBrowserCommand}"
+                                    Style="{StaticResource SecondaryButton}" Padding="10,4" Margin="6,0,0,0" />
+                            <Button Content="Close Browser" AutomationProperties.AutomationId="LiveCloseBrowserBtn" Command="{Binding CloseBrowserCommand}"
+                                    Style="{StaticResource SecondaryButton}" Padding="10,4" Margin="6,0,0,0" />
+                        </StackPanel>
+                        <TextBox AutomationProperties.AutomationId="LiveBrowserUrlBox" Text="{Binding BrowserUrl, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="Target http:// or https:// URL to open via policy-gated browser.navigate" />
+                    </DockPanel>
+                    <TextBlock Text="{Binding BrowserStatusText}" FontSize="11"
+                               Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,-4,0,8" />
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.6*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="0.9*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="1.1*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="DESTINATION FOLDER (REQUIRED)" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Folder…" Command="{Binding BrowseOutputFolderCommand}"
+                                        Style="{StaticResource SecondaryButton}" Padding="10,4" Margin="6,0,0,0" />
+                                <TextBox AutomationProperties.AutomationId="LiveOutputFolderBox" Text="{Binding OutputFolder, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Required destination folder (explicit user choice before saving)" />
+                            </DockPanel>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="FILENAME (.MD)" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                            <TextBox AutomationProperties.AutomationId="LiveOutputFilenameBox" Text="{Binding OutputFilename, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Markdown output filename (e.g. browser_summary.md)" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                            <TextBlock Text="DOCUMENT (OPTIONAL)" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,2" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="Doc…" Command="{Binding BrowseDocumentFileCommand}"
+                                        Style="{StaticResource SecondaryButton}" Padding="10,4" Margin="6,0,0,0" />
+                                <TextBox Text="{Binding DocumentPath, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Optional document path for document_summary workflow" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Pending Plan Steps & Approval Gate -->
+                    <Border CornerRadius="10" Padding="10" Margin="0,2,0,6"
+                            Background="{DynamicResource ElevatedSurfaceBrush}"
+                            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                            Visibility="{Binding HasPendingPlan, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"
+                                            Visibility="{Binding HasPendingApproval, Converter={StaticResource BoolToVisibility}}">
+                                    <Button Content="Approve &amp; Save" AutomationProperties.AutomationId="LiveApproveSaveBtn" Command="{Binding ApproveWorkflowCommand}"
+                                            Style="{StaticResource PrimaryButton}" Padding="12,5" Margin="0,0,6,0" />
+                                    <Button Content="Reject" AutomationProperties.AutomationId="LiveRejectPlanBtn" Command="{Binding RejectWorkflowCommand}"
+                                            Style="{StaticResource SecondaryButton}" Padding="12,5" />
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}">
+                                        <Run Text="Plan Status: " /><Run Text="{Binding PendingPlanStatus, Mode=OneWay}" />
+                                        <Run Text=" · Source: " /><Run Text="{Binding PendingPlanSource, Mode=OneWay}" />
+                                    </TextBlock>
+                                    <TextBlock FontSize="11.5" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap">
+                                        <Run Text="Destination: " /><Run Text="{Binding PendingProposedPath, Mode=OneWay}" />
+                                    </TextBlock>
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding PlanSteps}" Margin="0,0,0,6">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,1">
+                                            <Run Text="{Binding Index, Mode=OneWay}" /><Run Text=". [" /><Run Text="{Binding Status, Mode=OneWay}" /><Run Text="] " />
+                                            <Run Text="{Binding Label, Mode=OneWay}" /><Run Text=" (" /><Run Text="{Binding ToolName, Mode=OneWay}" /><Run Text=")" />
+                                        </TextBlock>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBox Text="{Binding PendingContentPreview, Mode=OneWay}" IsReadOnly="True"
+                                     TextWrapping="Wrap" MaxHeight="105" VerticalScrollBarVisibility="Auto"
+                                     FontSize="11" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Verified Artifact Card -->
+                    <Border CornerRadius="10" Padding="10" Margin="0,2,0,0"
+                            Background="#2235C98A" BorderBrush="#35C98A" BorderThickness="1"
+                            Visibility="{Binding HasVerifiedArtifact, Converter={StaticResource BoolToVisibility}}">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="Open File" AutomationProperties.AutomationId="LiveOpenFileBtn" Command="{Binding OpenVerifiedArtifactCommand}"
+                                        Style="{StaticResource SecondaryButton}" Padding="10,4" Margin="0,0,6,0" />
+                                <Button Content="Show Folder" AutomationProperties.AutomationId="LiveShowFolderBtn" Command="{Binding OpenVerifiedArtifactFolderCommand}"
+                                        Style="{StaticResource SecondaryButton}" Padding="10,4" />
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="Verified Output Artifact" FontSize="12.5" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                                <TextBlock Text="{Binding VerifiedArtifactPath}" FontSize="11.5"
+                                           Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding VerifiedArtifactDetail}" FontSize="11"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- V8.4 Autonomous Multi-Application Computer Use -->
+            <Border CornerRadius="14" Padding="14" Margin="0,0,0,12"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <ComboBox AutomationProperties.AutomationId="MultiAppKindCombo"
+                                      ItemsSource="{Binding MultiAppKinds}"
+                                      SelectedItem="{Binding SelectedMultiAppKind}"
+                                      Width="252" Margin="0,0,6,0" />
+                            <Button Content="Plan Multi-App"
+                                    AutomationProperties.AutomationId="MultiAppPlanBtn"
+                                    Command="{Binding PlanMultiAppCommand}"
+                                    Style="{StaticResource PrimaryButton}" Padding="12,5" Margin="0,0,6,0" />
+                            <Button Content="Cancel Task"
+                                    AutomationProperties.AutomationId="MultiAppCancelBtn"
+                                    Command="{Binding CancelMultiAppCommand}"
+                                    Style="{StaticResource SecondaryButton}" Padding="10,5" />
+                        </StackPanel>
+                        <TextBlock Text="Multi-App Computer Use (V8.4)" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                    </DockPanel>
+
+                    <UniformGrid Columns="4" Margin="0,0,0,8">
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="ACTIVE APP" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock AutomationProperties.AutomationId="MultiAppActiveAppText"
+                                       Text="{Binding MultiAppActiveApp}" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="FOREGROUND WINDOW" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock Text="{Binding MultiAppForegroundWindow}" FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <StackPanel Margin="0,0,8,0">
+                            <TextBlock Text="PERCEPTION SOURCE" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock Text="{Binding MultiAppPerceptionSource}" FontSize="12"
+                                       Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="TASK STATUS" FontSize="9.5" Foreground="{DynamicResource TextMutedBrush}" />
+                            <TextBlock AutomationProperties.AutomationId="MultiAppStatusText"
+                                       Text="{Binding MultiAppTaskStatus}" FontSize="12" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </UniformGrid>
+
+                    <!-- Unexpected Dialog Alert Banner -->
+                    <Border CornerRadius="8" Padding="10,7" Margin="0,0,0,6"
+                            Background="#33D74350" BorderBrush="#D74350" BorderThickness="1"
+                            Visibility="{Binding HasMultiAppDialogAlert, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="{Binding MultiAppDialogAlertText}" FontSize="11.5" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                    </Border>
+
+                    <!-- Recovery / Closure Intervention Banner -->
+                    <Border CornerRadius="8" Padding="10,7" Margin="0,0,0,6"
+                            Background="#33F2B85A" BorderBrush="#F2B85A" BorderThickness="1"
+                            Visibility="{Binding HasMultiAppRecovery, Converter={StaticResource BoolToVisibility}}">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="Acknowledge Recovery"
+                                    AutomationProperties.AutomationId="MultiAppRecoverBtn"
+                                    Command="{Binding RecoverMultiAppCommand}"
+                                    Style="{StaticResource SecondaryButton}" Padding="10,4" Margin="8,0,0,0" />
+                            <TextBlock Text="{Binding MultiAppRecoveryNote}" FontSize="11.5" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Multi-App Approval Controls & Step List -->
+                    <Border CornerRadius="10" Padding="10"
+                            Background="{DynamicResource ElevatedSurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                            Visibility="{Binding HasMultiAppTask, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6"
+                                       Visibility="{Binding HasMultiAppApproval, Converter={StaticResource BoolToVisibility}}">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="Approve &amp; Run"
+                                            AutomationProperties.AutomationId="MultiAppApproveBtn"
+                                            Command="{Binding ApproveMultiAppCommand}"
+                                            Style="{StaticResource PrimaryButton}" Padding="12,5" Margin="0,0,6,0" />
+                                    <Button Content="Reject"
+                                            AutomationProperties.AutomationId="MultiAppRejectBtn"
+                                            Command="{Binding RejectMultiAppCommand}"
+                                            Style="{StaticResource SecondaryButton}" Padding="12,5" />
+                                </StackPanel>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="Approval required before consequential multi-app actions execute."
+                                               FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource AccentBrush}" />
+                                    <TextBlock AutomationProperties.AutomationId="MultiAppApprovalDigestText"
+                                               Text="{Binding MultiAppApprovalDigest}"
+                                               FontSize="10.5" Foreground="{DynamicResource TextMutedBrush}" />
+                                    <TextBlock AutomationProperties.AutomationId="MultiAppApprovalPreviewText"
+                                               Text="{Binding MultiAppApprovalPreview}"
+                                               FontSize="11" TextWrapping="Wrap" MaxHeight="44"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl ItemsSource="{Binding MultiAppSteps}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Margin="0,2" Padding="8,4" CornerRadius="6"
+                                                Background="{DynamicResource SurfaceBrush}">
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding Status}"
+                                                           FontSize="10.5" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AccentBrush}" Margin="8,0,0,0" />
+                                                <StackPanel>
+                                                    <TextBlock FontSize="11.5" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap">
+                                                        <Run Text="{Binding Index, Mode=OneWay}" /><Run Text=". [" /><Run Text="{Binding AppKind, Mode=OneWay}" /><Run Text="] " />
+                                                        <Run Text="{Binding Description, Mode=OneWay}" />
+                                                        <Run Text=" (" /><Run Text="{Binding ToolName, Mode=OneWay}" /><Run Text=")" />
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding Evidence}" FontSize="10.5"
+                                                               Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </Border>
 
             <!-- Recovery Banner (Never Auto-Resumes) -->
@@ -87,7 +402,7 @@
                                     </TextBlock>
                                 </StackPanel>
                             </DockPanel>
-                            <Border Height="230" CornerRadius="10"
+                            <Border Height="175" CornerRadius="10"
                                     Background="{DynamicResource ElevatedSurfaceBrush}"
                                     BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                     ClipToBounds="True">
@@ -102,22 +417,39 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Goal / Voice Interruption Bar -->
+                    <!-- Ask Multimodal & Goal / Voice Interruption Bar -->
                     <Border CornerRadius="14" Padding="14"
                             Background="{DynamicResource SurfaceBrush}"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                         <StackPanel>
-                            <TextBlock Text="Live Task &amp; Voice Interruption" FontSize="14" FontWeight="SemiBold"
+                            <TextBlock Text="Ask Multimodal (Screen + Voice + Context)" FontSize="14" FontWeight="SemiBold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+                            <DockPanel Margin="0,0,0,6">
+                                <Button DockPanel.Dock="Right" Content="Ask"
+                                        Command="{Binding AskMultimodalCommand}"
+                                        Style="{StaticResource PrimaryButton}" Padding="16,6" Margin="8,0,0,0" />
+                                <TextBox Text="{Binding MultimodalQuestion, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Ask about what is visible on your screen, dialogs, errors, or say 'Band karo' / 'Stop'" />
+                            </DockPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <CheckBox Content="Speak reply (WinRT TTS)" IsChecked="{Binding SpeakReplies}" Margin="0,0,14,0" />
+                                <CheckBox Content="Force vision (qwen3-vl:8b)" IsChecked="{Binding ForceVisionOnAsk}" />
+                            </StackPanel>
+
+                            <TextBlock Text="Live Action &amp; Voice Interruption" FontSize="13" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,2,0,6" />
                             <DockPanel Margin="0,0,0,8">
                                 <Button DockPanel.Dock="Right" Content="Run Task"
                                         Command="{Binding SubmitTaskCommand}"
-                                        Style="{StaticResource PrimaryButton}" Padding="14,6" Margin="8,0,0,0" />
+                                        Style="{StaticResource SecondaryButton}" Padding="14,6" Margin="8,0,0,0" />
                                 <TextBox Text="{Binding GoalText, UpdateSourceTrigger=PropertyChanged}"
                                          ToolTip="Describe a goal to execute through Observe -> Plan -> Policy -> Verify" />
                             </DockPanel>
                             <DockPanel Margin="0,0,0,6">
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button Content="Use as Goal" Command="{Binding UseVoiceTranscriptAsWorkflowGoalCommand}"
+                                            Style="{StaticResource SecondaryButton}" Padding="8,5" Margin="6,0,0,0"
+                                            ToolTip="Copy reviewed transcript into Workflow Goal box" />
                                     <Button Content="Stage Partial" Command="{Binding SendPartialTranscriptCommand}"
                                             Style="{StaticResource SecondaryButton}" Padding="8,5" Margin="6,0,0,0" />
                                     <Button Content="Send Voice" Command="{Binding SendVoiceCommand}"
@@ -136,47 +468,51 @@
                     </Border>
                 </StackPanel>
 
-                <!-- Right: Capture, Privacy, Overlay & Measured Latency -->
+                <!-- Right: Capture, Privacy, Overlay (Collapsible so Task/Plan/Approval stays prominent) & Measured Latency -->
                 <StackPanel Grid.Column="2">
-                    <Border CornerRadius="14" Padding="14" Margin="0,0,0,14"
+                    <Border CornerRadius="14" Padding="14" Margin="0,0,0,12"
                             Background="{DynamicResource SurfaceBrush}"
                             BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,8">
-                                <Button DockPanel.Dock="Right" Content="Apply"
-                                        Command="{Binding ApplySettingsCommand}"
-                                        Style="{StaticResource PrimaryButton}" Padding="12,5" />
-                                <TextBlock Text="Capture, Privacy &amp; Overlay" FontSize="14" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <CheckBox Content="Enable live screen capture" IsChecked="{Binding CaptureEnabled}" Margin="0,3" />
-                            <CheckBox Content="Low-resource mode (≤0.5 FPS cap)" IsChecked="{Binding LowResourceMode}" Margin="0,3" />
-                            <CheckBox Content="UI Automation tree" IsChecked="{Binding IncludeUia}" Margin="0,3" />
-                            <CheckBox Content="Native WinRT OCR" IsChecked="{Binding IncludeOcr}" Margin="0,3" />
-                            <CheckBox Content="Browser DOM (CDP)" IsChecked="{Binding IncludeBrowserDom}" Margin="0,3" />
-                            <CheckBox Content="Local vision model (qwen3-vl:8b)" IsChecked="{Binding IncludeVisionModel}" Margin="0,3" />
-                            <CheckBox Content="Show transparent click-through overlay" IsChecked="{Binding OverlayEnabled}" Margin="0,6,0,2" />
-                            <DockPanel Margin="0,2,0,6">
-                                <Button DockPanel.Dock="Right" Content="Hide" Command="{Binding HideOverlayCommand}"
-                                        Style="{StaticResource SecondaryButton}" Padding="8,2" Margin="6,0,0,0" />
-                                <Slider Minimum="0.2" Maximum="1.0" Value="{Binding OverlayOpacity}" TickFrequency="0.05" />
-                            </DockPanel>
-                            <TextBlock Text="Capture Target" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,2" />
-                            <ComboBox ItemsSource="{Binding TargetModes}" SelectedItem="{Binding SelectedTargetMode}" Margin="0,0,0,6" />
-                            <ComboBox ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}" DisplayMemberPath="DisplayLabel" Margin="0,0,0,6" />
-                            <TextBlock Text="Excluded windows (comma-separated)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,2" />
-                            <TextBox Text="{Binding ExcludedWindowsText}" Margin="0,0,0,6" />
-                            <TextBlock Text="Allowlist apps / Denylist apps" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,2" />
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="8" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <TextBox Grid.Column="0" Text="{Binding AllowAppsText}" ToolTip="Optional allowlist" />
-                                <TextBox Grid.Column="2" Text="{Binding DenyAppsText}" ToolTip="Denylist" />
-                            </Grid>
-                        </StackPanel>
+                        <Expander IsExpanded="False" Foreground="{DynamicResource TextPrimaryBrush}">
+                            <Expander.Header>
+                                <DockPanel LastChildFill="True" HorizontalAlignment="Stretch">
+                                    <Button DockPanel.Dock="Right" Content="Apply"
+                                            Command="{Binding ApplySettingsCommand}"
+                                            Style="{StaticResource PrimaryButton}" Padding="10,3" Margin="8,0,0,0" />
+                                    <TextBlock Text="Capture, Privacy &amp; Overlay" FontSize="13.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                                </DockPanel>
+                            </Expander.Header>
+                            <StackPanel Margin="0,8,0,0">
+                                <CheckBox Content="Enable live screen capture" IsChecked="{Binding CaptureEnabled}" Margin="0,3" />
+                                <CheckBox Content="Low-resource mode (≤0.5 FPS cap)" IsChecked="{Binding LowResourceMode}" Margin="0,3" />
+                                <CheckBox Content="UI Automation tree" IsChecked="{Binding IncludeUia}" Margin="0,3" />
+                                <CheckBox Content="Native WinRT OCR" IsChecked="{Binding IncludeOcr}" Margin="0,3" />
+                                <CheckBox Content="Browser DOM (CDP)" IsChecked="{Binding IncludeBrowserDom}" Margin="0,3" />
+                                <CheckBox Content="Local vision model (qwen3-vl:8b)" IsChecked="{Binding IncludeVisionModel}" Margin="0,3" />
+                                <CheckBox Content="Show transparent click-through overlay" IsChecked="{Binding OverlayEnabled}" Margin="0,6,0,2" />
+                                <DockPanel Margin="0,2,0,6">
+                                    <Button DockPanel.Dock="Right" Content="Hide" Command="{Binding HideOverlayCommand}"
+                                            Style="{StaticResource SecondaryButton}" Padding="8,2" Margin="6,0,0,0" />
+                                    <Slider Minimum="0.2" Maximum="1.0" Value="{Binding OverlayOpacity}" TickFrequency="0.05" />
+                                </DockPanel>
+                                <TextBlock Text="Capture Target" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,4,0,2" />
+                                <ComboBox ItemsSource="{Binding TargetModes}" SelectedItem="{Binding SelectedTargetMode}" Margin="0,0,0,6" />
+                                <ComboBox ItemsSource="{Binding Monitors}" SelectedItem="{Binding SelectedMonitor}" DisplayMemberPath="DisplayLabel" Margin="0,0,0,6" />
+                                <TextBlock Text="Excluded windows (comma-separated)" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,2" />
+                                <TextBox Text="{Binding ExcludedWindowsText}" Margin="0,0,0,6" />
+                                <TextBlock Text="Allowlist apps / Denylist apps" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,2" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="8" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox Grid.Column="0" Text="{Binding AllowAppsText}" ToolTip="Optional allowlist" />
+                                    <TextBox Grid.Column="2" Text="{Binding DenyAppsText}" ToolTip="Denylist" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
                     </Border>
 
                     <!-- Measured Latency Strip -->
@@ -217,6 +553,86 @@
                         </StackPanel>
                     </Border>
                 </StackPanel>
+            </Grid>
+
+            <!-- Project Skydive Live Feeds: Transcription / Visual Observation / Assistant Responses -->
+            <Grid Margin="0,0,0,14">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" CornerRadius="14" Padding="12"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock Text="Live Transcription Feed" FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6" />
+                        <ItemsControl ItemsSource="{Binding TranscriptFeed}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,0,4" Padding="8,4" CornerRadius="6"
+                                            Background="{DynamicResource ElevatedSurfaceBrush}">
+                                        <TextBlock FontSize="11.5" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}">
+                                            <Run Text="[" /><Run Text="{Binding Source, Mode=OneWay}" /><Run Text="] " /><Run Text="{Binding Text, Mode=OneWay}" />
+                                        </TextBlock>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" CornerRadius="14" Padding="12"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock Text="Visual Observation Feed" FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6" />
+                        <ItemsControl ItemsSource="{Binding VisualObservationFeed}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,0,4" Padding="8,4" CornerRadius="6"
+                                            Background="{DynamicResource ElevatedSurfaceBrush}">
+                                        <StackPanel>
+                                            <TextBlock FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}">
+                                                <Run Text="#" /><Run Text="{Binding FrameSeq, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding AppName, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding ChangeKind, Mode=OneWay}" />
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Summary}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="4" CornerRadius="14" Padding="12"
+                        Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock Text="Assistant Response Feed" FontSize="13" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6" />
+                        <ItemsControl ItemsSource="{Binding AssistantResponseFeed}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="0,0,0,4" Padding="8,4" CornerRadius="6"
+                                            Background="{DynamicResource ElevatedSurfaceBrush}">
+                                        <StackPanel>
+                                            <TextBlock FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}">
+                                                <Run Text="{Binding Model, Mode=OneWay}" /><Run Text=" · " /><Run Text="{Binding LatencyMs, StringFormat={}{0:0} ms, Mode=OneWay}" />
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Text}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- Action Log & Injection Warnings -->

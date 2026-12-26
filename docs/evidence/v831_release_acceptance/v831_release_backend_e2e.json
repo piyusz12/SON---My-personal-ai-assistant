@@ -1,0 +1,101 @@
+{
+  "backend": "C:\\AI\\SON\\target-v831-release-acceptance\\release\\son-backend.exe",
+  "desktop": "C:\\AI\\SON\\build-v831-release-acceptance\\bin\\SON.Desktop\\release\\SON.Desktop.exe",
+  "portal_url": "http://127.0.0.1:57042/portal",
+  "timestamp_utc": "2026-12-26T19:27:28Z",
+  "tests": {
+    "01_browser_session_created": {
+      "status": "SUCCESS",
+      "browser_session_id": "brsess_f2cfb20079fc41fab1d785246e5d5ac4",
+      "browser_kind": "chrome",
+      "passed": true
+    },
+    "02_blank_tab_rejected_strict_cdp": {
+      "status": "ERROR",
+      "message": "CDP browser tab is still on 'about:blank'. Navigate to the target page via browser.navigate before summarizing.",
+      "passed": true
+    },
+    "03_browser_navigate_security_blocks": {
+      "scheme_file": {
+        "status": "ERROR",
+        "blocked": true,
+        "msg": "Browser security policy blocked navigation to 'file:///C:/Windows/win.ini': Dangerous or unsupported URL scheme 'file:' is blocked."
+      },
+      "scheme_js": {
+        "status": "ERROR",
+        "blocked": true,
+        "msg": "Browser security policy blocked navigation to 'javascript:alert(1)': Dangerous or unsupported URL scheme 'javascript:' is blocked."
+      },
+      "scheme_data": {
+        "status": "ERROR",
+        "blocked": true,
+        "msg": "Browser security policy blocked navigation to 'data:text/html,<script>alert(1)</script>': Dangerous or unsupported URL scheme 'data:' is blo"
+      },
+      "malformed_url": {
+        "status": "ERROR",
+        "blocked": true,
+        "msg": "Browser security policy blocked navigation to 'not a valid url': Malformed URL: relative URL without a base"
+      },
+      "invalid_session": {
+        "status": "ERROR",
+        "blocked": true,
+        "msg": "Browser session 'bsess_nonexistent' was not found."
+      },
+      "imds_redirect": {
+        "status": "ERROR",
+        "blocked": true,
+        "msg": "Redirect blocked from 'http://127.0.0.1:57042/redirect-evil' to 'http://169.254.169.254/latest/meta-data/': Redirect blocked from 'http://12"
+      },
+      "passed": true
+    },
+    "04_browser_navigate_real_portal": {
+      "status": "SUCCESS",
+      "final_url": "http://127.0.0.1:57042/portal",
+      "title": "SON V8.3.1 Test Portal",
+      "nav_ms": 98.7,
+      "prompt_injection_detected": true,
+      "passed": true
+    },
+    "05_rejection_writes_no_file": {
+      "status": "REJECTED",
+      "file_exists": false,
+      "passed": true
+    },
+    "06_real_browser_cdp_to_markdown_verified": {
+      "source_kind": "browser_cdp",
+      "browser_url": "http://127.0.0.1:57042/portal",
+      "cdp_extract_ms": 3.9,
+      "extracted_chars": 1184,
+      "prompt_injection_detected": true,
+      "model_used": "qwen3.5:4b",
+      "planning_ms": 4669.1,
+      "execution_ms": 0.6,
+      "verify_ms": 6.8,
+      "total_wall_ms": 9707.2,
+      "artifact_bytes": 1519,
+      "sha_match": true,
+      "saved_copy": "C:\\AI\\SON\\docs\\evidence\\v831_final_acceptance\\generated_browser_summary.md",
+      "vram_used_mib": 4739,
+      "gpu_util_pct": 90,
+      "gpu_temp_c": 72.0,
+      "system_ram_used_mb": 13107,
+      "system_ram_total_mb": 15654,
+      "passed": true
+    },
+    "07_kill_switch_blocks_nav_and_write": {
+      "kill_ms": 96.7,
+      "nav_after_kill": "ERROR",
+      "approve_after_kill": "ERROR",
+      "file_exists": false,
+      "passed": true
+    },
+    "08_restart_recovery_required": {
+      "state_after_restart": "recovery_required",
+      "cleared_sessions": 1,
+      "state_after_recover": "idle",
+      "passed": true
+    }
+  },
+  "passed": 8,
+  "failed": 0
+}

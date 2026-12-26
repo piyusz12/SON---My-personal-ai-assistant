@@ -254,6 +254,27 @@ namespace SON.Desktop.Services
         Task<PartialPreparationDto?> SendLivePartialTranscriptAsync(string text, CancellationToken cancellationToken = default) => Task.FromResult<PartialPreparationDto?>(null);
         Task<LiveTaskResultDto?> SendLiveVoiceCommandAsync(string text, CancellationToken cancellationToken = default) => Task.FromResult<LiveTaskResultDto?>(null);
         Task<LiveTaskResultDto?> SubmitLiveTaskAsync(string goal, string? conversationId = null, CancellationToken cancellationToken = default) => Task.FromResult<LiveTaskResultDto?>(null);
+
+        // SON V8.2 Project Skydive Multimodal Session IPC Operations
+        Task<MultimodalStatusDto?> GetMultimodalStatusAsync(CancellationToken cancellationToken = default) => Task.FromResult<MultimodalStatusDto?>(null);
+        Task<MultimodalStatusDto?> SetLiveMicMutedAsync(bool muted, CancellationToken cancellationToken = default) => Task.FromResult<MultimodalStatusDto?>(null);
+        Task<MultimodalStatusDto?> StopLiveGenerationAsync(CancellationToken cancellationToken = default) => Task.FromResult<MultimodalStatusDto?>(null);
+        Task<MultimodalAskResultDto?> AskMultimodalAsync(string question, bool speak = false, bool forceVision = false, string source = "text", string mode = "auto", CancellationToken cancellationToken = default) => Task.FromResult<MultimodalAskResultDto?>(null);
+
+        // SON V8.3 Live Workflow Plan, Approval & Verified Artifact IPC Operations
+        Task<LivePlanWorkflowResultDto?> PlanLiveWorkflowAsync(string goal, string workflowKind, string? outputFolder, string? filename = null, string? documentPath = null, bool forceVision = false, string source = "text", bool useLlm = true, string? browserSessionId = null, bool requireBrowserCdp = false, CancellationToken cancellationToken = default) => Task.FromResult<LivePlanWorkflowResultDto?>(null);
+        Task<LiveResolveApprovalResultDto?> ResolveLiveWorkflowApprovalAsync(string? planId, string? approvalId, bool approved, CancellationToken cancellationToken = default) => Task.FromResult<LiveResolveApprovalResultDto?>(null);
+
+        // SON V8.3.1 Policy-Gated Browser Navigation IPC Operations
+        Task<BrowserSessionInfoDto?> CreateBrowserSessionWithPolicyAsync(bool headless = true, List<string>? allowedLocalOrigins = null, List<string>? allowedDomains = null, CancellationToken cancellationToken = default) => Task.FromResult<BrowserSessionInfoDto?>(null);
+        Task<BrowserNavigateResultDto?> NavigateBrowserAsync(string sessionId, string url, string? tabId = null, double timeoutSecs = 15.0, CancellationToken cancellationToken = default) => Task.FromResult<BrowserNavigateResultDto?>(null);
+
+        // SON V8.4 Multi-Application Computer Use IPC Operations
+        Task<MultiAppStatusDto?> GetMultiAppStatusAsync(CancellationToken cancellationToken = default) => Task.FromResult<MultiAppStatusDto?>(null);
+        Task<MultiAppActionResultDto?> PlanMultiAppAsync(string goal, string workflowKind, string? outputFolder, string? filename = null, string? documentPath = null, string? browserSessionId = null, bool useLlm = true, CancellationToken cancellationToken = default) => Task.FromResult<MultiAppActionResultDto?>(null);
+        Task<MultiAppActionResultDto?> ResolveMultiAppApprovalAsync(bool approved, bool openNotepad = false, CancellationToken cancellationToken = default) => Task.FromResult<MultiAppActionResultDto?>(null);
+        Task<MultiAppActionResultDto?> CancelMultiAppAsync(CancellationToken cancellationToken = default) => Task.FromResult<MultiAppActionResultDto?>(null);
+        Task<MultiAppActionResultDto?> RecoverMultiAppAsync(CancellationToken cancellationToken = default) => Task.FromResult<MultiAppActionResultDto?>(null);
     }
 }
 

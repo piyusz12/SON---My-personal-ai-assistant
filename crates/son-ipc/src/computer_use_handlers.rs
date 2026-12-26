@@ -10,16 +10,18 @@
 //! - Audits session creation, closure, and window captures.
 
 use serde_json::{json, Value};
-use son_browser::{BrowserKind, BrowserNetworkPolicy, LaunchSessionOptions};
+use son_browser::{sanitize_url_for_audit, BrowserKind, BrowserNetworkPolicy, LaunchSessionOptions};
 use son_core::SonOrchestrator;
 use son_security::audit::{redact_secrets_str, AuditEventInput};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const CURRENT_IPC_SCHEMA_VERSION: &str = "1.0";
 const MAX_ID_LEN: usize = 128;
 const MAX_QUERY_LEN: usize = 256;
+const MAX_URL_LEN: usize = 2048;
 const MAX_ALLOWLIST_ITEMS: usize = 32;
 
 /// Dispatches `browser.*` and `computer.*` IPC envelopes against `orch.browser` and `orch.computer_use`.
@@ -189,6 +191,119 @@ pub async fn dispatch_computer_use_action(
             }))
         }
 
+        "browser.navigate" => {
+            if orch.live.is_kill_switch_engaged() {
+                return Err(
+                    "Kill switch is engaged; browser navigation blocked until a new session starts."
+                        .to_string(),
+                );
+            }
+            let session_id = required_id(payload, "session_id")?;
+            let tab_id = str_field(payload, "tab_id")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(tid) = tab_id {
+                if tid.len() > MAX_ID_LEN {
+                    return Err(format!("tab_id exceeds max length ({MAX_ID_LEN})."));
+                }
+            }
+            let raw_url = str_field(payload, "url")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "url is required for browser.navigate".to_string())?;
+            if raw_url.len() > MAX_URL_LEN {
+                return Err(format!("url exceeds max length ({MAX_URL_LEN})."));
+            }
+            let timeout_secs = payload
+                .get("timeout_secs")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(15.0)
+                .clamp(3.0, 60.0);
+
+            let safe_requested = sanitize_url_for_audit(raw_url);
+            let cancel = orch.live.session_cancel_token();
+            let t_nav = Instant::now();
+            let nav_res = tokio::select! {
+                _ = cancel.cancelled() => {
+                    Err("Browser navigation cancelled by Kill Switch / stop request.".to_string())
+                }
+                r = tokio::time::timeout(
+                    Duration::from_secs_f64(timeout_secs + 2.0),
+                    orch.browser.navigate(session_id, tab_id, raw_url, timeout_secs),
+                ) => match r {
+                    Ok(Ok(obs)) => Ok(obs),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(_) => Err(format!("Browser navigation timed out after {timeout_secs:.0} s.")),
+                }
+            };
+            let nav_ms = (t_nav.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+
+            match nav_res {
+                Ok(mut obs) => {
+                    obs.visible_text_wrapped = redact_secrets_str(&obs.visible_text_wrapped);
+                    obs.title = redact_secrets_str(&obs.title);
+                    let safe_final = sanitize_url_for_audit(&obs.url);
+                    let mut details = BTreeMap::new();
+                    details.insert("correlation_id".to_string(), json!(correlation_id));
+                    details.insert("browser_session_id".to_string(), json!(session_id));
+                    details.insert("requested_url".to_string(), json!(safe_requested));
+                    details.insert("final_url".to_string(), json!(safe_final));
+                    details.insert("nav_ms".to_string(), json!(nav_ms));
+                    details.insert(
+                        "prompt_injection_detected".to_string(),
+                        json!(obs.prompt_injection_detected),
+                    );
+                    orch.audit.log_event(AuditEventInput {
+                        event_type: "BROWSER_NAVIGATED",
+                        actor: &actor,
+                        session_id: "",
+                        request_id: Some(request_id),
+                        tool_name: Some("browser.navigate"),
+                        arguments: None,
+                        risk_level: Some("MEDIUM"),
+                        approval_id: None,
+                        status: "SUCCESS",
+                        details,
+                    });
+
+                    Ok(json!({
+                        "status": "SUCCESS",
+                        "correlation_id": correlation_id,
+                        "session_id": session_id,
+                        "tab_id": obs.tab_id,
+                        "requested_url": raw_url,
+                        "final_url": obs.url,
+                        "title": obs.title,
+                        "nav_ms": nav_ms,
+                        "prompt_injection_detected": obs.prompt_injection_detected,
+                        "injection_rules": obs.injection_rules,
+                        "observation": obs,
+                    }))
+                }
+                Err(err) => {
+                    let mut details = BTreeMap::new();
+                    details.insert("correlation_id".to_string(), json!(correlation_id));
+                    details.insert("browser_session_id".to_string(), json!(session_id));
+                    details.insert("requested_url".to_string(), json!(safe_requested));
+                    details.insert("error".to_string(), json!(redact_secrets_str(&err)));
+                    details.insert("nav_ms".to_string(), json!(nav_ms));
+                    orch.audit.log_event(AuditEventInput {
+                        event_type: "BROWSER_NAVIGATE_BLOCKED_OR_FAILED",
+                        actor: &actor,
+                        session_id: "",
+                        request_id: Some(request_id),
+                        tool_name: Some("browser.navigate"),
+                        arguments: None,
+                        risk_level: Some("MEDIUM"),
+                        approval_id: None,
+                        status: "ERROR",
+                        details,
+                    });
+                    Err(err)
+                }
+            }
+        }
+
         "browser.inspect_tab" => {
             let session_id = required_id(payload, "session_id")?;
             let tab_id = str_field(payload, "tab_id")
@@ -334,6 +449,31 @@ pub async fn dispatch_computer_use_action(
                 "applications": applications,
                 "windows": windows,
             }))
+        }
+
+        other if matches!(
+            other,
+            "computer.activate_window"
+                | "computer.read_text"
+                | "computer.request_action_approval"
+                | "computer.click_element"
+                | "computer.enter_text"
+                | "computer.detect_dialogs"
+                | "computer.multi_app_status"
+                | "computer.recover_multi_app"
+                | "computer.cancel_multi_app"
+                | "computer.plan_multi_app"
+                | "computer.resolve_multi_app_approval"
+        ) => {
+            crate::multi_app_handlers::dispatch_multi_app_action(
+                orch,
+                other,
+                payload,
+                request_id,
+                &actor,
+                &correlation_id,
+            )
+            .await
         }
 
         _ => Err(format!("Unknown computer-use IPC action: '{action}'")),

@@ -111,6 +111,7 @@ impl LiveRiskTier {
 
 /// User-configurable screen capture & privacy controls for a live session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LiveCaptureSettings {
     pub capture_enabled: bool,
     pub target: LiveCaptureTarget,
@@ -159,12 +160,17 @@ impl Default for LiveCaptureSettings {
 
 /// User-configurable voice settings for a live session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LiveAudioSettings {
     pub listening_enabled: bool,
     pub echo_suppression_enabled: bool,
     pub tts_feedback_enabled: bool,
     pub language: String,
     pub microphone_device: Option<String>,
+    #[serde(default)]
+    pub mic_muted: bool,
+    #[serde(default)]
+    pub continuous_chunks_enabled: bool,
 }
 
 impl Default for LiveAudioSettings {
@@ -175,6 +181,8 @@ impl Default for LiveAudioSettings {
             tts_feedback_enabled: false,
             language: "auto".to_string(),
             microphone_device: None,
+            mic_muted: false,
+            continuous_chunks_enabled: false,
         }
     }
 }
@@ -508,6 +516,8 @@ pub struct LiveSessionManager {
     governor: Arc<AdaptiveResourceGovernor>,
     capture_enabled_flag: Arc<AtomicBool>,
     last_monitor_cache: RwLock<Vec<MonitorDescriptor>>,
+    pub multimodal: crate::multimodal_v82::SharedMultimodalState,
+    pub multi_app_store: Arc<crate::multi_app_v84::MultiAppCheckpointStore>,
 }
 
 impl std::fmt::Debug for LiveSessionManager {
@@ -583,6 +593,8 @@ impl LiveSessionManager {
             LiveSessionState::Idle
         };
 
+        let multi_app_store = Arc::new(crate::multi_app_v84::MultiAppCheckpointStore::open_in_live_db(memory_dir)?);
+
         Ok(Arc::new(Self {
             db: Mutex::new(conn),
             inner: Mutex::new(LiveRuntimeState {
@@ -619,6 +631,8 @@ impl LiveSessionManager {
             governor,
             capture_enabled_flag: Arc::new(AtomicBool::new(false)),
             last_monitor_cache: RwLock::new(Vec::new()),
+            multimodal: crate::multimodal_v82::SharedMultimodalState::default(),
+            multi_app_store,
         }))
     }
 
@@ -809,6 +823,12 @@ impl LiveSessionManager {
             g.capture_settings.capture_enabled
         );
         Self::push_event_locked(&mut g, "session_started", started_msg, BTreeMap::new());
+        {
+            let mut mm = self.multimodal.0.lock();
+            mm.reset_feeds();
+            mm.activity_state = crate::multimodal_v82::MultimodalActivityState::Observing;
+            mm.mic_muted = g.audio_settings.mic_muted;
+        }
         self.persist_session_row(&g);
         let snap = self.build_snapshot_locked(&g);
         drop(g);
@@ -909,6 +929,8 @@ impl LiveSessionManager {
             BTreeMap::new(),
         );
         self.persist_session_row(&g);
+        self.multimodal.0.lock().activity_state =
+            crate::multimodal_v82::MultimodalActivityState::Interrupted;
         let snap = self.build_snapshot_locked(&g);
         drop(g);
         self.audit_live("LIVE_TAKE_CONTROL", sid.as_deref(), "Manual control engaged", request_id);
@@ -954,6 +976,12 @@ impl LiveSessionManager {
         g.state = LiveSessionState::Stopped;
         g.privacy_paused_reason = Some(format!("Kill switch triggered: {reason}"));
         g.overlay_hint = None;
+        {
+            let mut mm = self.multimodal.0.lock();
+            mm.activity_state = crate::multimodal_v82::MultimodalActivityState::Interrupted;
+            mm.audio_chunks.clear();
+            mm.scheduler.mark_inference_finished(0.0, "interrupted");
+        }
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         g.latency.last_interrupt_ms = (elapsed_ms * 10.0).round() / 10.0;
         Self::push_event_locked(
@@ -974,7 +1002,8 @@ impl LiveSessionManager {
     ) -> LiveSessionSnapshot {
         let mut g = self.inner.lock();
         if let Some(mut cs) = capture {
-            cs.capture_interval_ms = cs.capture_interval_ms.clamp(250, 10_000);
+            cs.capture_interval_ms = crate::multimodal_v82::clamp_skydive_interval_ms(cs.capture_interval_ms);
+            cs.max_width = crate::multimodal_v82::clamp_skydive_max_width(cs.max_width);
             cs.jpeg_quality = cs.jpeg_quality.clamp(30, 95);
             cs.overlay_opacity = cs.overlay_opacity.clamp(0.15, 1.0);
             cs.coordinate_freshness_ms = cs.coordinate_freshness_ms.clamp(500, 15_000);
@@ -995,7 +1024,13 @@ impl LiveSessionManager {
             g.capture_settings = cs;
         }
         if let Some(a_s) = audio {
+            let muted = a_s.mic_muted;
             g.audio_settings = a_s;
+            let mut mm = self.multimodal.0.lock();
+            mm.mic_muted = muted;
+            if muted {
+                mm.audio_chunks.clear();
+            }
         }
         Self::push_event_locked(&mut g, "settings_updated", "Live settings updated.", BTreeMap::new());
         self.build_snapshot_locked(&g)
@@ -1076,6 +1111,11 @@ impl LiveSessionManager {
             "data_base64": BASE64.encode(&frame.jpeg_bytes),
             "window": frame.window,
         }))
+    }
+
+    /// Return a copy of the latest captured JPEG bytes for event-driven vision analysis.
+    pub fn latest_frame_jpeg(&self) -> Option<Vec<u8>> {
+        self.latest_frame.peek_latest().map(|f| f.jpeg_bytes)
     }
 
     /// Capture and analyze one desktop observation frame, merging window metadata, UIA tree,
@@ -1287,6 +1327,7 @@ impl LiveSessionManager {
         }
         g.last_observation = Some(obs.clone());
         g.updated_at_ms = obs.timestamp_epoch_ms;
+        self.multimodal.0.lock().record_observation(&obs);
         self.persist_session_row(&g);
         Ok((obs, raw_jpeg_opt))
     }
@@ -1400,6 +1441,75 @@ impl LiveSessionManager {
 
     pub fn is_capture_enabled_flag(&self) -> bool {
         self.capture_enabled_flag.load(Ordering::SeqCst)
+    }
+
+    pub fn dropped_stale_frames(&self) -> u64 {
+        self.latest_frame.dropped_stale_count()
+    }
+
+    pub fn set_mic_muted(&self, muted: bool) {
+        self.inner.lock().audio_settings.mic_muted = muted;
+        let mut mm = self.multimodal.0.lock();
+        mm.mic_muted = muted;
+        if muted {
+            mm.audio_chunks.clear();
+        }
+    }
+
+    pub fn set_activity_state(&self, state: crate::multimodal_v82::MultimodalActivityState) {
+        self.multimodal.0.lock().activity_state = state;
+    }
+
+    pub fn multimodal_status(
+        &self,
+        vram_used_mib: Option<u64>,
+        vram_total_mib: Option<u64>,
+        gpu_util_pct: Option<u32>,
+        gpu_temp_c: Option<f32>,
+    ) -> crate::multimodal_v82::MultimodalStatusPayload {
+        self.multimodal_status_with_ram(
+            vram_used_mib,
+            vram_total_mib,
+            gpu_util_pct,
+            gpu_temp_c,
+            None,
+            None,
+        )
+    }
+
+    pub fn multimodal_status_with_ram(
+        &self,
+        vram_used_mib: Option<u64>,
+        vram_total_mib: Option<u64>,
+        gpu_util_pct: Option<u32>,
+        gpu_temp_c: Option<f32>,
+        system_ram_used_mb: Option<u64>,
+        system_ram_total_mb: Option<u64>,
+    ) -> crate::multimodal_v82::MultimodalStatusPayload {
+        let dropped_frames = self.latest_frame.dropped_stale_count();
+        let mm = self.multimodal.0.lock();
+        let mut sched = mm.scheduler.snapshot(
+            mm.audio_chunks.dropped_stale(),
+            dropped_frames,
+            vram_used_mib,
+            vram_total_mib,
+            gpu_util_pct,
+            gpu_temp_c,
+        );
+        sched.system_ram_used_mb = system_ram_used_mb;
+        sched.system_ram_total_mb = system_ram_total_mb;
+        crate::multimodal_v82::MultimodalStatusPayload {
+            activity_state: mm.activity_state,
+            activity_label: mm.activity_state.label().to_string(),
+            mic_muted: mm.mic_muted,
+            last_change_summary: mm.last_change_summary.clone(),
+            recent_visual_observations: mm.visual_notes.iter().cloned().collect(),
+            recent_transcripts: mm.transcripts.iter().cloned().collect(),
+            recent_responses: mm.responses.iter().cloned().collect(),
+            scheduler: sched,
+            pending_plan: mm.pending_plan.clone(),
+            last_artifact: mm.last_artifact.clone(),
+        }
     }
 
     pub fn snapshot(&self) -> LiveSessionSnapshot {

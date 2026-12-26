@@ -41,14 +41,58 @@ pub struct IntentClassification {
 #[derive(Debug, Default)]
 pub struct IntentRouter;
 
+/// Normalize benign politeness/temporal wrappers around read-only single-intent commands
+/// without touching conversational or multi-clause prompts.
+fn normalize_readonly_command(lower: &str) -> String {
+    let mut s = lower
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_string();
+    for prefix in [
+        "please ",
+        "can you please ",
+        "could you please ",
+        "can you ",
+        "could you ",
+        "hey son ",
+        "son ",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+        }
+    }
+    for suffix in [
+        " right now",
+        " please",
+        " for me",
+        " currently",
+        " now",
+        " asap",
+    ] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            s = rest.trim().to_string();
+        }
+    }
+    s
+}
+
 impl IntentRouter {
     /// Classify `input` deterministically into `Command`, `Complex`, or `Chat`.
     pub fn classify(input: &str) -> IntentClassification {
         let trimmed = input.trim();
         let lower = trimmed.to_ascii_lowercase();
+        let norm_cmd = normalize_readonly_command(&lower);
 
         // Fast-path deterministic tool matches (0 LLM latency).
-        if lower == "list open windows" || lower == "list windows" || lower == "show open windows" {
+        if matches!(
+            norm_cmd.as_str(),
+            "list open windows"
+                | "list windows"
+                | "show open windows"
+                | "what windows are open"
+                | "which windows are open"
+        ) {
             return IntentClassification {
                 intent: IntentType::Command,
                 confidence: 0.98,
@@ -61,10 +105,12 @@ impl IntentRouter {
         }
 
         if matches!(
-            lower.as_str(),
+            norm_cmd.as_str(),
             "system info"
                 | "get system info"
+                | "show system info"
                 | "system status"
+                | "get system status"
                 | "hardware status"
                 | "cpu ram status"
         ) {
@@ -79,7 +125,10 @@ impl IntentRouter {
             };
         }
 
-        if lower == "git status" || lower == "check git status" {
+        if matches!(
+            norm_cmd.as_str(),
+            "git status" | "check git status" | "show git status"
+        ) {
             return IntentClassification {
                 intent: IntentType::Command,
                 confidence: 0.96,
@@ -92,8 +141,8 @@ impl IntentRouter {
         }
 
         if matches!(
-            lower.as_str(),
-            "list docker containers" | "docker status" | "docker ps"
+            norm_cmd.as_str(),
+            "list docker containers" | "show docker containers" | "docker status" | "docker ps"
         ) {
             return IntentClassification {
                 intent: IntentType::Command,
